@@ -9,7 +9,7 @@ import { requireUser } from "@/lib/auth/session";
 import { createProjectAction } from "@/lib/projects/actions";
 
 export const metadata: Metadata = {
-  title: "Create project",
+  title: "New project",
 };
 
 export default async function NewProjectPage() {
@@ -18,10 +18,10 @@ export default async function NewProjectPage() {
   return (
     <div className="mx-auto max-w-2xl space-y-6">
       <PageHeader
-        title="Create project"
+        title="New project"
         description="Start a new short-drama production. You can change these details later."
       />
-      <Card className="[--card-spacing:--spacing(6)]">
+      <Card className="shadow-xs [--card-spacing:--spacing(6)]">
         <CardContent>
           <ProjectForm
             action={createProjectAction}

@@ -25,7 +25,7 @@ export function ComingSoon({ title, description, plannedItems }: ComingSoonProps
           <CardTitle>{title}</CardTitle>
           <Badge variant="secondary">
             <Clock aria-hidden="true" />
-            Coming in the next release.
+            Coming soon
           </Badge>
         </div>
         <CardDescription>{description}</CardDescription>

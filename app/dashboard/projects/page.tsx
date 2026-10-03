@@ -13,42 +13,53 @@ export const metadata: Metadata = {
   title: "Projects",
 };
 
-function CreateProjectButton() {
-  return (
-    <Button asChild>
-      <Link href="/dashboard/projects/new">
-        <Plus aria-hidden="true" />
-        Create Project
-      </Link>
-    </Button>
-  );
-}
-
 export default async function ProjectsPage() {
   await requireUser();
   const projects = await getProjects();
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       <PageHeader
         title="Projects"
-        description="Each project holds one short-drama production."
-        actions={projects.length > 0 ? <CreateProjectButton /> : null}
+        description="Organize your short-drama ideas, stories, and episodes."
+        actions={
+          projects.length > 0 ? (
+            <Button asChild>
+              <Link href="/dashboard/projects/new">
+                <Plus aria-hidden="true" />
+                New Project
+              </Link>
+            </Button>
+          ) : null
+        }
       />
 
       {projects.length === 0 ? (
         <EmptyState
           icon={Clapperboard}
-          title="No projects yet."
-          description="Create your first short drama project."
-          action={<CreateProjectButton />}
+          title="No projects yet"
+          description="Create your first short-drama project to get started."
+          action={
+            <Button asChild>
+              <Link href="/dashboard/projects/new">
+                <Plus aria-hidden="true" />
+                Create Project
+              </Link>
+            </Button>
+          }
+          className="py-20"
         />
       ) : (
-        <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {projects.map((project) => (
-            <ProjectCard key={project.id} project={project} />
-          ))}
-        </ul>
+        <>
+          <p className="text-sm text-muted-foreground" aria-live="polite">
+            {projects.length} {projects.length === 1 ? "project" : "projects"}
+          </p>
+          <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            {projects.map((project) => (
+              <ProjectCard key={project.id} project={project} />
+            ))}
+          </ul>
+        </>
       )}
     </div>
   );

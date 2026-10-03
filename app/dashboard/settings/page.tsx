@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 
-import { ComingSoon } from "@/components/dashboard/coming-soon";
+import { LogoutButton } from "@/components/auth/logout-button";
 import { PageHeader } from "@/components/dashboard/page-header";
+import { ProfileForm } from "@/components/settings/profile-form";
+import { Badge } from "@/components/ui/badge";
 import {
   Card,
   CardContent,
@@ -20,53 +22,61 @@ export const metadata: Metadata = {
 export default async function SettingsPage() {
   const { user } = await requireUser();
   const profile = await getCurrentProfile();
-
-  const details = [
-    { label: "Email", value: profile?.email ?? user.email ?? "—" },
-    { label: "Display name", value: profile?.displayName ?? "Not set" },
-    {
-      label: "Member since",
-      value: profile ? (
-        <time dateTime={profile.createdAt}>{formatDate(profile.createdAt)}</time>
-      ) : (
-        "—"
-      ),
-    },
-  ];
+  const email = profile?.email ?? user.email;
 
   return (
-    <div className="space-y-6">
-      <PageHeader title="Settings" description="Manage your account." />
+    <div className="max-w-3xl space-y-6">
+      <PageHeader title="Settings" description="Manage your profile and account." />
 
-      <Card>
+      <Card className="shadow-xs">
         <CardHeader>
-          <CardTitle>Account</CardTitle>
-          <CardDescription>Your sign-in and profile information.</CardDescription>
+          <CardTitle>
+            <h2>Profile</h2>
+          </CardTitle>
+          <CardDescription>How you appear in the app.</CardDescription>
         </CardHeader>
         <CardContent>
-          <dl className="divide-y text-sm">
-            {details.map((item) => (
-              <div
-                key={item.label}
-                className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0 sm:flex-row sm:justify-between"
-              >
-                <dt className="text-muted-foreground">{item.label}</dt>
-                <dd className="font-medium break-all">{item.value}</dd>
-              </div>
-            ))}
-          </dl>
+          <ProfileForm displayName={profile?.displayName ?? null} email={email} />
         </CardContent>
       </Card>
 
-      <ComingSoon
-        title="Profile & security"
-        description="Edit your profile and manage your sign-in settings."
-        plannedItems={[
-          "Edit display name and avatar",
-          "Change email and password",
-          "Delete account",
-        ]}
-      />
+      <Card className="shadow-xs">
+        <CardHeader>
+          <CardTitle>
+            <h2>Account</h2>
+          </CardTitle>
+          <CardDescription>
+            {profile ? (
+              <>
+                Member since{" "}
+                <time dateTime={profile.createdAt}>{formatDate(profile.createdAt)}</time>.
+              </>
+            ) : (
+              "Your sign-in session."
+            )}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-sm text-muted-foreground">
+            Sign out of {email ? <span className="font-medium text-foreground">{email}</span> : "your account"} on this device.
+          </p>
+          <LogoutButton />
+        </CardContent>
+      </Card>
+
+      <Card className="shadow-xs">
+        <CardHeader>
+          <div className="flex flex-wrap items-center gap-2">
+            <CardTitle>
+              <h2>Preferences</h2>
+            </CardTitle>
+            <Badge variant="secondary">Coming soon</Badge>
+          </div>
+          <CardDescription>
+            Notification, appearance and default project settings will appear here.
+          </CardDescription>
+        </CardHeader>
+      </Card>
     </div>
   );
 }

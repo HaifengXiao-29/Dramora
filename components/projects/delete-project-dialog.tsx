@@ -2,6 +2,7 @@
 
 import { Trash2 } from "lucide-react";
 import { useActionState } from "react";
+import { toast } from "sonner";
 
 import { FormMessage, SubmitButton } from "@/components/forms/form-fields";
 import {
@@ -17,24 +18,43 @@ import {
 import { Button } from "@/components/ui/button";
 import type { ProjectFormState } from "@/lib/projects/actions";
 
-type DeleteProjectButtonProps = {
-  /** Server action with the project id already bound. */
+type DeleteProjectDialogProps = {
+  /** Server action with the project id already bound. On success it redirects. */
   action: () => Promise<ProjectFormState>;
   projectName: string;
+  /** "icon" renders a compact trigger for project cards. */
+  variant?: "button" | "icon";
 };
 
 const initialState: ProjectFormState = { status: "idle" };
 
-export function DeleteProjectButton({ action, projectName }: DeleteProjectButtonProps) {
-  const [state, formAction, pending] = useActionState(action, initialState);
+export function DeleteProjectDialog({ action, projectName, variant = "button" }: DeleteProjectDialogProps) {
+  async function submit() {
+    const result = await action();
+    if (result.status === "error") toast.error(result.message ?? "Could not delete the project.");
+    return result;
+  }
+
+  const [state, formAction, pending] = useActionState(submit, initialState);
 
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild>
-        <Button variant="destructive">
-          <Trash2 aria-hidden="true" />
-          Delete
-        </Button>
+        {variant === "icon" ? (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground hover:text-destructive"
+            aria-label={`Delete ${projectName}`}
+          >
+            <Trash2 />
+          </Button>
+        ) : (
+          <Button variant="destructive">
+            <Trash2 aria-hidden="true" />
+            Delete
+          </Button>
+        )}
       </AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>

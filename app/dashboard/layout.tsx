@@ -3,13 +3,13 @@ import type { Metadata } from "next";
 import { DashboardShell } from "@/components/dashboard/dashboard-shell";
 import { requireUser } from "@/lib/auth/session";
 import { getCurrentProfile } from "@/lib/db/profiles";
-import { siteConfig } from "@/lib/site";
+import { brand } from "@/lib/config/brand";
 
 export const metadata: Metadata = {
-  // An object (not a string) keeps the "· Dramora" suffix on nested pages.
+  // An object (not a string) keeps the product-name suffix on nested pages.
   title: {
-    default: `Dashboard · ${siteConfig.name}`,
-    template: `%s · ${siteConfig.name}`,
+    default: "Dashboard", // the root template appends the product name
+    template: `%s · ${brand.productName}`,
   },
   robots: { index: false, follow: false },
 };

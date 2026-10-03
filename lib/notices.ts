@@ -1,0 +1,25 @@
+/**
+ * One-time notices shown as a toast after a server-side redirect
+ * (e.g. "Project deleted"). Actions append `?notice=<code>`; FlashToast reads
+ * it once and removes it from the URL. Only known codes are displayed, so the
+ * query string cannot inject arbitrary text.
+ */
+
+export const NOTICES = {
+  "project-created": "Project created.",
+  "project-deleted": "Project deleted.",
+} as const;
+
+export type NoticeCode = keyof typeof NOTICES;
+
+export const NOTICE_PARAM = "notice";
+
+export function withNotice(path: string, code: NoticeCode): string {
+  const separator = path.includes("?") ? "&" : "?";
+  return `${path}${separator}${NOTICE_PARAM}=${code}`;
+}
+
+export function getNoticeMessage(code: string | null): string | null {
+  if (!code || !Object.hasOwn(NOTICES, code)) return null;
+  return NOTICES[code as NoticeCode];
+}

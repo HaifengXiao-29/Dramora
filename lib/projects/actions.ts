@@ -11,6 +11,7 @@ import {
   type FormState,
 } from "@/lib/forms";
 import { logger } from "@/lib/logger";
+import { withNotice } from "@/lib/notices";
 import {
   createProjectSchema,
   updateProjectSchema,
@@ -59,7 +60,7 @@ export async function createProjectAction(
   }
 
   revalidatePath("/dashboard", "layout");
-  redirect(`/dashboard/projects/${projectId}`);
+  redirect(withNotice(`/dashboard/projects/${projectId}`, "project-created"));
 }
 
 /** Bind the project id on the server-rendered page: action.bind(null, id). */
@@ -95,5 +96,5 @@ export async function deleteProjectAction(
   }
 
   revalidatePath("/dashboard", "layout");
-  redirect("/dashboard/projects");
+  redirect(withNotice("/dashboard/projects", "project-deleted"));
 }

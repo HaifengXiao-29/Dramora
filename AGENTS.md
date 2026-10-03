@@ -16,4 +16,6 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - Query tables only through `lib/db/*` (server-only). Take ownership from the session, never from input. RLS is the final authority.
 - Validate every server action input with Zod (`lib/validation/*`). Show only messages from `lib/errors.ts` to users.
 - Schema changes go in a new file under `supabase/migrations/`; add RLS tests to `scripts/db/rls-test.sql`.
+- Product name/copy only via `lib/config/brand.ts`; navigation only via `lib/config/navigation.ts`; plans via `lib/config/plans.ts`.
+- User feedback: `toast` from `sonner` for in-place actions; `withNotice()` + FlashToast after redirects. Never build buttons for unreleased features that appear to work — disable them or link to the placeholder page.
 - Before finishing: `npm run lint`, `npm run typecheck`, `npm test`, `npm run test:db`, `npm run build`.

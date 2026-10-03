@@ -1,28 +1,18 @@
-import {
-  BookOpen,
-  Coins,
-  FolderKanban,
-  History,
-  Plus,
-  ScanSearch,
-} from "lucide-react";
+import { BookOpen, Coins, FolderKanban, Plus, ScanSearch, Sparkles } from "lucide-react";
 import Link from "next/link";
 
+import { ActionCard } from "@/components/dashboard/action-card";
+import { EmptyState } from "@/components/dashboard/empty-state";
 import { PageHeader } from "@/components/dashboard/page-header";
-import { Badge } from "@/components/ui/badge";
+import { StatCard } from "@/components/dashboard/stat-card";
+import { ProjectStatusBadge } from "@/components/projects/project-status-badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireUser } from "@/lib/auth/session";
+import { CURRENT_PLAN_ID, PLANS } from "@/lib/config/plans";
 import { getCurrentProfile } from "@/lib/db/profiles";
 import { countProjects, getProjects } from "@/lib/db/projects";
-import { formatDate } from "@/lib/format";
+import { formatRelativeDate } from "@/lib/format";
 
 const RECENT_LIMIT = 5;
 
@@ -34,81 +24,120 @@ export default async function DashboardPage() {
     getProjects({ limit: RECENT_LIMIT }),
   ]);
 
-  const name = profile?.displayName || user.email?.split("@")[0] || "there";
+  const name = profile?.displayName || user.email?.split("@")[0];
+  const plan = PLANS.find((p) => p.id === CURRENT_PLAN_ID);
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-10">
       <PageHeader
-        title={`Welcome back, ${name}`}
-        description="Here's an overview of your workspace."
+        title={name ? `Welcome back, ${name}` : "Welcome back"}
+        description="Turn your next idea into a short-drama series."
       />
 
-      <div className="grid gap-4 md:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardDescription>Credits</CardDescription>
-            <CardTitle className="text-3xl font-semibold tabular-nums">0 credits</CardTitle>
-            <CardAction>
-              <Coins className="size-5 text-muted-foreground" aria-hidden="true" />
-            </CardAction>
-          </CardHeader>
-          <CardContent>
-            <p className="text-sm text-muted-foreground">
-              Credits for AI features arrive with plans and billing in an upcoming release.
-            </p>
-          </CardContent>
-        </Card>
+      <section aria-labelledby="overview-heading" className="space-y-4">
+        <h2 id="overview-heading" className="sr-only">Overview</h2>
+        <div className="grid gap-4 sm:grid-cols-2 md:grid-cols-3">
+          <StatCard
+            label="Projects"
+            value={projectCount}
+            icon={FolderKanban}
+            footer={
+              <Link href="/dashboard/projects" className="font-medium text-foreground underline-offset-4 hover:underline">
+                View all projects
+              </Link>
+            }
+          />
+          <StatCard
+            label="Credits"
+            value="Coming soon"
+            icon={Coins}
+            footer="Credits for AI analysis and generation arrive in an upcoming release."
+          />
+          <StatCard
+            label="Plan"
+            value={plan?.name ?? "Free"}
+            icon={Sparkles}
+            footer={
+              <Link href="/dashboard/billing" className="font-medium text-foreground underline-offset-4 hover:underline">
+                View plans
+              </Link>
+            }
+          />
+        </div>
+      </section>
 
-        <Card>
+      <section aria-labelledby="actions-heading" className="space-y-4">
+        <h2 id="actions-heading" className="text-base font-semibold">Quick actions</h2>
+        <div className="grid gap-4 md:grid-cols-3">
+          <ActionCard
+            href="/dashboard/projects/new"
+            title="Create a Project"
+            description="Start a new short-drama production."
+            icon={Plus}
+            primary
+          />
+          <ActionCard
+            href="/dashboard/analyzer"
+            title="Analyze a Drama"
+            description="Break down the hooks, twists and pacing of a successful drama."
+            icon={ScanSearch}
+            comingSoon
+          />
+          <ActionCard
+            href="/dashboard/stories"
+            title="Create a Story"
+            description="Turn an idea into a season arc and episode outline."
+            icon={BookOpen}
+            comingSoon
+          />
+        </div>
+      </section>
+
+      <section aria-labelledby="recent-heading">
+        <Card className="shadow-xs">
           <CardHeader>
-            <CardDescription>Projects</CardDescription>
-            <CardTitle className="text-3xl font-semibold tabular-nums">
-              {projectCount}
+            <CardTitle>
+              <h2 id="recent-heading">Recently updated</h2>
             </CardTitle>
-            <CardAction>
-              <FolderKanban className="size-5 text-muted-foreground" aria-hidden="true" />
-            </CardAction>
-          </CardHeader>
-          <CardContent>
-            <Link
-              href="/dashboard/projects"
-              className="text-sm font-medium underline-offset-4 hover:underline"
-            >
-              View all projects
-            </Link>
-          </CardContent>
-        </Card>
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
-        <Card>
-          <CardHeader>
-            <CardTitle>Recent activity</CardTitle>
-            <CardDescription>Your most recently updated projects.</CardDescription>
+            {recent.length > 0 ? (
+              <CardAction>
+                <Button asChild variant="ghost" size="sm">
+                  <Link href="/dashboard/projects">View all</Link>
+                </Button>
+              </CardAction>
+            ) : null}
           </CardHeader>
           <CardContent>
             {recent.length === 0 ? (
-              <div className="flex flex-col items-center rounded-lg border border-dashed px-4 py-10 text-center">
-                <History className="size-5 text-muted-foreground" aria-hidden="true" />
-                <p className="mt-3 text-sm font-medium">No activity yet</p>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  Create a project to get started. Analyses and generations will
-                  appear here once those features launch.
-                </p>
-              </div>
+              <EmptyState
+                icon={FolderKanban}
+                title="No projects yet"
+                description="Create your first short-drama project to get started."
+                action={
+                  <Button asChild>
+                    <Link href="/dashboard/projects/new">
+                      <Plus aria-hidden="true" />
+                      Create Project
+                    </Link>
+                  </Button>
+                }
+              />
             ) : (
-              <ul className="divide-y">
+              <ul className="-mx-2 divide-y">
                 {recent.map((project) => (
                   <li key={project.id}>
                     <Link
                       href={`/dashboard/projects/${project.id}`}
-                      className="-mx-2 flex items-center justify-between gap-4 rounded-md px-2 py-3 hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                      className="flex items-center justify-between gap-4 rounded-md px-2 py-3 hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
                     >
-                      <span className="truncate text-sm font-medium">{project.name}</span>
-                      <span className="shrink-0 text-xs text-muted-foreground">
-                        Updated{" "}
-                        <time dateTime={project.updatedAt}>{formatDate(project.updatedAt)}</time>
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-medium">{project.name}</span>
+                        <span className="block text-xs text-muted-foreground">
+                          Updated{" "}
+                          <time dateTime={project.updatedAt}>{formatRelativeDate(project.updatedAt)}</time>
+                        </span>
                       </span>
+                      <ProjectStatusBadge status={project.status} />
                     </Link>
                   </li>
                 ))}
@@ -116,35 +145,7 @@ export default async function DashboardPage() {
             )}
           </CardContent>
         </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Quick actions</CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            <Button asChild className="justify-start">
-              <Link href="/dashboard/projects/new">
-                <Plus aria-hidden="true" />
-                Create project
-              </Link>
-            </Button>
-            <Button variant="outline" className="justify-between" disabled>
-              <span className="flex items-center gap-1.5">
-                <ScanSearch aria-hidden="true" />
-                Analyze drama
-              </span>
-              <Badge variant="secondary">Soon</Badge>
-            </Button>
-            <Button variant="outline" className="justify-between" disabled>
-              <span className="flex items-center gap-1.5">
-                <BookOpen aria-hidden="true" />
-                Create story
-              </span>
-              <Badge variant="secondary">Soon</Badge>
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
+      </section>
     </div>
   );
 }

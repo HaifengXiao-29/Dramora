@@ -1,17 +1,13 @@
+import { Coins, Info, Sparkles } from "lucide-react";
 import type { Metadata } from "next";
 
-import { ComingSoon } from "@/components/dashboard/coming-soon";
+import { PlanCard } from "@/components/billing/plan-card";
 import { PageHeader } from "@/components/dashboard/page-header";
-import { Badge } from "@/components/ui/badge";
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { StatCard } from "@/components/dashboard/stat-card";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { requireUser } from "@/lib/auth/session";
+import { CURRENT_PLAN_ID, PLANS } from "@/lib/config/plans";
 
 export const metadata: Metadata = {
   title: "Billing",
@@ -19,48 +15,58 @@ export const metadata: Metadata = {
 
 export default async function BillingPage() {
   await requireUser();
+  const currentPlan = PLANS.find((plan) => plan.id === CURRENT_PLAN_ID);
 
   return (
-    <div className="space-y-6">
-      <PageHeader title="Billing" description="Your plan and credit balance." />
+    <div className="space-y-8">
+      <PageHeader title="Billing" description="Your plan, usage and subscription." />
 
-      <div className="grid gap-4 md:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardDescription>Current plan</CardDescription>
-            <CardTitle className="text-2xl font-semibold">Free</CardTitle>
-            <CardAction>
-              <Badge variant="secondary">Active</Badge>
-            </CardAction>
-          </CardHeader>
-          <CardContent>
-            <p className="text-sm text-muted-foreground">
-              Every account is on the Free plan during early access.
-            </p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardDescription>Credit balance</CardDescription>
-            <CardTitle className="text-2xl font-semibold tabular-nums">0 credits</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="text-sm text-muted-foreground">
-              Credits will be used for AI analysis and generation.
-            </p>
-          </CardContent>
-        </Card>
+      <Alert>
+        <Info />
+        <AlertTitle>Billing is coming soon</AlertTitle>
+        <AlertDescription>
+          Paid plans and credits are not available yet. Every account is on the Free plan, and
+          nothing will be charged.
+        </AlertDescription>
+      </Alert>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <StatCard
+          label="Current plan"
+          value={currentPlan?.name ?? "Free"}
+          icon={Sparkles}
+          footer="You're on the Free plan during early access."
+        />
+        <StatCard
+          label="Usage"
+          value="Credits coming soon"
+          icon={Coins}
+          footer="Credits will be used for AI analysis and generation."
+        />
       </div>
 
-      <ComingSoon
-        title="Plans & subscriptions"
-        description="Paid plans with monthly credit allowances."
-        plannedItems={[
-          "Creator, Pro and Studio plans",
-          "Secure checkout and invoices",
-          "Credit history for every charge and refund",
-        ]}
-      />
+      <section aria-labelledby="plans-heading" className="space-y-4">
+        <h2 id="plans-heading" className="text-base font-semibold">
+          Plans
+        </h2>
+        <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {PLANS.map((plan) => {
+            const isCurrent = plan.id === CURRENT_PLAN_ID;
+            return (
+              <PlanCard
+                key={plan.id}
+                plan={plan}
+                badge={isCurrent ? "Current plan" : "Coming soon"}
+                footer={
+                  <Button variant={isCurrent ? "outline" : "secondary"} className="w-full" disabled>
+                    {isCurrent ? "Current plan" : "Coming soon"}
+                  </Button>
+                }
+              />
+            );
+          })}
+        </ul>
+      </section>
     </div>
   );
 }

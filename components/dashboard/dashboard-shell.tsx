@@ -1,14 +1,16 @@
-import { Logo } from "@/components/brand/logo";
-import { MobileNav } from "@/components/dashboard/mobile-nav";
-import { SidebarNav } from "@/components/dashboard/sidebar-nav";
-import { UserMenu, type UserMenuUser } from "@/components/dashboard/user-menu";
+import { Suspense } from "react";
+
+import { AppHeader } from "@/components/dashboard/app-header";
+import { AppSidebar } from "@/components/dashboard/app-sidebar";
+import type { ShellUser } from "@/components/dashboard/user-menu";
+import { FlashToast } from "@/components/feedback/flash-toast";
 
 type DashboardShellProps = {
-  user: UserMenuUser;
+  user: ShellUser;
   children: React.ReactNode;
 };
 
-/** Sidebar (desktop), sheet navigation (mobile) and top bar. */
+/** Authenticated app layout: sidebar + (header, page content). */
 export function DashboardShell({ user, children }: DashboardShellProps) {
   return (
     <div className="flex min-h-full flex-1">
@@ -19,28 +21,18 @@ export function DashboardShell({ user, children }: DashboardShellProps) {
         Skip to content
       </a>
 
-      <aside className="sticky top-0 hidden h-svh w-60 shrink-0 flex-col border-r bg-sidebar lg:flex">
-        <div className="flex h-14 items-center px-5">
-          <Logo href="/dashboard" />
-        </div>
-        <div className="flex-1 overflow-y-auto px-3 py-2">
-          <SidebarNav />
-        </div>
-      </aside>
+      <AppSidebar user={user} />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b bg-background/90 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/75 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-2">
-            <MobileNav />
-            <Logo href="/dashboard" className="lg:hidden" />
-          </div>
-          <UserMenu user={user} />
-        </header>
-
-        <main id="main" className="flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+        <AppHeader user={user} />
+        <main id="main" className="flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-10">
           <div className="mx-auto w-full max-w-6xl">{children}</div>
         </main>
       </div>
+
+      <Suspense fallback={null}>
+        <FlashToast />
+      </Suspense>
     </div>
   );
 }

@@ -1,6 +1,9 @@
 import "server-only";
 
+import { cache } from "react";
+
 import { getAuthContext } from "@/lib/auth/session";
+import { AppError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
 
 export type Profile = {
@@ -14,8 +17,9 @@ export type Profile = {
 /**
  * Returns the signed-in user's profile, or null when signed out. Returns null
  * (and logs) on database errors so the dashboard shell can still render.
+ * Memoized per request: the layout and the page share one query.
  */
-export async function getCurrentProfile(): Promise<Profile | null> {
+export const getCurrentProfile = cache(async (): Promise<Profile | null> => {
   const context = await getAuthContext();
   if (!context) return null;
 
@@ -39,4 +43,33 @@ export async function getCurrentProfile(): Promise<Profile | null> {
     avatarUrl: data.avatar_url,
     createdAt: data.created_at,
   };
+});
+
+/**
+ * Updates the signed-in user's display name. Only `display_name` is written:
+ * id, email and other columns cannot be changed through this path (and the
+ * database grants UPDATE on display_name/avatar_url only).
+ */
+export async function updateDisplayName(displayName: string | null): Promise<void> {
+  const context = await getAuthContext();
+  if (!context) throw new AppError("UNAUTHORIZED");
+
+  const { supabase, user } = context;
+  const { data, error } = await supabase
+    .from("profiles")
+    .update({ display_name: displayName })
+    .eq("id", user.id)
+    .select("id")
+    .maybeSingle();
+
+  if (error) {
+    logger.error("profiles.update_failed", { userId: user.id, error });
+    throw new AppError("DATABASE", { cause: error });
+  }
+  if (!data) {
+    logger.error("profiles.update_missing_row", { userId: user.id });
+    throw new AppError("DATABASE");
+  }
+
+  logger.info("profile.updated", { userId: user.id });
 }

@@ -3,22 +3,17 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { DASHBOARD_NAV, type NavItem } from "@/components/dashboard/nav-items";
+import { DASHBOARD_NAV, isNavItemActive } from "@/lib/config/navigation";
 import { cn } from "@/lib/utils";
-
-function isActive(pathname: string, item: NavItem) {
-  if (item.exact) return pathname === item.href;
-  return pathname === item.href || pathname.startsWith(`${item.href}/`);
-}
 
 export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
 
   return (
-    <nav aria-label="Dashboard">
-      <ul className="space-y-1">
+    <nav aria-label="Main">
+      <ul className="space-y-0.5">
         {DASHBOARD_NAV.map((item) => {
-          const active = isActive(pathname, item);
+          const active = isNavItemActive(pathname, item);
           const Icon = item.icon;
           return (
             <li key={item.href}>
@@ -33,7 +28,10 @@ export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
                     : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
                 )}
               >
-                <Icon className="size-4 shrink-0" aria-hidden="true" />
+                <Icon
+                  className={cn("size-4 shrink-0", active && "text-brand")}
+                  aria-hidden="true"
+                />
                 <span className="flex-1">{item.label}</span>
                 {item.comingSoon ? (
                   <>

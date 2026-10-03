@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Container } from "@/components/layout/container";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { brand } from "@/lib/config/brand";
 
 const EXAMPLE_OUTLINE = [
   { label: "Hook", text: "A bride is handed divorce papers at her own wedding." },
@@ -22,7 +23,7 @@ export function Hero() {
             id="hero-heading"
             className="text-4xl font-semibold tracking-tight text-balance sm:text-5xl"
           >
-            AI-powered short drama intelligence and production.
+            {brand.tagline}
           </h1>
           <p className="max-w-xl text-lg text-pretty text-muted-foreground">
             Understand why a short drama keeps viewers watching — the hook, the
@@ -42,7 +43,7 @@ export function Hero() {
           </div>
         </div>
 
-        <figure className="rounded-xl border bg-card p-5 shadow-sm">
+        <figure className="rounded-xl border bg-card p-5 shadow-sm" aria-label="Illustrative example of an episode outline">
           <figcaption className="mb-4 flex items-center justify-between text-xs text-muted-foreground">
             <span className="font-medium text-foreground">Episode 1 outline</span>
             <span>Illustrative example</span>

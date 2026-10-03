@@ -1,15 +1,21 @@
-# Dramora
+# Dramora (working title: ShortDrama AI)
 
 **AI-powered short drama intelligence and production.**
 
-Dramora helps short-form creators analyze what makes short dramas work and turn
-their own ideas into structured, episodic stories. The long-term product vision
-and architecture are described in [`PROJECT_SPEC.md`](./PROJECT_SPEC.md).
+A SaaS that helps short-form creators analyze what makes short dramas work and
+turn their own ideas into structured, episodic stories. The long-term product
+vision and architecture are described in [`PROJECT_SPEC.md`](./PROJECT_SPEC.md).
 
-> **Status:** Milestone 1 — Foundation. Authentication, the dashboard shell and
-> project management work today. AI features, credits and billing are planned
-> for later milestones and are clearly marked as "Coming in the next release"
+> **Status:** Milestone 2 — SaaS Shell. Authentication, the application shell,
+> project management and profile settings work today. AI features, credits and
+> billing are planned for later milestones and are clearly marked "Coming soon"
 > in the app.
+
+### Branding
+
+The product name is not final. Name, tagline and description live in
+[`lib/config/brand.ts`](./lib/config/brand.ts) and flow into the logo, page
+titles, metadata, the Open Graph image and the footer — change them there.
 
 ---
 
@@ -140,7 +146,7 @@ Open [http://localhost:3000](http://localhost:3000).
 | `npm run dev`        | Start the dev server. |
 | `npm run lint`       | ESLint. |
 | `npm run typecheck`  | Generate Next.js route types, then `tsc --noEmit`. |
-| `npm test`           | Unit tests (Vitest): validation, redirect safety, env handling. |
+| `npm test`           | Unit tests (Vitest): validation, redirect safety, env handling, navigation, date formatting. |
 | `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs the RLS test suite (needs `initdb`/`pg_ctl`/`psql` on `PATH`; no Docker). |
 | `npm run build`      | Production build. |
 
@@ -177,31 +183,38 @@ app/
   (marketing)/          Public landing page (+ header/footer layout)
   (auth)/login, signup  Auth pages
   auth/callback/        Route handler for links in auth emails
-  dashboard/            Protected app: home, projects, analyzer*, stories*, billing, settings
+  dashboard/            Protected app: home, projects, analyzer*, stories*, billing*, settings
+  opengraph-image.tsx   Generated social preview image (uses the brand config)
 components/
   ui/                   shadcn/ui primitives (generated; edit sparingly)
-  marketing/            Landing page sections
-  auth/                 Login/signup forms and notices
-  dashboard/            Shell, navigation, page header, empty/coming-soon states
-  projects/             Project form, cards, edit/delete dialogs
+  marketing/            Landing page sections (hero, how it works, features, pricing, FAQ, CTA)
+  auth/                 Login/signup forms, notices, logout button
+  dashboard/            App shell (sidebar, header, mobile drawer, user menu), page header,
+                        stat/action cards, empty, coming-soon and feature-preview states
+  projects/             Project form, card, edit/delete dialogs, status badge
+  settings/             Profile form
+  billing/              Plan card (pricing section + billing page)
+  feedback/             FlashToast (toast after server-side redirects)
   forms/                Shared form helpers (field errors, submit button)
 lib/
+  config/               brand.ts, navigation.ts (single nav config), plans.ts (display pricing)
   supabase/             Supabase clients: browser, server, proxy (session refresh)
   auth/                 Session helpers, auth server actions, safe redirects
   db/                   Server-only data access (the only place that queries tables)
-  projects/             Project server actions and domain constants
+  projects/, profile/   Server actions and domain constants
   validation/           Zod schemas
-  env.ts, errors.ts, logger.ts, forms.ts, format.ts, site.ts
+  env.ts, errors.ts, logger.ts, forms.ts, format.ts, notices.ts
 types/database.ts       Database types (regenerate with `npm run db:types`)
 supabase/
   config.toml           Supabase CLI / local stack config
   migrations/           SQL migrations (source of truth)
+  seed.sql              Local-only test users (alice/bob) and a sample project
 scripts/                test-db.sh + SQL fixtures for RLS tests
 tests/                  Vitest unit tests
 proxy.ts                Next.js proxy (formerly "middleware"): session refresh + route gating
 ```
 
-\* placeholder pages, marked "Coming in the next release".
+\* placeholder pages for unreleased features, clearly marked "Coming soon".
 
 ### Architecture notes
 
@@ -213,24 +226,30 @@ proxy.ts                Next.js proxy (formerly "middleware"): session refresh +
 - **Server actions** validate input with Zod and return user-safe messages.
   Internal errors are logged as structured JSON and never shown to users.
 - **Secrets** are server-only. Client code reads only `NEXT_PUBLIC_*` values.
+- **Feedback** uses one toast system (sonner). Actions that redirect (create,
+  delete) pass a fixed notice code (`?notice=project-created`) that
+  `FlashToast` turns into a toast; only known codes are shown.
 
-## Current milestone — 1: Foundation
+## Implemented so far
 
-Implemented:
+**Milestone 1 — Foundation:** Next.js 16 + TypeScript (strict) + Tailwind 4 +
+shadcn/ui; Supabase SSR auth (sign-up, login, logout, email callback);
+`profiles` and `projects` tables with RLS and migration tests.
 
-- Next.js 16 + TypeScript (strict) + Tailwind 4 + shadcn/ui foundation and design system
-- Landing page (hero, how it works, core features, CTA, footer)
-- Email/password sign-up, login, logout, email confirmation callback
-- Protected dashboard shell (sidebar, mobile navigation, user menu)
-- Dashboard home (welcome, credits placeholder, project count, recent activity, quick actions)
-- Projects: list, create, view, edit, delete — with loading, empty and error states
-- Project detail page with Overview (live) and Analysis / Story / Episodes placeholders
-- Settings (account info) and Billing (Free plan, 0 credits) pages
-- `profiles` and `projects` tables with RLS, sign-up trigger, migration tests
+**Milestone 2 — SaaS Shell:**
+
+- Central branding (`lib/config/brand.ts`), Open Graph/Twitter metadata and a generated OG image
+- Landing page: hero, how it works, features, pricing (from `lib/config/plans.ts`), FAQ, CTA
+- App shell: sidebar with user menu and logout, breadcrumb header, mobile drawer — all from one navigation config
+- Dashboard: welcome, project count, credits/plan cards, quick actions, recently updated projects
+- Projects: list with Open/Edit/Delete actions, create page, detail page with Overview and Coming-soon tabs
+- Settings: editable display name (validated, saved to Supabase), read-only email, logout, preferences placeholder
+- Analyzer, Stories and Billing placeholders that describe the future feature without pretending to work
+- Toast notifications, relative dates ("Updated 2 hours ago"), loading/empty/error/not-found states
 
 ## Future milestones
 
 See [`PROJECT_SPEC.md` § 54](./PROJECT_SPEC.md) for the full plan:
 
-2. SaaS Shell · 3. Credits · 4. Stripe · 5. AI Analyzer · 6. Story Generator ·
+3. Credits · 4. Stripe · 5. AI Analyzer · 6. Story Generator ·
 7. Episode Generator · 8. Polish (SEO, analytics) · 9. Production

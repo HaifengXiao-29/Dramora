@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { loginSchema, signupSchema } from "@/lib/validation/auth";
+import { updateProfileSchema } from "@/lib/validation/profile";
 import {
   createProjectSchema,
   projectIdSchema,
@@ -83,5 +84,25 @@ describe("projectIdSchema", () => {
     expect(projectIdSchema.safeParse("3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b").success).toBe(true);
     expect(projectIdSchema.safeParse("not-a-uuid").success).toBe(false);
     expect(projectIdSchema.safeParse("1; drop table projects").success).toBe(false);
+  });
+});
+
+describe("updateProfileSchema", () => {
+  it("trims the display name", () => {
+    expect(updateProfileSchema.parse({ displayName: "  Avery  " })).toEqual({ displayName: "Avery" });
+  });
+
+  it("treats a blank name as cleared", () => {
+    expect(updateProfileSchema.parse({ displayName: "   " })).toEqual({ displayName: null });
+  });
+
+  it("rejects names that are too long or contain control characters", () => {
+    expect(updateProfileSchema.safeParse({ displayName: "x".repeat(101) }).success).toBe(false);
+    expect(updateProfileSchema.safeParse({ displayName: "Ave\u0000ry" }).success).toBe(false);
+  });
+
+  it("ignores attempts to set other profile fields", () => {
+    const result = updateProfileSchema.parse({ displayName: "Avery", email: "x@y.z", id: "abc" });
+    expect(result).toEqual({ displayName: "Avery" });
   });
 });
