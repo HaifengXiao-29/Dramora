@@ -10,18 +10,21 @@ import { cn } from "@/lib/utils";
 
 /*
  * The caption states release status, so it reads it from release.ts. The
- * `satisfies` makes typecheck fail when Projects, stories or episode outlines
- * stop being live or the scene and production views stop being planned: then
- * rewrite the caption (and redraw the board).
+ * `satisfies` makes typecheck fail if any stage the board depicts stops being
+ * live: then rewrite the caption (and redraw the board). The board stays a
+ * design concept — the app shows these views on separate pages.
  */
-const CAPTION_STATUS = {
-  live: [STAGES.idea.status, STAGES.story.status, STAGES.episodes.status],
-  views: [STAGES.scenes.status, STAGES.production.status],
-} satisfies { live: "live"[]; views: "planned"[] };
+const CAPTION_STATUS = [
+  STAGES.idea.status,
+  STAGES.story.status,
+  STAGES.episodes.status,
+  STAGES.scenes.status,
+  STAGES.production.status,
+] satisfies "live"[];
 
 const word = (status: StageStatus) => STAGE_STATUS_LABEL[status].toLowerCase();
 
-const CAPTION = `Design concept of the workspace, open on a scene. Projects, stories and episode outlines are ${word(CAPTION_STATUS.live[0])} today; scene scripts and the production breakdown are ${word(CAPTION_STATUS.views[0])}. The sample series is fictional.`;
+const CAPTION = `Design concept of the workspace, open on a scene. Projects, stories, episode outlines, episode scripts and production breakdowns are all ${word(CAPTION_STATUS[0])} today; in the app they're separate pages. The sample series is fictional.`;
 
 const ACTIVE_SCENE = 3;
 const [EPISODE, ...LATER_EPISODES] = SAMPLE_SERIES.episodes;

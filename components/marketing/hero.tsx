@@ -17,7 +17,7 @@ const MICROCOPY = `${getPlan("free").name} plan · ${formatCredits(FREE_SIGNUP_C
  * primary action, the six-stage pipeline strip (inside the first viewport on
  * phones and desktop) and the concept board. Fully static.
  */
-/** e.g. "Live today: Projects, Drama Analyzer" (from lib/config/release.ts). */
+/** e.g. "Live today: Projects, Drama Analyzer, Story Generator" (from lib/config/release.ts). */
 const LIVE_TODAY = [
   `Live today: ${toolsByStatus("live").join(", ")}`,
   toolsByStatus("in_development").length > 0 ? `In development: ${toolsByStatus("in_development").join(", ")}` : null,
@@ -47,8 +47,8 @@ export function Hero() {
 
         <div className="mt-5 md:mt-8 md:border-t md:pt-6 lg:grid lg:grid-cols-12 lg:items-start lg:gap-x-8">
           <p className="type-lead lg:col-span-7 xl:col-span-6">
-            Built for creators, writers, producers and studios — and designed to carry one idea through analysis,
-            story, episode outlines, scene scripts and a production breakdown.
+            Built for creators, writers, producers and studios — carry one idea through analysis, story, episode
+            outlines, scene-by-scene scripts and a production breakdown.
           </p>
 
           <div className="mt-6 md:mt-8 lg:col-span-5 lg:col-start-8 lg:mt-0 lg:justify-self-end">

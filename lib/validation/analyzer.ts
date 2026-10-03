@@ -27,8 +27,9 @@ export const analyzeFormSchema = z.object({
     .pipe(z.enum(GENRE_VALUES).nullable()),
   sourceText: z
     .string()
-    // Postgres text can't store NUL; it carries no meaning in a script anyway.
-    .transform((value) => value.replaceAll("\u0000", ""))
+    // Postgres text can't store NUL; it carries no meaning in a script anyway. Form
+    // posts send CRLF line endings, which would count twice against the limit.
+    .transform((value) => value.replaceAll("\u0000", "").replace(/\r\n?/g, "\n"))
     .pipe(z.string().trim()
     .min(ANALYZER_LIMITS.sourceMin, `Paste at least ${ANALYZER_LIMITS.sourceMin} characters so there's a story to analyze.`)
     .max(ANALYZER_LIMITS.sourceMax, `Keep the text under ${ANALYZER_LIMITS.sourceMax.toLocaleString("en-US")} characters.`)),

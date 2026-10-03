@@ -53,9 +53,9 @@ export function Pipeline() {
             Every stage feeds the next.
           </h2>
           <p className="type-lead lg:col-span-6 lg:col-start-7 lg:self-end xl:col-span-5 xl:col-start-8">
-            Most AI tools jump from a prompt to a clip. This pipeline is designed so the structure carries forward: an
-            analysis informs your story, the story&apos;s outline drives each episode, and each episode breaks down
-            into scenes for production.
+            Most AI tools jump from a prompt to a clip. Here the structure carries forward: an analysis informs your
+            story, the story&apos;s outline drives each episode script, and each script breaks down into scenes for
+            production.
           </p>
         </div>
 

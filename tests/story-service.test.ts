@@ -1007,6 +1007,26 @@ describe("generate — refused before charging", () => {
     expect(credits.balance(USER)).toBe(BALANCE);
   });
 
+  it("re-checks the base after claiming: a generation that landed in between is refused and the claim undone, uncharged", async () => {
+    const { service, store, provider, credits } = setup();
+    const story = store.seedStory();
+    store.seedVersion(story);
+    const input = request(story, { operation: "outline" });
+    const claim = store.repo.claimVersion.getMockImplementation()!;
+    store.repo.claimVersion.mockImplementationOnce(async (claimRequest) => {
+      // Another tab's generation completes after the pre-claim check, before this claim.
+      store.seedVersion(story);
+      return claim(claimRequest);
+    });
+
+    await expectStoryError(service.generate(input), "STORY_CHANGED");
+
+    expect(provider.requests).toHaveLength(0);
+    expect(credits.deduct).not.toHaveBeenCalled();
+    expect(store.repo.deleteUnstarted).toHaveBeenCalledTimes(1);
+    expect([...store.versions.values()].filter((v) => v.status === "processing")).toHaveLength(0);
+  });
+
   it("fails without claiming or charging when the current version's stored content is unreadable", async () => {
     const { service, store, provider, credits } = setup();
     const story = store.seedStory();

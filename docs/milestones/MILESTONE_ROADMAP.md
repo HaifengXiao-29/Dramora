@@ -126,8 +126,8 @@ Establish the reusable server-side AI architecture.
 
 ## M6 — Story Generator
 
-Status: COMPLETE — verified with a fake AI provider; the first real Claude run
-needs `ANTHROPIC_API_KEY` (see README.md, "AI Story Generator").
+Status: COMPLETE (commit 19ab5dc) — verified with a fake AI provider; the
+first real Claude run needs `ANTHROPIC_API_KEY` (see README.md, "AI Story Generator").
 
 Specification:
 
@@ -151,6 +151,11 @@ Introduce reusable story/version structures.
 ---
 
 ## M7 — Episode Generator
+
+Status: COMPLETE — episode scripts and production breakdowns with the existing
+AI provider; no video, voice or image providers (not authorized; the package is
+provider-neutral). Verified with a fake AI provider; real runs need
+`ANTHROPIC_API_KEY` (see README.md, "AI Episode Generator").
 
 Specification:
 

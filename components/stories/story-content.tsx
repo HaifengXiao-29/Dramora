@@ -1,8 +1,10 @@
-import { ChevronDown, Info, Sparkles } from "lucide-react";
+import { ChevronDown, FileText, Info, Loader2, Sparkles } from "lucide-react";
+import Link from "next/link";
 
 import { GenerateDialog } from "@/components/stories/generate-dialog";
 import { CHARACTER_ROLE_LABELS } from "@/components/stories/labels";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { OutlineEpisode, StoryBible, StoryCharacter, StoryContent } from "@/lib/ai/schemas/story";
 import { storyOperationCost } from "@/lib/config/stories";
@@ -26,7 +28,11 @@ export const STORY_SECTIONS = [
 
 type SectionId = (typeof STORY_SECTIONS)[number]["id"];
 
+/** Which outline episodes have a script (or one being written), by episode number. */
+export type EpisodeScripts = Record<number, { hasScript: boolean; processing: boolean }>;
+
 type StoryContentViewProps = {
+  storyId: string;
   content: StoryContent;
   /** Show regeneration controls (only on the current version). */
   editable: boolean;
@@ -34,9 +40,18 @@ type StoryContentViewProps = {
   episodeCount: number;
   /** e.g. "Version 3 · Oct 2, 2026" (rendered under the heading). */
   meta: React.ReactNode;
+  /** The episodes' scripts, for links to the episode workspace. */
+  episodeScripts?: EpisodeScripts;
 };
 
-export function StoryContentView({ content, editable, episodeCount, meta }: StoryContentViewProps) {
+export function StoryContentView({
+  storyId,
+  content,
+  editable,
+  episodeCount,
+  meta,
+  episodeScripts = {},
+}: StoryContentViewProps) {
   const { bible, outline } = content;
   const storyCost = storyOperationCost("story", episodeCount);
 
@@ -95,7 +110,13 @@ export function StoryContentView({ content, editable, episodeCount, meta }: Stor
       <CharactersSection characters={bible.characters} editable={editable} episodeCount={episodeCount} />
       <WorldSection world={bible.world} />
       <ArcSection arc={bible.arc} />
-      <EpisodesSection outline={outline} editable={editable} episodeCount={episodeCount} />
+      <EpisodesSection
+        storyId={storyId}
+        outline={outline}
+        editable={editable}
+        episodeCount={episodeCount}
+        episodeScripts={episodeScripts}
+      />
     </section>
   );
 }
@@ -370,13 +391,17 @@ function ArcSection({ arc }: { arc: StoryBible["arc"] }) {
 }
 
 function EpisodesSection({
+  storyId,
   outline,
   editable,
   episodeCount,
+  episodeScripts,
 }: {
+  storyId: string;
   outline: StoryContent["outline"];
   editable: boolean;
   episodeCount: number;
+  episodeScripts: EpisodeScripts;
 }) {
   const outlineCost = storyOperationCost("outline", episodeCount);
 
@@ -446,9 +471,11 @@ function EpisodesSection({
         {outline.episodes.map((episode) => (
           <EpisodeItem
             key={episode.number}
+            storyId={storyId}
             episode={episode}
             editable={editable}
             cost={episodeCost}
+            script={episodeScripts[episode.number] ?? null}
           />
         ))}
       </ol>
@@ -456,7 +483,19 @@ function EpisodesSection({
   );
 }
 
-function EpisodeItem({ episode, editable, cost }: { episode: OutlineEpisode; editable: boolean; cost: number }) {
+function EpisodeItem({
+  storyId,
+  episode,
+  editable,
+  cost,
+  script,
+}: {
+  storyId: string;
+  episode: OutlineEpisode;
+  editable: boolean;
+  cost: number;
+  script: EpisodeScripts[number] | null;
+}) {
   const beats = [
     { label: "Hook", value: episode.hook },
     { label: "Conflict", value: episode.conflict },
@@ -480,6 +519,16 @@ function EpisodeItem({ episode, editable, cost }: { episode: OutlineEpisode; edi
             <span className="block font-medium break-words">
               <span className="sr-only">Episode {episode.number}: </span>
               {episode.title}
+              {editable && (script?.processing || script?.hasScript) ? (
+                <Badge variant={script.processing ? "outline" : "secondary"} className="ml-2 align-middle">
+                  {script.processing ? (
+                    <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                  ) : (
+                    <FileText aria-hidden="true" />
+                  )}
+                  {script.processing ? "Writing script" : "Script"}
+                </Badge>
+              ) : null}
             </span>
             <span className="mt-0.5 line-clamp-2 block text-sm break-words text-muted-foreground group-open:hidden">
               {episode.summary}
@@ -495,7 +544,22 @@ function EpisodeItem({ episode, editable, cost }: { episode: OutlineEpisode; edi
           <TextList title="Major events" items={episode.majorEvents} empty="No major events listed." ordered />
           <Details columns={2} items={beats} />
           {editable ? (
-            <div className="border-t pt-3">
+            <div className="flex flex-col gap-2 border-t pt-3 sm:flex-row sm:flex-wrap sm:items-center">
+              <Button
+                asChild
+                variant={script?.hasScript || script?.processing ? "outline" : "default"}
+                className="h-11 px-3 lg:h-7 lg:px-2.5 lg:text-[0.8rem]"
+              >
+                <Link href={`/dashboard/stories/${storyId}/episodes/${episode.number}`}>
+                  {script?.processing ? (
+                    <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                  ) : (
+                    <FileText aria-hidden="true" />
+                  )}
+                  {script?.processing ? "Writing…" : script?.hasScript ? "Open script" : "Write script"}
+                  <span className="sr-only"> for episode {episode.number}</span>
+                </Link>
+              </Button>
               <GenerateDialog
                 operation="episode"
                 target={episode.number}

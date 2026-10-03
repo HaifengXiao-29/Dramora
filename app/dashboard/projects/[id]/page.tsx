@@ -1,11 +1,10 @@
-import { BookOpen, ScanSearch } from "lucide-react";
+import { BookOpen, Clapperboard, ScanSearch } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { AnalysisHistory } from "@/components/analyzer/analysis-history";
 import { ActionCard } from "@/components/dashboard/action-card";
-import { ComingSoon } from "@/components/dashboard/coming-soon";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { projectFormDefaults } from "@/components/projects/project-card";
@@ -19,8 +18,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { requireUser } from "@/lib/auth/session";
 import { CREDIT_COSTS, formatCredits } from "@/lib/config/credits";
 import { listAnalyses, type AnalysisPage } from "@/lib/db/analyses";
+import { listStoryEpisodes, type EpisodeSummary } from "@/lib/db/episodes";
 import { getProject, type Project } from "@/lib/db/projects";
-import { listStories, type StoryPage } from "@/lib/db/stories";
+import { listStories, type StoryPage, type StorySummary } from "@/lib/db/stories";
 import { formatDateTime, formatRelativeDate } from "@/lib/format";
 import { logger } from "@/lib/logger";
 import { deleteProjectAction, updateProjectAction } from "@/lib/projects/actions";
@@ -34,6 +34,10 @@ const TAB_ALIASES: Record<string, Tab> = { story: "stories" };
 
 const ANALYZE_COST = `${formatCredits(CREDIT_COSTS.ANALYZE_DRAMA)} credits per analysis`;
 const STORY_COST = `${formatCredits(CREDIT_COSTS.GENERATE_STORY)} credits per story, ${formatCredits(CREDIT_COSTS.GENERATE_EPISODE_OUTLINE)} per 10-episode outline`;
+const EPISODE_COST = `${formatCredits(CREDIT_COSTS.GENERATE_EPISODE_SCRIPT)} credits per episode script, ${formatCredits(CREDIT_COSTS.REGENERATE_EPISODE_SCENE)} to regenerate one scene`;
+
+/** Generated stories whose episode scripts the Episodes tab lists (newest first). */
+const EPISODE_STORIES_LIMIT = 10;
 
 /** The analyzer, with this project preselected. */
 const analyzeHref = (projectId: string) => `/dashboard/analyzer?project=${encodeURIComponent(projectId)}`;
@@ -49,6 +53,30 @@ async function loadProjectStories(projectId: string): Promise<StoryPage | null> 
     logger.error("projects.stories_failed", { projectId, error });
     return null;
   }
+}
+
+/** One story's scripted episodes, or null if they couldn't be loaded. */
+type StoryEpisodes = { story: StorySummary; episodes: EpisodeSummary[] | null };
+
+/**
+ * The episode scripts of this project's newest generated stories (bounded):
+ * episodes with a current script or a script change running. One story
+ * failing to load doesn't hide the others.
+ */
+async function loadProjectEpisodes(stories: StoryPage | null): Promise<StoryEpisodes[] | null> {
+  if (stories === null) return null;
+  const generated = stories.items.filter((story) => story.hasVersion).slice(0, EPISODE_STORIES_LIMIT);
+  return Promise.all(
+    generated.map(async (story) => {
+      try {
+        const episodes = await listStoryEpisodes(story.id);
+        return { story, episodes: episodes.filter((episode) => episode.currentVersionId || episode.processing) };
+      } catch (error) {
+        logger.error("projects.episodes_failed", { storyId: story.id, error });
+        return { story, episodes: null };
+      }
+    }),
+  );
 }
 
 /** This project's newest analyses (one bounded page), or null if they can't be loaded. */
@@ -81,8 +109,9 @@ export default async function ProjectPage(props: PageProps<"/dashboard/projects/
 
   // Only after the project is known to be the user's (and the id valid).
   const [analyses, stories] = await Promise.all([loadProjectAnalyses(project.id), loadProjectStories(project.id)]);
+  const episodes = await loadProjectEpisodes(stories);
   const genre = genreLabel(project.genre);
-  // ?tab=analyses or ?tab=stories opens a tab directly (e.g. links back from an analysis or a story).
+  // ?tab=analyses, ?tab=stories or ?tab=episodes opens a tab directly (e.g. links back from an analysis, a story or an episode).
   const requestedTab = typeof tab === "string" ? (TAB_ALIASES[tab] ?? tab) : undefined;
   const initialTab: Tab = TABS.find((value) => value === requestedTab) ?? "overview";
 
@@ -133,11 +162,7 @@ export default async function ProjectPage(props: PageProps<"/dashboard/projects/
           <ProjectStories project={project} page={stories} />
         </TabsContent>
         <TabsContent value="episodes" className="mt-6">
-          <ComingSoon
-            title="Episode scripts"
-            description="Episode-by-episode outlines are part of each story (see Stories). Writing each episode as a script comes next."
-            plannedItems={["Short-form scripts, scene by scene", "Dialogue, action and visual direction", "A production breakdown per episode"]}
-          />
+          <ProjectEpisodes project={project} stories={stories} storyEpisodes={episodes} />
         </TabsContent>
       </Tabs>
     </div>
@@ -351,6 +376,137 @@ function ProjectStories({ project, page }: { project: Project; page: StoryPage |
                 <Button asChild variant="outline">
                   <Link href="/dashboard/stories">View all stories</Link>
                 </Button>
+              ) : null}
+            </>
+          )}
+        </CardContent>
+      </Card>
+    </section>
+  );
+}
+
+/**
+ * Episode scripts written for this project's stories, grouped by story (the
+ * newest generated stories, bounded), each linking to its episode page.
+ * Scripts are written from a story's outline, so the empty state points to
+ * the project's stories.
+ */
+function ProjectEpisodes({
+  project,
+  stories,
+  storyEpisodes,
+}: {
+  project: Project;
+  stories: StoryPage | null;
+  storyEpisodes: StoryEpisodes[] | null;
+}) {
+  const withScripts = (storyEpisodes ?? []).filter((entry) => entry.episodes === null || entry.episodes.length > 0);
+  const latestGenerated = stories?.items.find((story) => story.hasVersion) ?? null;
+  const generatedCount = stories?.items.filter((story) => story.hasVersion).length ?? 0;
+  const truncated = generatedCount > EPISODE_STORIES_LIMIT || Boolean(stories?.nextCursor);
+
+  const storyLink = latestGenerated ? (
+    <Button asChild>
+      <Link href={`/dashboard/stories/${latestGenerated.id}`}>
+        <BookOpen aria-hidden="true" />
+        Open the latest story
+      </Link>
+    </Button>
+  ) : (
+    <Button asChild>
+      <Link href={newStoryHref(project.id)}>
+        <BookOpen aria-hidden="true" />
+        Create a story for this project
+      </Link>
+    </Button>
+  );
+
+  return (
+    <section aria-labelledby="project-episodes-heading">
+      <Card className="shadow-xs">
+        <CardHeader>
+          <CardTitle>
+            <h2 id="project-episodes-heading">Episode scripts</h2>
+          </CardTitle>
+          <CardDescription>
+            Scene-by-scene scripts with a production breakdown, written from your stories&apos; outlines.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {storyEpisodes === null ? (
+            <p className="text-sm text-muted-foreground" role="alert">
+              We couldn&apos;t load this project&apos;s stories. Please refresh to try again.
+            </p>
+          ) : withScripts.length === 0 ? (
+            <EmptyState
+              icon={Clapperboard}
+              title="No episode scripts yet"
+              description={
+                latestGenerated
+                  ? `Open one of this project's stories (see Stories) and pick an episode from its outline to write its script. ${EPISODE_COST}.`
+                  : `Episode scripts are written from a story's outline. Create a story for this project first, then pick an episode to script. ${EPISODE_COST}.`
+              }
+              action={storyLink}
+            />
+          ) : (
+            <>
+              <p className="text-sm text-muted-foreground">
+                {EPISODE_COST}, shown before you run it. To script another episode, open its story and pick the
+                episode from the outline.
+              </p>
+              <div className="space-y-6">
+                {withScripts.map(({ story, episodes }) => (
+                  <div key={story.id} className="space-y-2">
+                    <h3 className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-sm font-semibold">
+                      <Link
+                        href={`/dashboard/stories/${story.id}`}
+                        className="min-w-0 truncate rounded-sm hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                      >
+                        {story.title}
+                      </Link>
+                      {episodes ? (
+                        <span className="text-xs font-normal text-muted-foreground">
+                          {episodes.length} of {story.episodeCount} episodes scripted
+                        </span>
+                      ) : null}
+                    </h3>
+                    {episodes === null ? (
+                      <p className="text-sm text-muted-foreground" role="alert">
+                        We couldn&apos;t load this story&apos;s episode scripts. Please refresh to try again.
+                      </p>
+                    ) : (
+                      <ul className="-mx-2 divide-y">
+                        {episodes.map((episode) => (
+                          <li key={episode.id}>
+                            <Link
+                              href={`/dashboard/stories/${story.id}/episodes/${episode.episodeNumber}`}
+                              className="flex items-center justify-between gap-4 rounded-md px-2 py-2.5 hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                            >
+                              <span className="min-w-0">
+                                <span className="block text-sm font-medium">Episode {episode.episodeNumber}</span>
+                                <span className="mt-0.5 block text-xs text-muted-foreground">
+                                  Updated{" "}
+                                  <time dateTime={episode.updatedAt}>{formatRelativeDate(episode.updatedAt)}</time>
+                                </span>
+                              </span>
+                              {episode.processing ? (
+                                <Badge variant="outline">Generating</Badge>
+                              ) : (
+                                <Badge variant="secondary">Script</Badge>
+                              )}
+                            </Link>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {truncated ? (
+                <p className="text-xs text-muted-foreground">
+                  Showing scripts from this project&apos;s newest stories. Older stories&apos; scripts are on each
+                  story&apos;s page (see Stories).
+                </p>
               ) : null}
             </>
           )}

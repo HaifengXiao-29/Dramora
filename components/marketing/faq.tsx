@@ -32,8 +32,8 @@ function isOrAre(tools: string[]): string {
 }
 
 /**
- * Where the tools stand, from lib/config/release.ts, e.g. "The Drama Analyzer
- * and the Story Generator are live too. The Episode Generator is planned."
+ * Where the tools stand, from lib/config/release.ts, e.g. "The Drama Analyzer,
+ * the Story Generator and the Episode Generator are live too."
  * Projects (the Idea stage) is left out — callers mention it themselves; a
  * tool with stages at several statuses is named once, at its most advanced
  * one. Pass `afterProjects: false` when the sentence doesn't follow a mention
@@ -68,6 +68,15 @@ function storyCostDetails(): string {
       ? `regenerating one character or one episode costs ${formatCredits(REGENERATE_STORY_CHARACTER)}`
       : `regenerating one character costs ${formatCredits(REGENERATE_STORY_CHARACTER)} and one episode ${formatCredits(REGENERATE_OUTLINE_EPISODE)}`;
   return ` In the ${STAGES.story.tool}, an outline costs ${formatCredits(GENERATE_EPISODE_OUTLINE)} per started block of ${EPISODES_PER_OUTLINE_CHARGE} episodes, and ${regenerate}.`;
+}
+
+/**
+ * The Episode Generator's costs beyond its headline one (once it's live):
+ * single-scene regenerations, from CREDIT_COSTS; edits are free.
+ */
+function episodeCostDetails(): string {
+  if (!isLive("scenes")) return "";
+  return ` In the ${STAGES.scenes.tool}, rewriting a whole episode costs the same as writing it, regenerating one scene costs ${formatCredits(CREDIT_COSTS.REGENERATE_EPISODE_SCENE)}, and editing the script yourself is free.`;
 }
 
 /** The first tool in the pipeline that will spend credits, e.g. "Drama Analyzer". */
@@ -106,7 +115,7 @@ function buildFaqs(billingLive: boolean): QuestionAndAnswer[] {
     {
       question: "How do credits work?",
       answer:
-        `Each AI tool has a set credit cost, shown before you run it. ${describeCreditCosts()}${storyCostDetails()} ` +
+        `Each AI tool has a set credit cost, shown before you run it. ${describeCreditCosts()}${storyCostDetails()}${episodeCostDetails()} ` +
         "If a run fails, its credits are refunded automatically. Projects don't use credits. Every credit added or used appears in your credit history, and your balance can never go below zero." +
         noToolSpendsYet,
     },
@@ -125,7 +134,9 @@ function buildFaqs(billingLive: boolean): QuestionAndAnswer[] {
     },
     {
       question: "Does it generate video or voices?",
-      answer: `Not today. ${brand.productName} is built for the story work, not video. ${toolStatusSentences({ afterProjects: false })} Video generation, AI voices and auto-posting aren't part of the product.`,
+      answer: isLive("production")
+        ? `No. ${brand.productName} is built for the story work, not video: the ${STAGES.scenes.tool} writes episode scripts and a production breakdown — locations, characters, dialogue, and visual and audio direction — for your crew or other tools, but it doesn't generate video, voices, images or music. Video generation, AI voices and auto-posting aren't part of the product.`
+        : `Not today. ${brand.productName} is built for the story work, not video. ${toolStatusSentences({ afterProjects: false })} Video generation, AI voices and auto-posting aren't part of the product.`,
     },
     {
       question: "Can the Analyzer read a TikTok or YouTube link?",

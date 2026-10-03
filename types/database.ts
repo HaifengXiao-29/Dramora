@@ -81,6 +81,62 @@ isOneToOne: false
       referencedColumns: ["id","user_id"]
     }
                   ]
+                },"episode_versions": {
+                  Row: {
+                    "base_version_id": string | null,"completed_at": string | null,"content": Json | null,"created_at": string,"credits_charged": number,"credits_refunded": boolean,"direction": string | null,"episode_id": string,"error_code": string | null,"id": string,"input_tokens": number | null,"kind": string,"latency_ms": number | null,"model": string | null,"output_tokens": number | null,"prompt_version": string | null,"provider": string | null,"request_id": string,"schema_version": string,"script_text": string | null,"status": string,"story_version_id": string | null,"target": number | null,"updated_at": string,"user_id": string,"version_number": number | null
+                  }
+                  Insert: {
+                    "base_version_id"?: string | null,"completed_at"?: string | null,"content"?: Json | null,"created_at"?: string,"credits_charged"?: number,"credits_refunded"?: boolean,"direction"?: string | null,"episode_id": string,"error_code"?: string | null,"id"?: string,"input_tokens"?: number | null,"kind": string,"latency_ms"?: number | null,"model"?: string | null,"output_tokens"?: number | null,"prompt_version"?: string | null,"provider"?: string | null,"request_id": string,"schema_version": string,"script_text"?: string | null,"status"?: string,"story_version_id"?: string | null,"target"?: number | null,"updated_at"?: string,"user_id": string,"version_number"?: number | null
+                  }
+                  Update: {
+                    "base_version_id"?: string | null,"completed_at"?: string | null,"content"?: Json | null,"created_at"?: string,"credits_charged"?: number,"credits_refunded"?: boolean,"direction"?: string | null,"episode_id"?: string,"error_code"?: string | null,"id"?: string,"input_tokens"?: number | null,"kind"?: string,"latency_ms"?: number | null,"model"?: string | null,"output_tokens"?: number | null,"prompt_version"?: string | null,"provider"?: string | null,"request_id"?: string,"schema_version"?: string,"script_text"?: string | null,"status"?: string,"story_version_id"?: string | null,"target"?: number | null,"updated_at"?: string,"user_id"?: string,"version_number"?: number | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "episode_versions_base_version_id_fkey"
+      columns: ["base_version_id"]
+isOneToOne: false
+      referencedRelation: "episode_versions"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "episode_versions_episode_owner_fk"
+      columns: ["episode_id","user_id"]
+isOneToOne: false
+      referencedRelation: "episodes"
+      referencedColumns: ["id","user_id"]
+    },{
+      foreignKeyName: "episode_versions_story_version_id_fkey"
+      columns: ["story_version_id"]
+isOneToOne: false
+      referencedRelation: "story_versions"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"episodes": {
+                  Row: {
+                    "created_at": string,"current_version_id": string | null,"episode_number": number,"id": string,"story_id": string,"updated_at": string,"user_id": string
+                  }
+                  Insert: {
+                    "created_at"?: string,"current_version_id"?: string | null,"episode_number": number,"id"?: string,"story_id": string,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "created_at"?: string,"current_version_id"?: string | null,"episode_number"?: number,"id"?: string,"story_id"?: string,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "episodes_current_version_fk"
+      columns: ["current_version_id","id"]
+isOneToOne: false
+      referencedRelation: "episode_versions"
+      referencedColumns: ["id","episode_id"]
+    },{
+      foreignKeyName: "episodes_story_owner_fk"
+      columns: ["story_id","user_id"]
+isOneToOne: false
+      referencedRelation: "stories"
+      referencedColumns: ["id","user_id"]
+    }
+                  ]
                 },"profiles": {
                   Row: {
                     "avatar_url": string | null,"created_at": string,"display_name": string | null,"email": string | null,"id": string,"updated_at": string

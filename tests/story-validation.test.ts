@@ -195,6 +195,14 @@ describe("storyBriefSchema", () => {
     expect(storyBriefSchema.parse(brief({ premise: `${"x".repeat(premiseMax)}\u0000\u0000` })).premise).toHaveLength(premiseMax);
   });
 
+  it("normalizes CRLF line breaks in the premise and direction (one character each)", () => {
+    expect(storyBriefSchema.parse(brief({ premise: "A long enough premise\r\nwith two lines." })).premise).toBe(
+      "A long enough premise\nwith two lines.",
+    );
+    const direction = Array.from({ length: 100 }, () => "abcd").join("\r\n"); // 499 as LF, 598 as CRLF
+    expect(generateStorySchema.parse(generateForm({ direction })).direction).toHaveLength(499);
+  });
+
   it("strips NUL from the premise but keeps its lines", () => {
     const premise = storyBriefSchema.parse(brief({ premise: `Line one\u0000 of the idea.\n\n\tLine two of the idea.` })).premise;
     expect(premise).toBe("Line one of the idea.\n\n\tLine two of the idea.");

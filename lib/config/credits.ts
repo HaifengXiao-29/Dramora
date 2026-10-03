@@ -33,7 +33,10 @@ export const CREDIT_COSTS = {
   REGENERATE_STORY_CHARACTER: 5,
   /** Regenerating one episode of an outline. */
   REGENERATE_OUTLINE_EPISODE: 5,
+  /** An episode script with its production breakdown; also a full rewrite. */
   GENERATE_EPISODE_SCRIPT: 10,
+  /** Regenerating one scene of an episode script. */
+  REGENERATE_EPISODE_SCENE: 3,
 } as const;
 
 /** Episodes covered by one GENERATE_EPISODE_OUTLINE charge ("per 10-episode outline"). */

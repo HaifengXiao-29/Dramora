@@ -12,7 +12,7 @@ import { GenerationProcessing } from "@/components/stories/generation-processing
 import { creditsLabel, generatingLabel, type StoryState } from "@/components/stories/labels";
 import { RestoreVersionButton } from "@/components/stories/restore-version-button";
 import { StoryBriefCard } from "@/components/stories/story-brief-card";
-import { StoryContentView } from "@/components/stories/story-content";
+import { StoryContentView, type EpisodeScripts } from "@/components/stories/story-content";
 import { StoryStatusBadge } from "@/components/stories/story-status-badge";
 import { VersionHistory } from "@/components/stories/version-history";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -23,6 +23,7 @@ import { requireUser } from "@/lib/auth/session";
 import { storyOperationCost } from "@/lib/config/stories";
 import { getAnalysis, listAnalyses } from "@/lib/db/analyses";
 import { getCreditSummary } from "@/lib/db/credits";
+import { listStoryEpisodes } from "@/lib/db/episodes";
 import { getProjects } from "@/lib/db/projects";
 import {
   getStory,
@@ -89,6 +90,22 @@ async function loadRecentAnalyses() {
   }
 }
 
+/** Which episodes have a script (or one being written), for the outline's links; empty if unreadable. */
+async function loadEpisodeScripts(storyId: string): Promise<EpisodeScripts> {
+  try {
+    const episodes = await listStoryEpisodes(storyId);
+    return Object.fromEntries(
+      episodes.map((episode) => [
+        episode.episodeNumber,
+        { hasScript: episode.currentVersionId !== null, processing: episode.processing },
+      ]),
+    );
+  } catch (error) {
+    logger.warn("stories.detail_episodes_failed", { error });
+    return {};
+  }
+}
+
 /**
  * The latest attempt failed and nothing changed on the story since (a later
  * generation, a restore or a brief edit all update the story), so the user
@@ -118,7 +135,7 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
   const requestedVersionId = firstParam(searchParams.version);
   const wantsEarlierVersion = Boolean(requestedVersionId && requestedVersionId !== story.currentVersionId);
 
-  const [versions, credits, projects, inspiration, recentAnalyses, currentVersion, requestedVersion] =
+  const [versions, credits, projects, inspiration, recentAnalyses, currentVersion, requestedVersion, episodeScripts] =
     await Promise.all([
       listStoryVersions(story.id),
       getCreditSummary(),
@@ -127,6 +144,7 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
       loadRecentAnalyses(),
       story.currentVersionId ? readStoryVersion(story.id, story.currentVersionId) : null,
       wantsEarlierVersion && requestedVersionId ? readStoryVersion(story.id, requestedVersionId) : null,
+      loadEpisodeScripts(story.id),
     ]);
 
   // An earlier version is shown read-only; anything else falls back to the current one.
@@ -271,9 +289,11 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
 
             {shown?.content ? (
               <StoryContentView
+                storyId={story.id}
                 content={shown.content}
                 editable={!viewing}
                 episodeCount={story.episodeCount}
+                episodeScripts={episodeScripts}
                 meta={
                   <>
                     Version {shown.versionNumber}

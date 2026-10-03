@@ -45,10 +45,36 @@ describe("getBreadcrumbs", () => {
     ],
     ["/dashboard/stories", [{ label: "Stories" }]],
     [
+      "/dashboard/stories/3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b/episodes/4",
+      [
+        { label: "Stories", href: "/dashboard/stories" },
+        { label: "Story", href: "/dashboard/stories/3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b" },
+        { label: "Episode 4" },
+      ],
+    ],
+    [
+      "/dashboard/stories/3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b/episodes/12",
+      [
+        { label: "Stories", href: "/dashboard/stories" },
+        { label: "Story", href: "/dashboard/stories/3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b" },
+        { label: "Episode 12" },
+      ],
+    ],
+    [
       "/dashboard/projects/3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b",
       [{ label: "Projects", href: "/dashboard/projects" }, { label: "Project details" }],
     ],
   ])("builds breadcrumbs for %s", (path, expected) => {
     expect(getBreadcrumbs(path)).toEqual(expected);
+  });
+
+  it.each([
+    "/dashboard/stories/not-a-uuid/episodes/1",
+    "/dashboard/stories/3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b/episodes/0",
+    "/dashboard/stories/3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b/episodes/01",
+    "/dashboard/stories/3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b/episodes/abc",
+    "/dashboard/stories/3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b/episodes/1/extra",
+  ])("falls back to Stories › Story for a malformed episode path (%s)", (path) => {
+    expect(getBreadcrumbs(path)).toEqual([{ label: "Stories", href: "/dashboard/stories" }, { label: "Story" }]);
   });
 });

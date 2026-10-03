@@ -41,10 +41,15 @@ export function isNavItemActive(pathname: string, item: NavItem): boolean {
 
 export type Breadcrumb = { label: string; href?: string };
 
+/** /dashboard/stories/<story uuid>/episodes/<episode number> (the episode page). */
+const EPISODE_PATH =
+  /^\/dashboard\/stories\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/episodes\/([1-9]\d{0,2})$/i;
+
 /**
  * Breadcrumb trail for a dashboard path, e.g.
- * /dashboard/projects/123 → Projects › Project details.
- * The last crumb is the current page and has no href.
+ * /dashboard/projects/123 → Projects › Project details, or an episode page →
+ * Stories › Story › Episode 3. The last crumb is the current page and has no
+ * href.
  */
 export function getBreadcrumbs(pathname: string): Breadcrumb[] {
   // Checkout return pages live outside /dashboard but belong to Billing.
@@ -52,6 +57,16 @@ export function getBreadcrumbs(pathname: string): Breadcrumb[] {
     return [
       { label: "Billing", href: "/dashboard/billing" },
       { label: pathname.startsWith("/billing/success") ? "Checkout complete" : "Checkout canceled" },
+    ];
+  }
+
+  const episode = EPISODE_PATH.exec(pathname);
+  if (episode) {
+    const [, storyId, episodeNumber] = episode;
+    return [
+      { label: "Stories", href: "/dashboard/stories" },
+      { label: "Story", href: `/dashboard/stories/${storyId}` },
+      { label: `Episode ${episodeNumber}` },
     ];
   }
 

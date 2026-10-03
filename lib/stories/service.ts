@@ -294,13 +294,24 @@ export function createStoryService(deps: StoryServiceDeps) {
       schemaVersion: config.schemaVersion,
     });
 
-    if (claimed === STORY_BUSY) throw new StoryError("GENERATION_IN_PROGRESS");
-    if (!claimed) {
-      // Claimed concurrently by the same submission.
+    if (claimed === STORY_BUSY || !claimed) {
+      // The same submission claimed concurrently (it may have hit either unique key): replay it.
       const existing = await repo.findByRequest(request.userId, request.requestId);
-      if (!existing) throw new StoryError("GENERATION_FAILED");
-      logger.info("stories.replayed", { versionId: existing.id, status: existing.status });
-      return { versionId: existing.id, storyId: existing.story_id, status: existing.status, replayed: true };
+      if (existing) {
+        logger.info("stories.replayed", { versionId: existing.id, status: existing.status });
+        return { versionId: existing.id, storyId: existing.story_id, status: existing.status, replayed: true };
+      }
+      throw new StoryError(claimed === STORY_BUSY ? "GENERATION_IN_PROGRESS" : "GENERATION_FAILED");
+    }
+
+    // The base check ran before the claim; once claimed nothing else can change
+    // the story, so check again and undo the (uncharged) claim if it moved.
+    const latest = await repo.findStory(request.userId, story.id);
+    if ((latest?.current_version_id ?? null) !== request.baseVersionId) {
+      await repo.deleteUnstarted(claimed.id).catch((error: unknown) => {
+        logger.error("stories.delete_unstarted_failed", { versionId: claimed.id, error });
+      });
+      throw new StoryError("STORY_CHANGED");
     }
 
     const versionId = claimed.id;

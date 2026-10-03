@@ -88,6 +88,28 @@ export const AI_OPERATIONS = {
     deadlineMs: 240_000,
     maxAttempts: 2,
   },
+  /** An episode script with its production breakdown (scenes, lines, visual/audio direction). */
+  generateEpisodeScript: {
+    promptVersion: "episode-script-v1",
+    schemaVersion: "episode-script-v1",
+    maxOutputTokens: 16_000,
+    temperature: null,
+    effort: LOW_EFFORT,
+    timeoutMs: 110_000,
+    deadlineMs: 240_000,
+    maxAttempts: 2,
+  },
+  /** One scene of an episode script, rewritten in the context of the rest. */
+  regenerateEpisodeScene: {
+    promptVersion: "episode-scene-v1",
+    schemaVersion: "episode-script-v1",
+    maxOutputTokens: 6_000,
+    temperature: null,
+    effort: LOW_EFFORT,
+    timeoutMs: 110_000,
+    deadlineMs: 240_000,
+    maxAttempts: 2,
+  },
 } as const satisfies Record<string, AIOperationConfig & { creditCost?: number }>;
 
 export type AIOperationName = keyof typeof AI_OPERATIONS;

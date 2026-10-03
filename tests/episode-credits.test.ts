@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+
+import { AI_OPERATIONS } from "@/lib/ai/operations";
+import { CREDIT_COSTS } from "@/lib/config/credits";
+import { EPISODE_GENERATION_STALE_AFTER_MS, EPISODE_OPERATIONS, episodeOperationCost } from "@/lib/config/episodes";
+
+describe("Episode Generator credit costs", () => {
+  it("are the published per-operation prices", () => {
+    expect(CREDIT_COSTS.GENERATE_EPISODE_SCRIPT).toBe(10);
+    expect(CREDIT_COSTS.REGENERATE_EPISODE_SCENE).toBe(3);
+  });
+
+  it("map each paid operation to its configured cost (edits are not a paid operation)", () => {
+    expect(episodeOperationCost("episode")).toBe(CREDIT_COSTS.GENERATE_EPISODE_SCRIPT);
+    expect(episodeOperationCost("scene")).toBe(CREDIT_COSTS.REGENERATE_EPISODE_SCENE);
+    expect([...EPISODE_OPERATIONS].sort()).toEqual(["episode", "scene"]);
+    expect(EPISODE_OPERATIONS).not.toContain("edit");
+  });
+
+  it("are positive, whole and bounded; a scene costs less than the whole episode", () => {
+    for (const operation of EPISODE_OPERATIONS) {
+      const cost = episodeOperationCost(operation);
+      expect(Number.isInteger(cost)).toBe(true);
+      expect(cost).toBeGreaterThan(0);
+      expect(cost).toBeLessThanOrEqual(CREDIT_COSTS.GENERATE_EPISODE_SCRIPT);
+    }
+    expect(episodeOperationCost("scene")).toBeLessThan(episodeOperationCost("episode"));
+  });
+
+  it("never come from the AI operation config (one source for prices)", () => {
+    expect(AI_OPERATIONS.generateEpisodeScript).not.toHaveProperty("creditCost");
+    expect(AI_OPERATIONS.regenerateEpisodeScene).not.toHaveProperty("creditCost");
+  });
+});
+
+describe("Episode Generator AI operations", () => {
+  it("have their own prompt versions and share the package schema version", () => {
+    expect(AI_OPERATIONS.generateEpisodeScript.promptVersion).toBe("episode-script-v1");
+    expect(AI_OPERATIONS.regenerateEpisodeScene.promptVersion).toBe("episode-scene-v1");
+    // A regenerated scene produces a full script in the same stored format.
+    expect(AI_OPERATIONS.regenerateEpisodeScene.schemaVersion).toBe(AI_OPERATIONS.generateEpisodeScript.schemaVersion);
+  });
+
+  it.each(["generateEpisodeScript", "regenerateEpisodeScene"] as const)("%s ends well before runs count as stale", (name) => {
+    const { deadlineMs, timeoutMs, maxAttempts, maxOutputTokens } = AI_OPERATIONS[name];
+    expect(timeoutMs).toBeLessThanOrEqual(deadlineMs);
+    expect(maxAttempts).toBeGreaterThanOrEqual(1);
+    expect(maxAttempts).toBeLessThanOrEqual(2);
+    expect(maxOutputTokens).toBeLessThanOrEqual(16_000);
+    // 300 s route budget (maxDuration) with 30 s for saving and settling, below the stale threshold.
+    expect(deadlineMs + 30_000).toBeLessThanOrEqual(300_000);
+    expect(300_000).toBeLessThan(EPISODE_GENERATION_STALE_AFTER_MS);
+  });
+});

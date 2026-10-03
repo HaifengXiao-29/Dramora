@@ -26,8 +26,12 @@ const optionalLine = (max: number, label: string) =>
     .regex(/^[^\u0000-\u001f\u007f]*$/, `Use a single line for the ${label}.`)
     .transform((value) => (value === "" ? null : value));
 
-/** Multi-line text: drops NUL (Postgres text can't store it), then trims. */
-const multiline = () => z.string().transform((value) => value.replaceAll("\u0000", ""));
+/**
+ * Multi-line text: drops NUL (Postgres text can't store it) and normalizes
+ * line endings (form posts send CRLF, which would count twice against limits).
+ */
+const multiline = () =>
+  z.string().transform((value) => value.replaceAll("\u0000", "").replace(/\r\n?/g, "\n"));
 
 const intFromForm = (message: string) =>
   z

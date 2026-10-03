@@ -5,6 +5,7 @@
 import { AIError, type AIErrorCode } from "@/lib/ai/errors";
 import type { AIProvider, StructuredRequest, StructuredResponse } from "@/lib/ai/provider";
 import type { DramaAnalysis } from "@/lib/ai/schemas/drama-analysis";
+import type { EpisodeScript, Scene } from "@/lib/ai/schemas/episode";
 import type { EpisodeOutline, OutlineEpisode, StoryBible, StoryCharacter } from "@/lib/ai/schemas/story";
 
 type Step = { output: unknown } | { error: AIErrorCode } | { crash: Error };
@@ -195,4 +196,41 @@ export function sampleOutlineEpisode(number: number): OutlineEpisode {
 /** A schema-valid outline of `count` episodes numbered 1…count. */
 export function sampleEpisodeOutline(count: number): EpisodeOutline {
   return { episodes: Array.from({ length: count }, (_, index) => sampleOutlineEpisode(index + 1)) };
+}
+
+// ------------------------------------------------------------ Episode Generator
+
+/**
+ * A schema-valid scene with the given number (lib/ai/schemas/episode.ts), with
+ * the characters of sampleStoryBible(): action lines have no speaker or
+ * delivery, dialogue lines name their speaker.
+ */
+export function sampleScene(number: number): Scene {
+  return {
+    number,
+    location: number % 2 === 1 ? "Lighthouse stairwell" : "Town archive",
+    timeOfDay: number % 2 === 1 ? "night" : "day",
+    characters: ["Mara Quinn", "Elias Venn"],
+    summary: `Mara pushes one step closer to the forged deed in scene ${number}.`,
+    lines: [
+      { kind: "action", character: null, text: "Fog presses against the cracked window.", direction: null },
+      { kind: "dialogue", character: "Mara Quinn", text: "You signed it after she died.", direction: "quiet, certain" },
+      { kind: "dialogue", character: "Elias Venn", text: "Paper remembers what people forget.", direction: null },
+    ],
+    visualDirection: "Handheld close-up on Mara's hands turning the ledger page.",
+    audioDirection: "Low foghorn under a ticking clock.",
+    transition: number % 2 === 1 ? "Cut to" : null,
+    sceneHook: `A light flickers on at the top of the stairs (scene ${number}).`,
+  };
+}
+
+/** A schema-valid episode script of `sceneCount` scenes numbered 1…sceneCount. */
+export function sampleEpisodeScript(sceneCount = 3): EpisodeScript {
+  return {
+    title: "The Ledger Turns",
+    objective: "Mara proves the deed was signed after her mother's death.",
+    openingHook: "A door slams on the lighthouse stairs.",
+    scenes: Array.from({ length: sceneCount }, (_, index) => sampleScene(index + 1)),
+    endingCliffhanger: "Someone has been reading Mara's notes.",
+  };
 }

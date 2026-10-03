@@ -11,7 +11,8 @@ function tagPattern(tags: readonly string[]): RegExp {
 }
 
 export function neutralizeTags(text: string, tags: readonly string[]): string {
-  return text.replace(tagPattern(tags), (tag) => tag.replace("<", "‹").replace(">", "›"));
+  // Every bracket in the match: a nested start ("<direction </direction>") must not survive.
+  return text.replace(tagPattern(tags), (tag) => tag.replaceAll("<", "‹").replaceAll(">", "›"));
 }
 
 /** Text on one line, so it can't add lines of instructions around a fence. */

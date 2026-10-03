@@ -3,15 +3,17 @@
 **AI-powered short drama intelligence and production.**
 
 A SaaS that helps short-form creators analyze what makes short dramas work and
-turn their own ideas into structured, episodic stories. The long-term product
-vision and architecture are described in [`PROJECT_SPEC.md`](./PROJECT_SPEC.md).
+turn their own ideas into structured, episodic stories and scene-by-scene
+episode scripts. The long-term product vision and architecture are described
+in [`PROJECT_SPEC.md`](./PROJECT_SPEC.md).
 
-> **Status:** Milestone 6 — AI Story Generator. Authentication, the application
-> shell, projects, profile settings, credits, Stripe subscriptions (Checkout,
-> Billing Portal, webhooks, monthly credit grants) and two paid AI tools — the
-> Drama Analyzer and the Story Generator (story bible and episode-by-episode
-> outline) — work today. Episode scripts and production breakdowns (Milestone 7)
-> are not built yet and are clearly marked "Coming soon" in the app.
+> **Status:** Milestone 7 — AI Episode Generator. Authentication, the
+> application shell, projects, profile settings, credits, Stripe subscriptions
+> (Checkout, Billing Portal, webhooks, monthly credit grants) and three paid AI
+> tools — the Drama Analyzer, the Story Generator (story bible and
+> episode-by-episode outline) and the Episode Generator (scene-by-scene episode
+> scripts with a production breakdown) — work today. There is no video, voice,
+> image or audio generation.
 
 ### Branding
 
@@ -63,13 +65,13 @@ Then fill in `.env.local` (see below) and apply the database migration.
 | ------------------------------- | -------- | ------------------ | ----------- |
 | `NEXT_PUBLIC_SUPABASE_URL`      | Yes      | Yes                | Your Supabase project URL, e.g. `https://abcd1234.supabase.co`. |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Yes      | Yes                | The project's public client key — the legacy **anon** key or the newer **publishable** key (`sb_publishable_…`). Safe to expose: all data access is enforced by Row Level Security. |
-| `SUPABASE_SERVICE_ROLE_KEY`     | Yes      | **Never**          | Secret key that bypasses RLS. Used **only** by server-only services: the credit service (`lib/credits/service.ts`) to call the credit database functions, the billing service, and the persistence of the AI tools (`lib/analyzer/repository.ts`, `lib/stories/repository.ts`). Without it the app runs but shows credits as unavailable. Never prefix it with `NEXT_PUBLIC_`. Local stack: `npx supabase status` → `SERVICE_ROLE_KEY`. |
+| `SUPABASE_SERVICE_ROLE_KEY`     | Yes      | **Never**          | Secret key that bypasses RLS. Used **only** by server-only services: the credit service (`lib/credits/service.ts`) to call the credit database functions, the billing service, and the persistence of the AI tools (`lib/analyzer/repository.ts`, `lib/stories/repository.ts`, `lib/episodes/repository.ts`). Without it the app runs but shows credits as unavailable. Never prefix it with `NEXT_PUBLIC_`. Local stack: `npx supabase status` → `SERVICE_ROLE_KEY`. |
 | `NEXT_PUBLIC_APP_URL`           | Prod     | Yes                | Public base URL of the app, used to build links in auth emails and Stripe return URLs. Defaults to `http://localhost:3000`. **Must be set in production.** |
 | `STRIPE_SECRET_KEY`             | Billing  | **Never**          | Stripe secret key (`sk_test_…` in development). Without it, paid plans show as unavailable. |
 | `STRIPE_WEBHOOK_SECRET`         | Billing  | **Never**          | Webhook signing secret (`whsec_…`) from `stripe listen` or the Dashboard endpoint. |
 | `STRIPE_CREATOR_PRICE_ID` / `STRIPE_PRO_PRICE_ID` / `STRIPE_STUDIO_PRICE_ID` | Billing | No (server-only) | Stripe Price IDs for the paid plans (`npm run stripe:setup` prints them). |
 | `STRIPE_PORTAL_CONFIGURATION_ID` | Billing | No (server-only)   | Billing Portal configuration (`bpc_…`) from `npm run stripe:setup`. Required: the app verifies in Stripe that plan switching is off and cancellation is at period end before opening the portal. |
-| `ANTHROPIC_API_KEY`             | AI tools | **Never**          | Anthropic API key (`sk-ant-…`). Read only by `lib/ai/config.ts`. Without it the Drama Analyzer and the Story Generator show as unavailable and nothing is charged; tests never need it. |
+| `ANTHROPIC_API_KEY`             | AI tools | **Never**          | Anthropic API key (`sk-ant-…`). Read only by `lib/ai/config.ts`. Without it the Drama Analyzer, the Story Generator and the Episode Generator show as unavailable and nothing is charged; tests never need it. |
 | `AI_PROVIDER`                   | No       | No (server-only)   | AI provider adapter. Defaults to `anthropic` (the only adapter today). |
 | `AI_MODEL`                      | No       | No (server-only)   | Model id used for every AI operation. Defaults to `DEFAULT_MODEL` in `lib/ai/config.ts`. Clients can never choose it. |
 
@@ -123,6 +125,10 @@ The migrations create:
 - `20261006120000_stories.sql` — `stories` (user-editable briefs) and
   `story_versions` (one row per paid generation; read-own RLS, server-only
   writes). See **AI Story Generator**.
+- `20261007120000_episodes.sql` — `episodes` (one row per scripted episode;
+  users may only choose its current version) and `episode_versions` (one row
+  per generation or edit; read-own RLS, server-only writes). See **AI Episode
+  Generator**.
 
 **Option A — Supabase CLI (recommended).** The CLI is installed as a dev
 dependency:
@@ -137,7 +143,8 @@ npm run db:push            # applies supabase/migrations to the linked project
 **every** file in `supabase/migrations/`, one at a time, in filename (timestamp)
 order — currently `20261002213000_foundation.sql`,
 `20261003120000_credits.sql`, `20261004120000_billing.sql`,
-`20261005120000_drama_analyses.sql`, then `20261006120000_stories.sql`. (Use this only for a fresh project; prefer
+`20261005120000_drama_analyses.sql`, `20261006120000_stories.sql`, then
+`20261007120000_episodes.sql`. (Use this only for a fresh project; prefer
 the CLI so migration history is tracked.)
 
 **Adding migrations later:**
@@ -467,8 +474,9 @@ characters with personality, motivation, goal, fear/weakness, relationships
 and arc; world; season arc from beginning through turning points, midpoint,
 reversal and climax to resolution and unresolved threads), then an
 **episode-by-episode outline** (summary, hook, conflict, major events, turning
-point, reveal, emotional objective and cliffhanger per episode). Episode
-scripts and production breakdowns are Milestone 7 and not part of it.
+point, reveal, emotional objective and cliffhanger per episode). Each outlined
+episode can then be written as a script by the **AI Episode Generator**
+(below).
 
 ```text
 Browser ─▶ createStoryAction / generateStoryAction / restoreStoryVersionAction
@@ -599,6 +607,161 @@ inspiration digest) and validation; `npm run test:db` runs
 `scripts/db/stories-test.sql` (RLS, column grants, lifecycle triggers,
 ownership).
 
+## AI Episode Generator
+
+The third paid AI tool (Milestone 7): for any episode in a story's **current
+outline**, write a production-ready **episode script** — the episode's
+objective, opening hook and ending cliffhanger, and 2–12 short scenes, each
+with location, time of day, characters, a summary, action and dialogue lines
+(dialogue with emotional/delivery direction), visual direction, audio
+direction, a transition and a scene hook. The episode page
+(`/dashboard/stories/<id>/episodes/<n>`, linked from the story workspace's
+outline) shows it as a **screenplay** and as a per-scene **production
+breakdown**; users can regenerate the whole episode or one scene with an
+optional direction, edit the screenplay text, copy it, export `.txt` and
+`.json`, and restore earlier versions. There is **no video, voice/TTS, image or
+audio generation** and no production provider of any kind: the package is
+provider-neutral (no provider-specific fields) so later production tools can
+consume it.
+
+```text
+Browser ─▶ generateEpisodeAction / saveEpisodeEditAction / restoreEpisodeVersionAction
+           (story id, episode number, operation, scene, direction, base version id, requestId only)
+             └─▶ episode service ─▶ repository (episodes, episode_versions, service role)
+                               ├─▶ story repository (the user's own story and its current outline)
+                               ├─▶ credit service (deduct / refund)
+                               └─▶ AIProvider ─▶ Anthropic adapter ─▶ Claude
+Pages ─▶ lib/db/episodes.ts (signed-in user's RLS client: episodes, versions, restore)
+```
+
+| Piece | Where |
+| --- | --- |
+| Per-operation limits and versions | `lib/ai/operations.ts` (`generateEpisodeScript`, `regenerateEpisodeScene`) |
+| Prompts | `lib/ai/prompts/episode.ts` (story, outline and user direction fenced as data) |
+| Output schemas (Zod) | `lib/ai/schemas/episode.ts` |
+| Screenplay rendering | `lib/episodes/screenplay.ts` (deterministic, client-safe) |
+| Paid workflow and edits | `lib/episodes/service.ts` (+ `repository.ts`, `errors.ts`, `actions.ts`) |
+| Reads and restore (RLS) | `lib/db/episodes.ts` |
+| Input validation / limits | `lib/validation/episode.ts`, `lib/config/episodes.ts` |
+| Costs | `CREDIT_COSTS` in `lib/config/credits.ts`, `episodeOperationCost()` in `lib/config/episodes.ts` |
+
+**Configuration.** Same as the other AI tools: `ANTHROPIC_API_KEY` (optionally
+`AI_MODEL`, `AI_PROVIDER`). Without a key the Episode Generator reports itself
+unavailable before anything is recorded or charged. The browser never chooses
+the provider, model, token limits, cost, amount or user. No video, voice,
+image or audio provider is configured or called.
+
+**Structured output and validation.** A full script is validated against
+`episodeScriptSchema` and a regenerated scene against
+`sceneRegenerationSchema`, with stricter checks on top — scenes numbered 1…n
+in order, dialogue always names its speaker, action lines carry no speaker or
+delivery, a regenerated scene keeps its number, and the rendered screenplay
+must fit the **40,000-character** stored limit (a regenerated scene is checked
+together with the rest of the script). Every string and list is bounded.
+Invalid output and transient failures are retried once within the time
+budget (`generateValidated`); malformed output is never stored as a completed
+version, and stored content is re-validated when read. Each completed version
+stores the validated package (JSONB) and the screenplay rendered from it.
+
+**Operations and costs** (server-side, shown in the UI before each run):
+
+| Operation | Cost |
+| --- | --- |
+| Write the episode script (or rewrite the whole episode) | 10 credits (`GENERATE_EPISODE_SCRIPT`) |
+| Regenerate one scene | 3 credits (`REGENERATE_EPISODE_SCENE`) |
+| Edit the screenplay text | Free |
+
+Both generations can carry a short direction from the user ("make the
+confrontation colder", ≤ 500 characters), fenced as data in the prompt. A
+script needs the story's episode outline, and the episode must be in the
+story's current outline; a scene regeneration needs an existing script and
+scene. Opening the episode page never charges anything. If an operation
+doesn't fit, nothing is charged.
+
+**Credit flow, refunds and idempotency.** Built from the same
+`generateValidated` + `createSettlement` blocks as the other tools:
+
+1. The server action authenticates the user and validates the input with Zod;
+   the service loads the story, its current outline and the episode
+   server-side (the user's own) and checks the operation fits. The page sends
+   the **base version id** it showed (none for a first script); if the
+   episode's current version changed since (another tab generated, edited or
+   restored), the request is refused **before anything is charged**, so a
+   stale page can't rewrite the wrong scene.
+2. It **claims** the request: a `processing` row in `episode_versions` keyed
+   by `(user_id, request_id)`. A partial unique index allows **one script
+   change per episode at a time** — a second concurrent request is refused
+   ("already being changed") instead of racing on the same base version.
+3. It **deducts** the server-side cost through the credit service with the
+   reference `episode:{version id}`. Not enough credits → the unstarted row is
+   deleted and nothing is charged.
+4. It generates, validates and saves the package and its screenplay as the
+   version's content.
+5. On any failure after the charge it marks the version `failed` (a guarded
+   transition), **refunds** with the same reference (idempotent in the
+   ledger) and sets `credits_refunded`. Users see only the messages in
+   `lib/episodes/errors.ts` (stored failure codes are described, never shown
+   raw).
+
+A double click, retry or resubmitted form carries the same `requestId` and gets
+the existing version back — no second charge, AI call or saved edit. While a
+change runs the episode page shows an honest processing state (no fake
+progress); refreshing it never starts another generation.
+
+**Edits.** Editing the screenplay text is free and saved as a new `edit`
+version built on the current one (same stale-page check, same one-change
+rule, ≤ 40,000 characters). The structured package — the production
+breakdown and the `.json` export — carries over unchanged; a later
+regeneration renders the screenplay from the package again (the edited text
+stays in its own version).
+
+**Versioning and restore.** Every completed change — the first script, a full
+rewrite, one regenerated scene or an edit — is a new `episode_versions` row
+holding the whole package and screenplay; regenerating one scene copies the
+other scenes from the base version. The database numbers versions per episode
+when they complete and makes the newest current; completed versions never
+change again. Users can restore any earlier completed version (it becomes
+`current_version_id`); a trigger rejects anything that isn't a completed
+version of the same episode, and **no restore while a change runs**, since
+its completion would replace the choice.
+
+**Recovery of interrupted runs.** `settleUnfinished(userId)` in
+`lib/episodes/service.ts` marks script changes still `processing` after
+`EPISODE_GENERATION_STALE_AFTER_MS` (6 minutes) as `failed` (`INTERRUPTED`)
+and refunds them, and retries refunds that didn't go through (a charge that
+may still be landing is only treated as absent after the stale threshold).
+It runs before each new change by the same user and is idempotent.
+
+**Limits.** 2–12 scenes per script and at most 30 action/dialogue lines per
+scene (`EPISODE_LIMITS`); direction ≤ 500 characters and screenplay ≤ 40,000
+characters (both also database CHECKs); at most 16,000 output tokens for a
+script and 6,000 for one scene, reasoning included; 110 s per attempt, at most
+2 attempts and 240 s in total. As for stories, the episode route's
+`maxDuration` must stay above the 240 s budget and below the 6-minute stale
+threshold. An edit that changes nothing is refused, and an episode keeps at
+most 100 versions (a database trigger; free edits can't grow storage without
+bound). Line endings are normalized before limits are checked (form posts send
+CRLF), here and in the Analyzer and Story Generator.
+
+**Data and access.** `episodes` has one row per scripted episode of a story
+(created by the server on its first generation) and points at the current
+version; users read their own and, through a **column grant**, may only
+change `current_version_id` (restore). `episode_versions` is read-own (the
+request id, provider, model, prompt version and token usage aren't granted)
+and every write is server-only (`lib/episodes/repository.ts`, service role).
+Triggers enforce the version lifecycle (`processing → completed | failed`,
+settled content immutable, gap-free numbering), make completed versions
+current, check the current version (completed, same episode, nothing running)
+and start new episodes without one. Composite foreign keys keep an episode's
+story and its versions owned by the same user; deleting a story deletes its
+episodes. Edits are constrained to be free and model-less in the database.
+
+**Testing without API keys.** The fake provider (`tests/support/fake-ai.ts`)
+stands in for Claude: `npm test` covers the episode schemas, prompts,
+validation and the paid workflow (charges, refunds, idempotency, stale pages,
+one change at a time); `npm run test:db` runs `scripts/db/episodes-test.sql`
+(RLS, column grants, lifecycle triggers, ownership).
+
 ## Development
 
 ```bash
@@ -613,8 +776,8 @@ Open [http://localhost:3000](http://localhost:3000).
 | `npm run dev`        | Start the dev server. |
 | `npm run lint`       | ESLint. |
 | `npm run typecheck`  | Generate Next.js route types, then `tsc --noEmit`. |
-| `npm test`           | Unit tests (Vitest): validation, redirects, env, navigation, dates, release status, credit service, billing (plan resolver, credit policy, Stripe normalizers, webhook signatures/processing) and the AI layer, analyzer service and Story Generator (schemas, prompts, validation) with a fake provider — no API key. |
-| `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs the RLS, credit, billing, analyzer, stories and concurrency suites (needs PostgreSQL binaries; no Docker). |
+| `npm test`           | Unit tests (Vitest): validation, redirects, env, navigation, dates, release status, credit service, billing (plan resolver, credit policy, Stripe normalizers, webhook signatures/processing) and the AI layer, analyzer service, Story Generator and Episode Generator (schemas, prompts, validation, paid workflow) with a fake provider — no API key. |
+| `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs the RLS, credit, billing, analyzer, stories, episodes and concurrency suites (needs PostgreSQL binaries; no Docker). |
 | `npm run test:db:docker` | Same as `test:db`, inside a `postgres:18` container — use it if native `initdb` fails (e.g. macOS shared-memory limits). |
 | `npm run test:integration` | Runs the real credit, billing and analyzer services against the local Supabase stack (`npx supabase start`, `.env.local`), with Stripe simulated in memory and a fake AI provider (no Stripe or AI keys needed): checkout, webhooks, analyses, refunds, concurrency, idempotency, plan changes and RLS. Creates and deletes its own test users. |
 | `npm run stripe:setup` | Creates/finds the Stripe products, prices and portal configuration (test mode) and prints the env vars. |
@@ -638,8 +801,9 @@ npm start
 3. **Settings → Environment Variables:** add `NEXT_PUBLIC_SUPABASE_URL`,
    `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (required for
    credits — never as a `NEXT_PUBLIC_` variable), `NEXT_PUBLIC_APP_URL`
-   (`https://<your-domain>`), `ANTHROPIC_API_KEY` for the Drama Analyzer
-   and the Story Generator (optionally `AI_MODEL`), and the Stripe variables for billing.
+   (`https://<your-domain>`), `ANTHROPIC_API_KEY` for the Drama Analyzer,
+   the Story Generator and the Episode Generator (optionally `AI_MODEL`), and
+   the Stripe variables for billing.
 4. **Settings → General → Node.js Version:** 22.x or newer.
 5. Deploy. Then, in Supabase **Authentication → URL Configuration**, set the
    **Site URL** to your production URL and add
@@ -657,7 +821,8 @@ app/
   api/stripe/webhook/   Stripe webhook endpoint (signature-verified)
   billing/              Checkout return pages (/billing/success, /billing/cancel)
   dashboard/            Protected app: home, projects, analyzer (+ /analyzer/[id] reports),
-                        stories (+ /stories/new, /stories/[id] workspace), credits, billing, settings
+                        stories (+ /stories/new, /stories/[id] workspace, /stories/[id]/episodes/<n>
+                        episode pages), credits, billing, settings
   opengraph-image.tsx   Generated social preview image (uses the brand config)
 components/
   ui/                   shadcn/ui primitives (generated; edit sparingly)
@@ -671,16 +836,22 @@ components/
   credits/              Credit history table and signed amounts
   analyzer/             Analyzer form, report, history list and status badge
   stories/              Story brief form, story workspace (bible, outline, regeneration, versions), list
+  episodes/             Episode page (screenplay, production breakdown, generate/regenerate, edit,
+                        copy/export, versions, processing and failure states)
   feedback/             FlashToast (toast after server-side redirects)
   forms/                Shared form helpers (field errors, submit button)
 lib/
   config/               brand.ts, navigation.ts, plans.ts (prices + Stripe price env keys), credits.ts,
-                        release.ts (what is live), analyzer.ts (input limits), stories.ts (story limits, platforms, costs)
+                        release.ts (what is live), analyzer.ts (input limits), stories.ts (story limits, platforms, costs),
+                        episodes.ts (script limits, times of day, costs)
   ai/                   AI provider abstraction: provider interface, config, operations (limits/versions),
                         Anthropic adapter (the only SDK import), paid-operation.ts (shared paid-run blocks), prompts/, schemas/
   analyzer/             Drama Analyzer service (paid workflow), repository (service role), errors, actions
   stories/              Story Generator service (paid workflow), repository (service role), errors, actions
-  supabase/             Supabase clients: browser, server, proxy, admin (service role: credits, billing, analyzer, stories only)
+  episodes/             Episode Generator service (paid workflow, edits), repository (service role), screenplay
+                        renderer, errors, actions
+  supabase/             Supabase clients: browser, server, proxy, admin (service role: credits, billing, analyzer,
+                        stories, episodes only)
   auth/                 Session helpers, auth server actions, safe redirects
   db/                   Server-only data access for the signed-in user (RLS client)
   credits/              Credit service (server-only mutations), queries, errors, types
@@ -693,7 +864,7 @@ supabase/
   config.toml           Supabase CLI / local stack config
   migrations/           SQL migrations (source of truth)
   seed.sql              Local-only test users (alice/bob) and a sample project
-scripts/                test-db.sh + SQL suites (RLS, credits, billing, analyzer, stories), concurrency tests, stripe-setup.mts
+scripts/                test-db.sh + SQL suites (RLS, credits, billing, analyzer, stories, episodes), concurrency tests, stripe-setup.mts
 tests/                  Vitest unit tests; tests/integration/ runs against the local stack; tests/support/ has the Stripe simulator and the fake AI provider
 proxy.ts                Next.js proxy (formerly "middleware"): session refresh + route gating
 ```
@@ -705,7 +876,7 @@ proxy.ts                Next.js proxy (formerly "middleware"): session refresh +
   (`getClaims()` validates the JWT); and PostgreSQL RLS is the final authority.
 - **Data access** goes through `lib/db/*` (the signed-in user's RLS client) or,
   for credits, `lib/credits/*`; generated AI results are written only by the
-  analyzer and story repositories (service role). Ownership (`user_id`) always comes from the
+  analyzer, story and episode repositories (service role). Ownership (`user_id`) always comes from the
   verified session, never from form input.
 - **Server actions** validate input with Zod and return user-safe messages.
   Internal errors are logged as structured JSON and never shown to users.
@@ -776,8 +947,17 @@ shadcn/ui; Supabase SSR auth (sign-up, login, logout, email callback);
 - Paid workflow shared with the Analyzer (`lib/ai/paid-operation.ts`): idempotent claim → deduct → generate → validate → save; one generation per story at a time; refunds on every failure; recovery of interrupted runs
 - Stories in navigation, on the dashboard (quick action, recent stories), on each project page and from completed analyses; the landing page shows the live Story Generator
 
+**Milestone 7 — AI Episode Generator:**
+
+- Episode scripts for any episode of a story's current outline: objective, opening hook, 2–12 short scenes (location, time of day, characters, action, dialogue with delivery direction, visual and audio direction, transition, scene hook) and an ending cliffhanger
+- A provider-neutral production package (bounded Zod schema, validated before persistence) rendered as a screenplay and as a per-scene production breakdown; copy, `.txt` and `.json` export
+- Regeneration of the whole episode or one scene with an optional direction (server-side costs); free screenplay edits saved as versions; restore earlier versions
+- `episodes` + `episode_versions` with RLS, column grants and lifecycle triggers; one change per episode at a time; stale pages refused before any charge
+- Paid workflow shared with the other tools: idempotent claim → deduct → generate → validate → save; refunds on every failure; recovery of interrupted runs
+- Episode scripts linked from each story's outline and listed on each project page; the landing page shows the live Episode Generator. No video, voice, image or audio generation
+
 ## Future milestones
 
 See [`PROJECT_SPEC.md` § 54](./PROJECT_SPEC.md) for the full plan:
 
-7. Episode Generator · 8. Polish (SEO, analytics) · 9. Production
+8. Polish (SEO, analytics) · 9. Production

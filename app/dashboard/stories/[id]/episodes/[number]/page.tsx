@@ -1,0 +1,413 @@
+import { ArrowLeft, ChevronLeft, ChevronRight, CircleAlert, Eye, Info } from "lucide-react";
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { cache } from "react";
+
+import { PageHeader } from "@/components/dashboard/page-header";
+import { EmptyScript } from "@/components/episodes/empty-script";
+import { EpisodeProcessing } from "@/components/episodes/episode-processing";
+import { EpisodeScriptView } from "@/components/episodes/episode-script-view";
+import { EpisodeStatusBadge } from "@/components/episodes/episode-status-badge";
+import { EpisodeVersionHistory } from "@/components/episodes/episode-version-history";
+import { FailedChange } from "@/components/episodes/failed-change";
+import { EpisodeGenerationProvider } from "@/components/episodes/generate-episode-dialog";
+import {
+  creditsLabel,
+  episodePath,
+  episodeVersionLabel,
+  episodeWorkingLabel,
+  type EpisodeState,
+} from "@/components/episodes/labels";
+import { OutlineBriefCard } from "@/components/episodes/outline-brief-card";
+import { RestoreEpisodeVersionButton } from "@/components/episodes/restore-episode-version-button";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { isAIConfigured } from "@/lib/ai/config";
+import { requireUser } from "@/lib/auth/session";
+import { episodeOperationCost } from "@/lib/config/episodes";
+import { getCreditSummary } from "@/lib/db/credits";
+import {
+  listEpisodeVersions,
+  readEpisode,
+  readEpisodeVersion,
+  type EpisodeSummary,
+  type EpisodeVersionSummary,
+} from "@/lib/db/episodes";
+import { readStory, readStoryVersion } from "@/lib/db/stories";
+import { EPISODE_ERROR_MESSAGES } from "@/lib/episodes/errors";
+import { renderScreenplay } from "@/lib/episodes/screenplay";
+import { getEpisodeService } from "@/lib/episodes/service";
+import { formatDateTime } from "@/lib/format";
+import { logger } from "@/lib/logger";
+import { episodeNumberSchema } from "@/lib/validation/episode";
+
+/**
+ * Script changes run as server actions on this page and wait for the model
+ * (up to two attempts, see lib/ai/operations.ts), so give them room beyond the
+ * platform default. Changes still running past this are settled as interrupted.
+ */
+export const maxDuration = 300;
+
+const UNAVAILABLE_REASON =
+  "The Episode Generator isn't available here: no AI provider is configured in this environment. Nothing will be charged.";
+const RUNNING_REASON = "A script change is already running for this episode. Wait for it to finish, then try again.";
+
+/** "1"…"20" only (no "01"), so every episode has one URL. */
+function parseEpisodeNumber(value: string): number | null {
+  const parsed = episodeNumberSchema.safeParse(value);
+  return parsed.success && String(parsed.data) === value ? parsed.data : null;
+}
+
+function firstParam(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+/**
+ * Lazy recovery: fail and refund this user's interrupted script changes (and
+ * retry pending refunds) before reading, so the episode, its history and the
+ * balance are accurate. Idempotent; never blocks the page.
+ */
+async function settleInterrupted(userId: string) {
+  try {
+    await getEpisodeService().settleUnfinished(userId);
+  } catch (error) {
+    logger.error("episodes.page_settle_failed", { userId, error });
+  }
+}
+
+/**
+ * Everything the workspace shows: the user's story (RLS), its current outline
+ * entry for this episode, and the episode's script and history. Memoized per
+ * request, so generateMetadata and the page share one settle and one set of
+ * reads.
+ */
+const loadWorkspace = cache(async (storyId: string, episodeNumber: number) => {
+  const { user } = await requireUser();
+  await settleInterrupted(user.id);
+
+  // Uncached: settling may have just changed things.
+  const story = await readStory(storyId);
+  if (!story) return null;
+
+  const [storyVersion, episode] = await Promise.all([
+    story.currentVersionId ? readStoryVersion(story.id, story.currentVersionId) : null,
+    readEpisode(story.id, episodeNumber),
+  ]);
+  const outline = storyVersion?.content?.outline ?? null;
+  const [versions, current] = await Promise.all([
+    episode ? listEpisodeVersions(episode.id) : ([] as EpisodeVersionSummary[]),
+    episode?.currentVersionId ? readEpisodeVersion(episode.id, episode.currentVersionId) : null,
+  ]);
+
+  return {
+    story,
+    hasOutline: outline !== null,
+    outlineNumbers: outline?.episodes.map((entry) => entry.number) ?? [],
+    outlineEpisode: outline?.episodes.find((entry) => entry.number === episodeNumber) ?? null,
+    episode,
+    versions,
+    current: current?.status === "completed" ? current : null,
+  };
+});
+
+export async function generateMetadata(
+  props: PageProps<"/dashboard/stories/[id]/episodes/[number]">,
+): Promise<Metadata> {
+  const { id, number } = await props.params;
+  const episodeNumber = parseEpisodeNumber(number);
+  if (!episodeNumber) return { title: "Episode not found" };
+  const workspace = await loadWorkspace(id, episodeNumber).catch(() => null);
+  if (!workspace) return { title: "Episode not found" };
+  const title = workspace.current?.script?.title ?? workspace.outlineEpisode?.title;
+  return { title: title ? `Ep. ${episodeNumber} · ${title}` : `Episode ${episodeNumber}` };
+}
+
+/**
+ * The latest attempt was a failed AI change and nothing changed on the
+ * episode since (a later version or a restore updates the episode), so the
+ * user still needs to know about it. Failed edits were reported in the editor.
+ */
+function unresolvedFailure(
+  episode: EpisodeSummary | null,
+  versions: EpisodeVersionSummary[],
+): EpisodeVersionSummary | null {
+  const latest = versions[0];
+  if (!episode || latest?.status !== "failed" || latest.kind === "edit") return null;
+  return Date.parse(latest.completedAt ?? latest.updatedAt) >= Date.parse(episode.updatedAt) ? latest : null;
+}
+
+/** The generated version an edit's production breakdown comes from (edits copy it from their base). */
+function generatedAncestor(
+  version: EpisodeVersionSummary,
+  versions: EpisodeVersionSummary[],
+): EpisodeVersionSummary | null {
+  let cursor: EpisodeVersionSummary | undefined = version;
+  for (let step = 0; cursor && cursor.kind === "edit" && step < versions.length; step += 1) {
+    const baseId: string | null = cursor.baseVersionId;
+    cursor = baseId ? versions.find((candidate) => candidate.id === baseId) : undefined;
+  }
+  return cursor && cursor.kind !== "edit" ? cursor : null;
+}
+
+export default async function EpisodePage(props: PageProps<"/dashboard/stories/[id]/episodes/[number]">) {
+  const { id, number } = await props.params;
+  const searchParams = await props.searchParams;
+  const episodeNumber = parseEpisodeNumber(number);
+  if (!episodeNumber) notFound();
+
+  const workspace = await loadWorkspace(id, episodeNumber);
+  if (!workspace) notFound();
+  const { story, hasOutline, outlineNumbers, outlineEpisode, episode, versions, current } = workspace;
+
+  const processing = versions.find((version) => version.status === "processing") ?? null;
+  // Episodes come from the outline; one that left it stays reachable while it has a script.
+  if (!outlineEpisode && !current && !processing) notFound();
+
+  const requestedVersionId = firstParam(searchParams.version);
+  const wantsEarlierVersion = Boolean(requestedVersionId && requestedVersionId !== episode?.currentVersionId);
+  const [credits, requestedVersion] = await Promise.all([
+    getCreditSummary(),
+    wantsEarlierVersion && episode && requestedVersionId ? readEpisodeVersion(episode.id, requestedVersionId) : null,
+  ]);
+
+  // An earlier version is shown read-only; anything else falls back to the current one.
+  const viewing = requestedVersion?.status === "completed" ? requestedVersion : null;
+  const versionMissing = wantsEarlierVersion && !viewing;
+  const shown = viewing ?? current;
+
+  const failure = processing ? null : unresolvedFailure(episode, versions);
+  const available = isAIConfigured();
+  const blockedReason = !available ? UNAVAILABLE_REASON : processing ? RUNNING_REASON : null;
+  const rewriteDisabledReason = outlineEpisode
+    ? null
+    : hasOutline
+      ? EPISODE_ERROR_MESSAGES.EPISODE_NOT_FOUND
+      : EPISODE_ERROR_MESSAGES.OUTLINE_REQUIRED;
+  const balance = credits.status === "ready" ? credits.balance : null;
+  const costs = { episode: episodeOperationCost("episode"), scene: episodeOperationCost("scene") };
+
+  const title = shown?.script?.title ?? outlineEpisode?.title ?? null;
+  const ancestor = shown ? (generatedAncestor(shown, versions) ?? shown) : null;
+  const storyChanged = Boolean(
+    ancestor?.storyVersionId && story.currentVersionId && ancestor.storyVersionId !== story.currentVersionId,
+  );
+  const scriptText = shown
+    ? (shown.scriptText ?? (shown.script ? renderScreenplay(shown.script, { episodeNumber }) : null))
+    : null;
+
+  const state: EpisodeState = processing
+    ? { kind: "writing" }
+    : current
+      ? { kind: "ready", versionNumber: current.versionNumber }
+      : { kind: "empty" };
+  const announcement = processing
+    ? `${episodeWorkingLabel(processing)}…`
+    : failure
+      ? "The last change didn't complete."
+      : current?.versionNumber
+        ? `Version ${current.versionNumber} is current.`
+        : "No script yet.";
+
+  const previousNumber = outlineNumbers.includes(episodeNumber - 1) ? episodeNumber - 1 : null;
+  const nextNumber = outlineNumbers.includes(episodeNumber + 1) ? episodeNumber + 1 : null;
+  const storyHref = `/dashboard/stories/${story.id}`;
+
+  return (
+    <EpisodeGenerationProvider
+      storyId={story.id}
+      episodeNumber={episodeNumber}
+      baseVersionId={episode?.currentVersionId ?? null}
+      balance={balance}
+      blockedReason={blockedReason}
+    >
+      <div className="space-y-8">
+        {/* Same element across refreshes, so a status change is announced. */}
+        <p className="sr-only" role="status">
+          {announcement}
+        </p>
+
+        <div className="space-y-2">
+          <Link
+            href={storyHref}
+            className="-ml-1 inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-md px-1 text-sm text-muted-foreground hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none lg:min-h-8"
+          >
+            <ArrowLeft className="size-4 shrink-0" aria-hidden="true" />
+            <span className="sr-only">Back to the story: </span>
+            <span className="truncate">{story.title}</span>
+          </Link>
+          <PageHeader
+            title={
+              <>
+                Episode {episodeNumber}
+                {title ? <span className="font-normal text-muted-foreground"> — {title}</span> : null}
+              </>
+            }
+            description={
+              <span className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                <EpisodeStatusBadge state={state} />
+                {episode ? (
+                  <span>
+                    Updated <time dateTime={episode.updatedAt}>{formatDateTime(episode.updatedAt)}</time>
+                  </span>
+                ) : null}
+                <span>
+                  {balance === null ? (
+                    "Balance unavailable"
+                  ) : (
+                    <>
+                      Balance: <span className="font-medium text-foreground tabular-nums">{creditsLabel(balance)}</span>
+                    </>
+                  )}
+                </span>
+              </span>
+            }
+            actions={
+              previousNumber || nextNumber ? (
+                <nav aria-label="Other episodes" className="flex flex-wrap gap-2">
+                  {previousNumber ? (
+                    <Button asChild variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
+                      <Link href={episodePath(story.id, previousNumber)}>
+                        <ChevronLeft aria-hidden="true" />
+                        Episode {previousNumber}
+                      </Link>
+                    </Button>
+                  ) : null}
+                  {nextNumber ? (
+                    <Button asChild variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
+                      <Link href={episodePath(story.id, nextNumber)}>
+                        Episode {nextNumber}
+                        <ChevronRight aria-hidden="true" />
+                      </Link>
+                    </Button>
+                  ) : null}
+                </nav>
+              ) : null
+            }
+          />
+        </div>
+
+        <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_19rem] xl:grid-rows-[auto_1fr]">
+          <div className="min-w-0 space-y-6 xl:col-start-1 xl:row-span-2 xl:row-start-1">
+            {versionMissing ? (
+              <Alert role="status">
+                <CircleAlert />
+                <AlertDescription>
+                  That version isn&apos;t available — it may not have completed. Showing the current version.
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            {viewing ? (
+              <Alert role="status">
+                <Eye />
+                <AlertTitle>
+                  You&apos;re viewing version {viewing.versionNumber}
+                  {current?.versionNumber ? ` (the current version is ${current.versionNumber})` : ""}
+                </AlertTitle>
+                <AlertDescription>
+                  <p>It&apos;s read-only. Make it current to keep working from it — that&apos;s free, and nothing is deleted.</p>
+                  <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                    <RestoreEpisodeVersionButton
+                      storyId={story.id}
+                      episodeNumber={episodeNumber}
+                      versionId={viewing.id}
+                      versionNumber={viewing.versionNumber ?? 0}
+                      disabledReason={processing ? RUNNING_REASON : null}
+                    />
+                    <Button asChild variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
+                      <Link href={episodePath(story.id, episodeNumber)}>Back to current version</Link>
+                    </Button>
+                  </div>
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            {!available && !viewing ? (
+              <Alert>
+                <CircleAlert />
+                <AlertTitle>Script writing isn&apos;t available here</AlertTitle>
+                <AlertDescription>
+                  No AI provider is configured in this environment, so scripts can&apos;t be written or regenerated.
+                  You can still edit, copy and download scripts and browse versions. Nothing will be charged.
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            {processing ? <EpisodeProcessing label={episodeWorkingLabel(processing)} /> : null}
+            {failure ? <FailedChange version={failure} hasScript={Boolean(current)} /> : null}
+
+            {shown && storyChanged ? (
+              <p className="flex items-start gap-2 rounded-lg bg-muted/50 px-3 py-2 text-sm text-muted-foreground">
+                <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <span>
+                  The story has changed since this script was written. Rewrite the episode to use the latest story and
+                  outline — or keep this script as it is.
+                </span>
+              </p>
+            ) : null}
+
+            {shown && scriptText !== null ? (
+              <EpisodeScriptView
+                storyId={story.id}
+                storyTitle={story.title}
+                episodeNumber={episodeNumber}
+                version={{ id: shown.id, versionNumber: shown.versionNumber, kind: shown.kind }}
+                script={shown.script}
+                scriptText={scriptText}
+                breakdownFromVersion={shown.kind === "edit" && ancestor !== shown ? (ancestor?.versionNumber ?? null) : null}
+                mode={viewing ? "viewing" : "current"}
+                meta={
+                  <>
+                    Version {shown.versionNumber} · {episodeVersionLabel(shown)}
+                    {viewing ? " (read-only)" : " · current"}
+                    {shown.completedAt ? (
+                      <>
+                        {" · "}
+                        <time dateTime={shown.completedAt}>{formatDateTime(shown.completedAt)}</time>
+                      </>
+                    ) : null}
+                  </>
+                }
+                balance={balance}
+                costs={costs}
+                blockedReason={blockedReason}
+                rewriteDisabledReason={rewriteDisabledReason}
+                changeRunning={processing !== null}
+              />
+            ) : shown ? (
+              <Alert>
+                <CircleAlert />
+                <AlertTitle>This version can&apos;t be displayed</AlertTitle>
+                <AlertDescription>
+                  It was saved in a format this version of the app can&apos;t read. Your other versions are unaffected.
+                </AlertDescription>
+              </Alert>
+            ) : processing ? null : (
+              <EmptyScript
+                episodeNumber={episodeNumber}
+                cost={costs.episode}
+                balance={balance}
+                blockedReason={blockedReason ?? rewriteDisabledReason}
+              />
+            )}
+          </div>
+
+          <div className="min-w-0 xl:col-start-2 xl:row-start-1">
+            <OutlineBriefCard storyId={story.id} episodeNumber={episodeNumber} episode={outlineEpisode} />
+          </div>
+
+          <div className="min-w-0 xl:col-start-2 xl:row-start-2">
+            <EpisodeVersionHistory
+              storyId={story.id}
+              episodeNumber={episodeNumber}
+              versions={versions}
+              currentVersionId={episode?.currentVersionId ?? null}
+              shownVersionId={shown?.id ?? null}
+            />
+          </div>
+        </div>
+      </div>
+    </EpisodeGenerationProvider>
+  );
+}

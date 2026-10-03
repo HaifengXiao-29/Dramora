@@ -25,6 +25,7 @@ const RATES = [
   { stage: "story", label: "Regenerate one character", cost: CREDIT_COSTS.REGENERATE_STORY_CHARACTER },
   { stage: "episodes", label: "Regenerate one outline episode", cost: CREDIT_COSTS.REGENERATE_OUTLINE_EPISODE },
   { stage: "scenes", label: "Generate an episode script", cost: CREDIT_COSTS.GENERATE_EPISODE_SCRIPT },
+  { stage: "scenes", label: "Regenerate one scene", cost: CREDIT_COSTS.REGENERATE_EPISODE_SCENE },
 ] as const satisfies readonly { stage: StageId; label: string; cost: number }[];
 
 function stageStatus(id: StageId) {
@@ -79,8 +80,8 @@ export function Pricing({ pricing }: { pricing: PublicPricing }) {
           </h2>
           <div className="mt-6 space-y-3">
             <p className="text-pretty type-lead">
-              Credits pay for the AI tools as they ship; creating and managing projects doesn&apos;t use them. Every
-              account starts with {formatCredits(FREE_SIGNUP_CREDITS)} credits on signup.
+              Credits pay for the AI tools; creating and managing projects, and editing your scripts, doesn&apos;t use
+              them. Every account starts with {formatCredits(FREE_SIGNUP_CREDITS)} credits on signup.
             </p>
             <p className="text-pretty type-lead">
               {billingLive

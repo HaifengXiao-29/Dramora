@@ -44,6 +44,13 @@ describe("analyzeFormSchema", () => {
     });
   });
 
+  it("counts a CRLF line break (as form posts send it) once, and stores LF", () => {
+    const sourceText = Array.from({ length: 1500 }, () => "y".repeat(19)).join("\r\n"); // 29,999 as LF, 31,498 as CRLF
+    const result = analyzeFormSchema.parse(form({ sourceText }));
+    expect(result.sourceText).not.toContain("\r");
+    expect(result.sourceText).toHaveLength(29_999);
+  });
+
   it("keeps a valid project id and genre", () => {
     const result = analyzeFormSchema.parse(form({ projectId: ` ${PROJECT_ID} `, genre: " revenge " }));
     expect(result.projectId).toBe(PROJECT_ID);

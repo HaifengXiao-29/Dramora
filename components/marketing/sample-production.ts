@@ -1,3 +1,4 @@
+import type { Scene } from "@/lib/ai/schemas/episode";
 import type { ProjectGenre, ProjectStatus } from "@/lib/projects/constants";
 
 /**
@@ -124,30 +125,45 @@ export const SCENE_3 = {
   fields: { emotion: "Humiliation → suspicion", visual: SAMPLE_SCENES[2].visual, transition: "Cut to" },
 };
 
-/** Scene 5 of episode 1 as a script plus its structured fields (episode showcase). */
+/**
+ * Episode 1 as the Episode Generator stores it (episode showcase): the
+ * episode-level fields, and scene 5 in the real package shape (typed against
+ * the generator's schema, so the mockup can't drift from the product).
+ * Location, time, characters, visual and audio come from the scene list, so
+ * the screenplay and the breakdown agree.
+ */
+export const EPISODE_1_SCRIPT = {
+  title: SAMPLE_SERIES.episodes[0].title,
+  objective: "Break Elena's wedding and plant the question of who forged the papers.",
+  openingHook: SAMPLE_SERIES.episodes[0].hook,
+  endingCliffhanger: SAMPLE_SERIES.episodes[0].cliffhanger,
+  /** Version shown as current in the showcase. */
+  currentVersion: 2,
+} as const;
+
 export const SCENE_5 = {
-  heading: "SCENE 5 — HOTEL STEPS — NIGHT",
-  blocks: [
-    { kind: "VISUAL", text: "Rain. Elena alone on the steps, the papers soaking in her hand." },
-    { kind: "ACTION", text: "A car door. A man in a dark suit steps out of the rain and stops one step below her." },
-    { character: "ADRIAN", text: "You're Elena Shaw." },
-    { character: "ELENA", text: "Who are you?" },
-    { character: "ADRIAN", text: "I'm the man you were supposed to marry." },
-    { kind: "VISUAL", text: "Hold on Elena. Cut to black." },
-  ] as const,
-  // Location, time, characters, visual and audio come from the scene list, so both views agree.
-  fields: [
-    { label: "Location", value: SAMPLE_SCENES[4].location, key: true },
-    { label: "Time", value: SAMPLE_SCENES[4].time, key: true },
-    { label: "Characters", value: SAMPLE_SCENES[4].characters.join(", "), key: true },
-    { label: "Action", value: "A stranger steps out of the rain.", key: false },
-    { label: "Emotional direction", value: "Disbelief → resolve", key: true },
-    { label: "Visual direction", value: SAMPLE_SCENES[4].visual, key: false },
-    { label: "Audio direction", value: SAMPLE_SCENES[4].audio, key: false },
-    { label: "Transition", value: "Cut to black", key: true },
-    { label: "Scene hook", value: "A claim she can't disprove.", key: false },
+  number: 5,
+  location: SAMPLE_SCENES[4].location,
+  timeOfDay: "night",
+  characters: SAMPLE_SCENES[4].characters,
+  summary: "Alone on the hotel steps, Elena meets a stranger who says he is her real groom.",
+  lines: [
+    { kind: "action", character: null, direction: null, text: "Rain. Elena alone on the steps, the papers soaking in her hand." },
+    {
+      kind: "action",
+      character: null,
+      direction: null,
+      text: "A car door. A man in a dark suit steps out of the rain and stops one step below her.",
+    },
+    { kind: "dialogue", character: "Adrian", direction: "quiet, certain", text: "You're Elena Shaw." },
+    { kind: "dialogue", character: "Elena", direction: "guarded", text: "Who are you?" },
+    { kind: "dialogue", character: "Adrian", direction: null, text: "I'm the man you were supposed to marry." },
   ],
-};
+  visualDirection: SAMPLE_SCENES[4].visual,
+  audioDirection: SAMPLE_SCENES[4].audio,
+  transition: "Cut to black",
+  sceneHook: "A claim she can't disprove.",
+} satisfies Scene;
 
 /** The reference drama studied in the Analyzer showcase (fictional). */
 export const REFERENCE_DRAMA = {

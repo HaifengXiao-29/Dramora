@@ -7,7 +7,8 @@ type ConceptFrameProps = {
   /**
    * The release status of what this frame previews. "live" is deliberately not
    * allowed: once a tool ships, its showcase must be redrawn from the real UI
-   * in a LiveFrame (typecheck enforces it). null = mixed (the hero board).
+   * in a LiveFrame (typecheck enforces it). null = no single status (the hero
+   * board, a concept of the whole workspace).
    */
   status: Exclude<StageStatus, "live"> | null;
   /** Required, visible caption: says it's a concept and that sample content is fictional. */

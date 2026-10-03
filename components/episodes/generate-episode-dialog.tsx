@@ -1,0 +1,487 @@
+"use client";
+
+import { CircleAlert, Coins, Loader2, Sparkles, TriangleAlert } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { createContext, use, useActionState, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+
+import { FieldError } from "@/components/forms/form-fields";
+import { creditsLabel } from "@/components/episodes/labels";
+import { newRequestId } from "@/components/stories/request-id";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { formatCredits } from "@/lib/config/credits";
+import { EPISODE_LIMITS, type EpisodeOperation } from "@/lib/config/episodes";
+import { generateEpisodeAction, type GenerateEpisodeState } from "@/lib/episodes/actions";
+import { cn } from "@/lib/utils";
+
+/**
+ * Paid script changes of one episode (write / rewrite the script, regenerate a
+ * scene). An episode runs one script change at a time, so the page shares a
+ * single action (and pending state) between all its dialogs: while one runs,
+ * the others — and the script editor — are disabled.
+ *
+ * Request ids: a submission gets a fresh id unless it repeats an attempt whose
+ * answer never arrived (dropped connection) — then it reuses that id, so the
+ * server replays the earlier request instead of charging again. Any answer from
+ * the server (success or error) retires the id, so every opening of a dialog
+ * after that starts a new request.
+ */
+
+type GenerationResult = { key: string; state: GenerateEpisodeState };
+
+type EpisodeGenerationContextValue = {
+  balance: number | null;
+  blockedReason: string | null;
+  openKey: string | null;
+  activeKey: string | null;
+  /** When the running change was submitted (ms since epoch). */
+  startedAt: number;
+  pending: boolean;
+  result: GenerationResult | null;
+  direction: string;
+  setDirection: (value: string) => void;
+  openDialog: (key: string) => void;
+  closeDialog: () => void;
+  markSubmitted: (key: string) => void;
+  formAction: (formData: FormData) => void;
+};
+
+type EpisodeIdentity = {
+  storyId: string;
+  episodeNumber: number;
+  /**
+   * The version this page shows as current ("" for none). Sent with every
+   * change: the server refuses (without charging) if the episode changed since,
+   * e.g. in another tab, so a stale page can't rewrite the wrong scene.
+   */
+  baseVersionId: string;
+};
+
+const EpisodeGenerationContext = createContext<EpisodeGenerationContextValue | null>(null);
+/** Static for the page; the dialogs send it in hidden fields. */
+const EpisodeIdentityContext = createContext<EpisodeIdentity>({ storyId: "", episodeNumber: 0, baseVersionId: "" });
+
+const CONNECTION_ERROR =
+  "We couldn't confirm the script change — the connection may have dropped. Check the version history, or try again: retrying the same request won't charge you twice.";
+const FALLBACK_ERROR = "Something went wrong while writing the script. Please try again.";
+const initialState: GenerateEpisodeState = { status: "idle" };
+
+function generationKey(operation: EpisodeOperation, target: number | null | undefined): string {
+  return `${operation}:${target ?? ""}`;
+}
+
+type EpisodeGenerationProviderProps = {
+  storyId: string;
+  episodeNumber: number;
+  /** The episode's current version as rendered, or null before its first script. */
+  baseVersionId: string | null;
+  /** Current balance, or null when it couldn't be read (the server still checks). */
+  balance: number | null;
+  /** Why nothing can be generated right now (no AI provider, a change running), or null. */
+  blockedReason: string | null;
+  children: React.ReactNode;
+};
+
+export function EpisodeGenerationProvider({
+  storyId,
+  episodeNumber,
+  baseVersionId,
+  balance,
+  blockedReason,
+  children,
+}: EpisodeGenerationProviderProps) {
+  const router = useRouter();
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  /** The latest open dialog, readable after an await (state in the closure would be stale). */
+  const openKeyRef = useRef<string | null>(null);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [startedAt, setStartedAt] = useState(0);
+  const [draft, setDraft] = useState({ key: "", direction: "" });
+  const [result, setResult] = useState<GenerationResult | null>(null);
+  const attempt = useRef<{ id: string; fingerprint: string } | null>(null);
+
+  function setOpen(key: string | null) {
+    openKeyRef.current = key;
+    setOpenKey(key);
+  }
+
+  const [, formAction, pending] = useActionState(
+    async (previous: GenerateEpisodeState, formData: FormData): Promise<GenerateEpisodeState> => {
+      const operation = String(formData.get("operation") ?? "");
+      const target = String(formData.get("target") ?? "");
+      const key = `${operation}:${target}`;
+      const fingerprint = `${key}\u0000${String(formData.get("direction") ?? "")}`;
+      if (attempt.current?.fingerprint !== fingerprint) attempt.current = { id: newRequestId(), fingerprint };
+      formData.set("requestId", attempt.current.id);
+
+      let state: GenerateEpisodeState;
+      try {
+        state = await generateEpisodeAction(previous, formData);
+      } catch {
+        // The request may or may not have reached the server: keep the id so a retry replays it.
+        state = { status: "error", message: CONNECTION_ERROR };
+        setResult({ key, state });
+        if (openKeyRef.current !== key) toast.error(CONNECTION_ERROR);
+        router.refresh();
+        return state;
+      }
+
+      // The server answered: the next submission is a new request.
+      attempt.current = null;
+      if (state.status === "success") {
+        setResult(null);
+        setDraft({ key: "", direction: "" });
+        if (openKeyRef.current === key) setOpen(null);
+        toast.success(state.message ?? "Script written.");
+      } else {
+        setResult({ key, state });
+        // Closed while it ran: tell the user anyway.
+        if (openKeyRef.current !== key) toast.error(state.message ?? FALLBACK_ERROR);
+      }
+      // Credits and versions changed (or a change is already running): show them.
+      router.refresh();
+      return state;
+    },
+    initialState,
+  );
+
+  const value: EpisodeGenerationContextValue = {
+    balance,
+    blockedReason,
+    openKey,
+    activeKey,
+    startedAt,
+    pending,
+    result,
+    direction: draft.direction,
+    setDirection: (direction) => setDraft((current) => ({ ...current, direction })),
+    openDialog: (key) => {
+      setOpen(key);
+      // Each dialog keeps its own unsent direction; switching dialogs starts empty.
+      if (draft.key !== key) setDraft({ key, direction: "" });
+      // A previous answer for this dialog is stale once it's reopened (unless it's still running).
+      if (!(pending && activeKey === key)) setResult(null);
+    },
+    closeDialog: () => setOpen(null),
+    markSubmitted: (key) => {
+      setActiveKey(key);
+      setStartedAt(Date.now());
+      setResult(null);
+    },
+    formAction,
+  };
+
+  return (
+    <EpisodeGenerationContext value={value}>
+      <EpisodeIdentityContext value={{ storyId, episodeNumber, baseVersionId: baseVersionId ?? "" }}>
+        {children}
+      </EpisodeIdentityContext>
+    </EpisodeGenerationContext>
+  );
+}
+
+function useEpisodeGeneration(): EpisodeGenerationContextValue & EpisodeIdentity {
+  const context = use(EpisodeGenerationContext);
+  const identity = use(EpisodeIdentityContext);
+  if (!context) throw new Error("GenerateEpisodeDialog must be used inside EpisodeGenerationProvider.");
+  return { ...context, ...identity };
+}
+
+/** True while a script change submitted from this page is running (the editor waits for it). */
+export function useEpisodeGenerationPending(): boolean {
+  return use(EpisodeGenerationContext)?.pending ?? false;
+}
+
+type GenerateEpisodeDialogProps = {
+  operation: EpisodeOperation;
+  /** Scene number (for "scene"). */
+  target?: number;
+  /** Server-decided cost (display only — the server charges). */
+  cost: number;
+  /** Dialog heading, e.g. "Regenerate scene 4?". */
+  title: string;
+  /** What will happen, in plain words. */
+  description: string;
+  /** What the result includes, listed in the dialog. */
+  includes?: readonly string[];
+  /** A caution shown above the direction field (e.g. text edits won't carry over). */
+  warning?: React.ReactNode;
+  /** Visible trigger text, e.g. "Regenerate"; the cost is appended. */
+  triggerLabel: string;
+  /** What the trigger applies to, for its accessible name (e.g. "scene 4"). */
+  triggerContext?: string;
+  /** Confirm button text, e.g. "Regenerate scene"; the cost is appended. */
+  confirmLabel: string;
+  directionPlaceholder?: string;
+  /** Why this particular change isn't possible (beyond the page-wide reasons), or null. */
+  disabledReason?: string | null;
+  variant?: "default" | "outline" | "ghost" | "secondary";
+  size?: "default" | "sm";
+  className?: string;
+};
+
+export function GenerateEpisodeDialog({
+  operation,
+  target,
+  cost,
+  title,
+  description,
+  includes,
+  warning,
+  triggerLabel,
+  triggerContext,
+  confirmLabel,
+  directionPlaceholder = "e.g. More tension in the confrontation, and a sharper cliffhanger",
+  disabledReason = null,
+  variant = "outline",
+  size = "default",
+  className,
+}: GenerateEpisodeDialogProps) {
+  const generation = useEpisodeGeneration();
+  const key = generationKey(operation, target);
+  const running = generation.pending && generation.activeKey === key;
+  const otherRunning = generation.pending && generation.activeKey !== key;
+  const open = generation.openKey === key;
+  const insufficient = generation.balance !== null && generation.balance < cost;
+  const blockedReason = generation.blockedReason ?? disabledReason;
+  const ownResult = generation.result?.key === key ? generation.result.state : null;
+  const errorMessage = !running && ownResult?.status === "error" ? ownResult : null;
+  const directionErrors = errorMessage?.fieldErrors?.direction;
+  const fieldPrefix = `generate-${operation}-${target ?? "all"}`;
+  const messageRef = useRef<HTMLDivElement>(null);
+
+  // Bring a new error into view and focus for keyboard and screen-reader users.
+  useEffect(() => {
+    if (errorMessage && !directionErrors) messageRef.current?.focus();
+  }, [errorMessage, directionErrors]);
+
+  // Not enough credits or not possible here: the page says why next to the controls.
+  const triggerDisabled = !running && (blockedReason !== null || otherRunning || insufficient);
+  const submitDisabled = generation.pending || insufficient || blockedReason !== null;
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => (next ? generation.openDialog(key) : generation.closeDialog())}>
+      <DialogTrigger asChild>
+        <Button
+          variant={variant}
+          className={cn(
+            size === "sm" ? "h-11 px-3 lg:h-7 lg:px-2.5 lg:text-[0.8rem]" : "h-11 px-4 lg:h-8 lg:px-2.5",
+            className,
+          )}
+          disabled={triggerDisabled}
+          aria-disabled={triggerDisabled}
+          // The visible text plus what it applies to (e.g. the scene).
+          aria-label={
+            running
+              ? `Writing${triggerContext ? ` ${triggerContext}` : ""}…`
+              : `${triggerLabel}${triggerContext ? ` ${triggerContext}` : ""} · ${creditsLabel(cost)}`
+          }
+        >
+          {running ? (
+            <>
+              <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              Writing…
+            </>
+          ) : (
+            <>
+              <Sparkles aria-hidden="true" />
+              {triggerLabel}
+              <span className="font-normal opacity-80">· {creditsLabel(cost)}</span>
+            </>
+          )}
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
+
+        <form
+          action={generation.formAction}
+          onSubmit={(event) => {
+            if (submitDisabled) {
+              event.preventDefault();
+              return;
+            }
+            generation.markSubmitted(key);
+          }}
+          className="space-y-5"
+          noValidate
+          aria-busy={running}
+        >
+          <input type="hidden" name="storyId" value={generation.storyId} />
+          <input type="hidden" name="episodeNumber" value={generation.episodeNumber} />
+          <input type="hidden" name="baseVersionId" value={generation.baseVersionId} />
+          <input type="hidden" name="operation" value={operation} />
+          <input type="hidden" name="target" value={target ?? ""} />
+
+          {includes?.length ? (
+            <div className="rounded-lg border bg-muted/40 p-3 text-sm">
+              <p className="font-medium">This will write:</p>
+              <ul className="mt-1.5 list-disc space-y-1 pl-5 text-muted-foreground">
+                {includes.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {warning ? (
+            <Alert role="note">
+              <TriangleAlert />
+              <AlertDescription>{warning}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          <div className="space-y-2">
+            <Label htmlFor={`${fieldPrefix}-direction`}>
+              Direction <span className="font-normal text-muted-foreground">(optional)</span>
+            </Label>
+            <p id={`${fieldPrefix}-direction-hint`} className="text-xs text-muted-foreground">
+              Tell the writer what to change. The story and this episode&apos;s outline are always used.
+            </p>
+            <Textarea
+              id={`${fieldPrefix}-direction`}
+              name="direction"
+              rows={3}
+              maxLength={EPISODE_LIMITS.directionMax}
+              placeholder={directionPlaceholder}
+              value={generation.direction}
+              onChange={(event) => generation.setDirection(event.target.value)}
+              disabled={running}
+              className="min-h-20 resize-y leading-relaxed"
+              aria-invalid={directionErrors?.length ? true : undefined}
+              aria-describedby={[
+                directionErrors?.length ? `${fieldPrefix}-direction-error` : null,
+                `${fieldPrefix}-direction-hint`,
+                `${fieldPrefix}-direction-count`,
+              ]
+                .filter(Boolean)
+                .join(" ")}
+            />
+            <FieldError id={`${fieldPrefix}-direction-error`} errors={directionErrors} />
+            <p id={`${fieldPrefix}-direction-count`} className="text-xs text-muted-foreground tabular-nums">
+              {generation.direction.length} / {EPISODE_LIMITS.directionMax} characters
+            </p>
+          </div>
+
+          <p className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Coins className="size-4 shrink-0" aria-hidden="true" />
+            <span>
+              Cost: <span className="font-medium text-foreground">{creditsLabel(cost)}</span>
+              {" · "}
+              {generation.balance === null ? (
+                "Balance unavailable"
+              ) : (
+                <>
+                  You have{" "}
+                  <span className={cn("font-medium text-foreground", insufficient && "text-destructive")}>
+                    {formatCredits(generation.balance)} {generation.balance === 1 ? "credit" : "credits"}
+                  </span>
+                </>
+              )}
+            </span>
+          </p>
+
+          {insufficient ? (
+            <Alert id={`${fieldPrefix}-blocked`} role="status">
+              <TriangleAlert />
+              <AlertTitle>Not enough credits</AlertTitle>
+              <AlertDescription>
+                <p>
+                  This costs {creditsLabel(cost)} and you have {creditsLabel(generation.balance ?? 0)}. Add credits with a
+                  plan to continue — <Link href="/dashboard/billing">view plans</Link>.
+                </p>
+              </AlertDescription>
+            </Alert>
+          ) : blockedReason ? (
+            <Alert id={`${fieldPrefix}-blocked`} role="status">
+              <CircleAlert />
+              <AlertDescription>{blockedReason}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          {errorMessage?.message ? (
+            <div ref={messageRef} tabIndex={-1} className="rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+              <Alert variant="destructive">
+                <CircleAlert />
+                <AlertDescription>{errorMessage.message}</AlertDescription>
+              </Alert>
+            </div>
+          ) : null}
+
+          <div role="status" aria-live="polite">
+            {running ? (
+              <div className="rounded-lg border bg-muted/40 p-3 text-sm">
+                <p className="font-medium">Writing… this usually takes a minute or two.</p>
+                <p className="mt-1 text-muted-foreground">
+                  You can close this window or leave the page and come back — the new version appears in the version
+                  history. If it fails, your credits are refunded automatically.
+                </p>
+                <Elapsed since={generation.startedAt} />
+              </div>
+            ) : null}
+          </div>
+
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button type="button" variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
+                {running ? "Close" : "Cancel"}
+              </Button>
+            </DialogClose>
+            <Button
+              type="submit"
+              className="h-11 px-4 lg:h-8 lg:px-2.5"
+              disabled={submitDisabled}
+              aria-disabled={submitDisabled}
+              aria-describedby={insufficient || blockedReason ? `${fieldPrefix}-blocked` : undefined}
+            >
+              {running ? (
+                <>
+                  <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                  Writing…
+                </>
+              ) : (
+                `${confirmLabel} · ${creditsLabel(cost)}`
+              )}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Time since the change started (decorative; the status text carries the meaning). */
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(since);
+
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const seconds = Math.max(0, Math.floor((now - since) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return (
+    <p className="mt-2 text-xs text-muted-foreground tabular-nums" aria-hidden="true">
+      Elapsed {minutes}:{String(seconds % 60).padStart(2, "0")}
+    </p>
+  );
+}

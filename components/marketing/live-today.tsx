@@ -41,7 +41,7 @@ export function LiveToday() {
           <p className="mt-6 max-w-[56ch] text-base leading-[1.6] text-muted-foreground">
             Projects are live: create one per series, give it a description, a genre and a status, and see every
             credit added or used in your credit history. Analyses and stories can be kept with their project, and
-            episode scripts are designed to live there too.
+            each project lists its stories&apos; episode scripts.
           </p>
           {/* The frame already shows genres and statuses; phones skip the full lists. */}
           <dl className="mt-8 hidden border-b sm:block">
