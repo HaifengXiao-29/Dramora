@@ -423,10 +423,20 @@ describe.skipIf(!runnable)("analyzer integration (local Supabase + fake AI)", ()
         error_code: "CREDITS_FAILED",
         credits_refunded: false,
       });
+      // Claimed just now: its charge might still be landing, so "no charge" isn't final yet.
+      const recent = await insertAnalysis(user, { status: "failed", error_code: "CREDITS_FAILED", credits_refunded: false });
+      // "No charge to refund" is final only for requests older than the stale threshold.
+      const { error } = await admin
+        .from("drama_analyses")
+        .update({ created_at: new Date(Date.now() - ANALYSIS_STALE_AFTER_MS - 60_000).toISOString() })
+        .eq("id", uncharged);
+      if (error) throw error;
       const service = makeService(new FakeAIProvider());
 
       await Promise.all([service.settleUnfinished(user.id), service.settleUnfinished(user.id)]);
       await service.settleUnfinished(user.id);
+
+      expect((await analysisRow(recent))?.credits_refunded).toBe(false);
 
       expect((await analysisRow(charged))?.credits_refunded).toBe(true);
       expect(await chargesFor(user.id, charged)).toEqual([

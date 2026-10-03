@@ -19,6 +19,7 @@ export type AnalysisRequestRow = {
   error_code: string | null;
   credits_charged: number;
   credits_refunded: boolean;
+  created_at: string;
   updated_at: string;
 };
 
@@ -37,7 +38,7 @@ export type NewAnalysisRequest = {
   schemaVersion: string;
 };
 
-const ROW = "id, user_id, status, error_code, credits_charged, credits_refunded, updated_at" as const;
+const ROW = "id, user_id, status, error_code, credits_charged, credits_refunded, created_at, updated_at" as const;
 
 export type AnalyzerRepository = {
   /** Inserts the request; null when this user already submitted this requestId. */
@@ -56,6 +57,8 @@ export type AnalyzerRepository = {
   markRefunded(id: string): Promise<void>;
   /** Interrupted (processing since before `staleBefore`) or failed-but-unrefunded requests. */
   findUnsettled(userId: string, staleBefore: Date): Promise<AnalysisRequestRow[]>;
+  /** A completed analysis' stored result (unvalidated), or null. For other paid operations (stories). */
+  findCompletedAnalysis(userId: string, id: string): Promise<unknown | null>;
 };
 
 export function createAnalyzerRepository(db: SupabaseClient<Database>): AnalyzerRepository {
@@ -171,6 +174,18 @@ export function createAnalyzerRepository(db: SupabaseClient<Database>): Analyzer
         .limit(20);
       if (error) fail("findUnsettled", error);
       return (data as AnalysisRequestRow[] | null) ?? [];
+    },
+
+    async findCompletedAnalysis(userId, id) {
+      const { data, error } = await db
+        .from("drama_analyses")
+        .select("analysis")
+        .eq("user_id", userId)
+        .eq("id", id)
+        .eq("status", "completed")
+        .maybeSingle();
+      if (error) fail("findCompletedAnalysis", error);
+      return data?.analysis ?? null;
     },
   };
 }

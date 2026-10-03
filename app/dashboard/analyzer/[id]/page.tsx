@@ -1,4 +1,4 @@
-import { CircleAlert, Info, Plus, RotateCcw } from "lucide-react";
+import { BookOpen, CircleAlert, Info, Plus, RotateCcw } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -65,6 +65,11 @@ export default async function AnalysisPage(props: PageProps<"/dashboard/analyzer
 
   const project = analysis.projectId ? await getProject(analysis.projectId).catch(() => null) : null;
   const newAnalysisHref = project ? `/dashboard/analyzer?project=${project.id}` : "/dashboard/analyzer";
+  // A completed, readable analysis can inspire a new story (its patterns, not its plot), in the same project.
+  const storyParams = new URLSearchParams({ analysis: analysis.id });
+  if (project) storyParams.set("project", project.id);
+  const newStoryHref =
+    analysis.status === "completed" && analysis.analysis ? `/dashboard/stories/new?${storyParams.toString()}` : null;
 
   return (
     <div className="space-y-8">
@@ -89,12 +94,22 @@ export default async function AnalysisPage(props: PageProps<"/dashboard/analyzer
           </span>
         }
         actions={
-          <Button asChild variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
-            <Link href={newAnalysisHref}>
-              <Plus aria-hidden="true" />
-              New analysis
-            </Link>
-          </Button>
+          <>
+            {newStoryHref ? (
+              <Button asChild variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
+                <Link href={newStoryHref}>
+                  <BookOpen aria-hidden="true" />
+                  Write a story inspired by this
+                </Link>
+              </Button>
+            ) : null}
+            <Button asChild variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
+              <Link href={newAnalysisHref}>
+                <Plus aria-hidden="true" />
+                New analysis
+              </Link>
+            </Button>
+          </>
         }
       />
 

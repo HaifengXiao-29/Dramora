@@ -17,6 +17,12 @@ describe("isNavItemActive", () => {
   });
 });
 
+describe("DASHBOARD_NAV", () => {
+  it("shows Stories as a released section", () => {
+    expect(item("/dashboard/stories").comingSoon).toBeFalsy();
+  });
+});
+
 describe("getBreadcrumbs", () => {
   it.each([
     ["/dashboard", [{ label: "Dashboard" }]],
@@ -29,6 +35,15 @@ describe("getBreadcrumbs", () => {
       "/dashboard/analyzer/3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b",
       [{ label: "Analyzer", href: "/dashboard/analyzer" }, { label: "Analysis" }],
     ],
+    [
+      "/dashboard/stories/new",
+      [{ label: "Stories", href: "/dashboard/stories" }, { label: "New story" }],
+    ],
+    [
+      "/dashboard/stories/3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b",
+      [{ label: "Stories", href: "/dashboard/stories" }, { label: "Story" }],
+    ],
+    ["/dashboard/stories", [{ label: "Stories" }]],
     [
       "/dashboard/projects/3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b",
       [{ label: "Projects", href: "/dashboard/projects" }, { label: "Project details" }],

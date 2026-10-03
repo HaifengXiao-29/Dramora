@@ -28,7 +28,7 @@ export const DASHBOARD_NAV: NavItem[] = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, exact: true },
   { href: "/dashboard/projects", label: "Projects", icon: FolderKanban },
   { href: "/dashboard/analyzer", label: "Analyzer", icon: ScanSearch },
-  { href: "/dashboard/stories", label: "Stories", icon: BookOpen, comingSoon: true },
+  { href: "/dashboard/stories", label: "Stories", icon: BookOpen },
   { href: "/dashboard/credits", label: "Credits", icon: Coins },
   { href: "/dashboard/billing", label: "Billing", icon: CreditCard },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
@@ -70,7 +70,11 @@ export function getBreadcrumbs(pathname: string): Breadcrumb[] {
         : "Project details"
       : section.href === "/dashboard/analyzer"
         ? "Analysis"
-        : "Details";
+        : section.href === "/dashboard/stories"
+          ? rest === "new"
+            ? "New story"
+            : "Story"
+          : "Details";
 
   return [{ label: section.label, href: section.href }, { label: child }];
 }

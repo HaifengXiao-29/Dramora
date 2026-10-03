@@ -107,6 +107,62 @@ isOneToOne: false
                   Relationships: [
                     
                   ]
+                },"stories": {
+                  Row: {
+                    "created_at": string,"current_version_id": string | null,"episode_count": number,"episode_length_seconds": number,"genre": string | null,"id": string,"platform": string | null,"premise": string,"premise_preview": string | null,"project_id": string | null,"request_id": string,"source_analysis_id": string | null,"target_audience": string | null,"title": string,"tone": string | null,"updated_at": string,"user_id": string
+                  }
+                  Insert: {
+                    "created_at"?: string,"current_version_id"?: string | null,"episode_count": number,"episode_length_seconds": number,"genre"?: string | null,"id"?: string,"platform"?: string | null,"premise": string,"premise_preview"?: never,"project_id"?: string | null,"request_id": string,"source_analysis_id"?: string | null,"target_audience"?: string | null,"title": string,"tone"?: string | null,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "created_at"?: string,"current_version_id"?: string | null,"episode_count"?: number,"episode_length_seconds"?: number,"genre"?: string | null,"id"?: string,"platform"?: string | null,"premise"?: string,"premise_preview"?: never,"project_id"?: string | null,"request_id"?: string,"source_analysis_id"?: string | null,"target_audience"?: string | null,"title"?: string,"tone"?: string | null,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "stories_analysis_owner_fk"
+      columns: ["source_analysis_id","user_id"]
+isOneToOne: false
+      referencedRelation: "drama_analyses"
+      referencedColumns: ["id","user_id"]
+    },{
+      foreignKeyName: "stories_current_version_fk"
+      columns: ["current_version_id","id"]
+isOneToOne: false
+      referencedRelation: "story_versions"
+      referencedColumns: ["id","story_id"]
+    },{
+      foreignKeyName: "stories_project_owner_fk"
+      columns: ["project_id","user_id"]
+isOneToOne: false
+      referencedRelation: "projects"
+      referencedColumns: ["id","user_id"]
+    }
+                  ]
+                },"story_versions": {
+                  Row: {
+                    "base_version_id": string | null,"brief": NonNullable<Json>,"completed_at": string | null,"content": Json | null,"created_at": string,"credits_charged": number,"credits_refunded": boolean,"direction": string | null,"error_code": string | null,"id": string,"input_tokens": number | null,"kind": string,"latency_ms": number | null,"model": string | null,"output_tokens": number | null,"prompt_version": string,"provider": string | null,"request_id": string,"schema_version": string,"status": string,"story_id": string,"target": number | null,"updated_at": string,"user_id": string,"version_number": number | null
+                  }
+                  Insert: {
+                    "base_version_id"?: string | null,"brief": NonNullable<Json>,"completed_at"?: string | null,"content"?: Json | null,"created_at"?: string,"credits_charged"?: number,"credits_refunded"?: boolean,"direction"?: string | null,"error_code"?: string | null,"id"?: string,"input_tokens"?: number | null,"kind": string,"latency_ms"?: number | null,"model"?: string | null,"output_tokens"?: number | null,"prompt_version": string,"provider"?: string | null,"request_id": string,"schema_version": string,"status"?: string,"story_id": string,"target"?: number | null,"updated_at"?: string,"user_id": string,"version_number"?: number | null
+                  }
+                  Update: {
+                    "base_version_id"?: string | null,"brief"?: NonNullable<Json>,"completed_at"?: string | null,"content"?: Json | null,"created_at"?: string,"credits_charged"?: number,"credits_refunded"?: boolean,"direction"?: string | null,"error_code"?: string | null,"id"?: string,"input_tokens"?: number | null,"kind"?: string,"latency_ms"?: number | null,"model"?: string | null,"output_tokens"?: number | null,"prompt_version"?: string,"provider"?: string | null,"request_id"?: string,"schema_version"?: string,"status"?: string,"story_id"?: string,"target"?: number | null,"updated_at"?: string,"user_id"?: string,"version_number"?: number | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "story_versions_base_version_id_fkey"
+      columns: ["base_version_id"]
+isOneToOne: false
+      referencedRelation: "story_versions"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "story_versions_story_owner_fk"
+      columns: ["story_id","user_id"]
+isOneToOne: false
+      referencedRelation: "stories"
+      referencedColumns: ["id","user_id"]
+    }
+                  ]
                 },"stripe_customers": {
                   Row: {
                     "created_at": string,"id": string,"stripe_customer_id": string,"updated_at": string,"user_id": string

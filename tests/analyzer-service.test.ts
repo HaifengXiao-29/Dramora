@@ -64,6 +64,7 @@ function createFakeRepo(now: () => Date) {
     error_code: row.error_code,
     credits_charged: row.credits_charged,
     credits_refunded: row.credits_refunded,
+    created_at: row.created_at,
     updated_at: row.updated_at,
   });
 
@@ -80,6 +81,7 @@ function createFakeRepo(now: () => Date) {
         error_code: null,
         credits_charged: request.creditsCharged,
         credits_refunded: false,
+        created_at: stamp(),
         updated_at: stamp(),
         request,
         analysis: null,
@@ -144,6 +146,10 @@ function createFakeRepo(now: () => Date) {
         )
         .map(view),
     ),
+    findCompletedAnalysis: vi.fn<AnalyzerRepository["findCompletedAnalysis"]>(async (userId, id) => {
+      const row = rows.get(id);
+      return row?.user_id === userId && row.status === "completed" ? (row.analysis ?? null) : null;
+    }),
   } satisfies AnalyzerRepository;
 
   /** Inserts an existing row (as if written by an earlier request). */
@@ -155,6 +161,7 @@ function createFakeRepo(now: () => Date) {
       error_code: null,
       credits_charged: COST,
       credits_refunded: false,
+      created_at: stamp(),
       updated_at: stamp(),
       request: null,
       analysis: null,
@@ -426,8 +433,8 @@ describe("analyze — refused before charging", () => {
     expect(loggedEvents("error")).toContain("analyzer.delete_unstarted_failed");
   });
 
-  it("fails without calling the AI when the charge itself fails, treating 'nothing to refund' as settled", async () => {
-    const { service, provider, store, credits } = setup();
+  it("fails without calling the AI when the charge itself fails; 'nothing to refund' is final only once the charge can't still land", async () => {
+    const { service, provider, store, credits, clock } = setup();
     credits.deduct.mockRejectedValueOnce(new CreditError("CREDIT_OPERATION_FAILED"));
 
     await expectAnalyzerError(service.analyze(request()), "ANALYSIS_FAILED");
@@ -436,9 +443,16 @@ describe("analyze — refused before charging", () => {
     expect(credits.refund).toHaveBeenCalledTimes(1);
     await expect(credits.refund.mock.results[0].value).rejects.toMatchObject({ code: "REFUND_NOT_ALLOWED" });
     const [row] = store.rows.values();
-    expect(row).toMatchObject({ status: "failed", error_code: "CREDITS_FAILED", credits_refunded: true });
+    // An ambiguous charge failure may still commit: the refund stays pending for now.
+    expect(row).toMatchObject({ status: "failed", error_code: "CREDITS_FAILED", credits_refunded: false });
     expect(loggedEvents("error")).toContain("analyzer.charge_failed");
     expect(loggedEvents("error")).not.toContain("analyzer.refund_failed");
+    expect(credits.balance(USER)).toBe(100);
+
+    // Still nothing to refund long after the claim: settled as never charged.
+    clock.time += ANALYSIS_STALE_AFTER_MS + MINUTE;
+    await service.settleUnfinished(USER);
+    expect(row.credits_refunded).toBe(true);
     expect(credits.balance(USER)).toBe(100);
   });
 });
@@ -777,7 +791,8 @@ describe("refund failures and settleUnfinished", () => {
 
   it("marks a failed request refunded when there was no charge to refund", async () => {
     const { service, store, credits } = setup();
-    const row = store.seed({ status: "failed", error_code: "CREDITS_FAILED", credits_refunded: false });
+    const claimedLongAgo = new Date(START - ANALYSIS_STALE_AFTER_MS - MINUTE).toISOString();
+    const row = store.seed({ status: "failed", error_code: "CREDITS_FAILED", credits_refunded: false, created_at: claimedLongAgo });
 
     await service.settleUnfinished(USER);
 

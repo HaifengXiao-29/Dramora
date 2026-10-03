@@ -1,3 +1,5 @@
+import { neutralizeTags, singleLine } from "@/lib/ai/prompts/fence";
+
 /**
  * Drama Analyzer prompt (version in lib/ai/operations.ts → analyzeDrama.promptVersion).
  * Kept outside UI and route code; change the version whenever this changes.
@@ -34,18 +36,19 @@ const SOURCE_KIND_LABEL: Record<AnalyzerPromptInput["sourceKind"], string> = {
   other: "drama material",
 };
 
+const FENCE_TAGS = ["source"] as const;
+
 /**
  * Neutralizes anything that could close or reopen the <source> fence,
  * including variants with whitespace, attributes or a missing ">".
  */
 export function fenceSource(text: string): string {
-  // The "/" group keeps this linear: two adjacent \s* around an optional "/" backtrack quadratically.
-  return text.replace(/<\s*(?:\/\s*)?source\b[^>]*>?/gi, (tag) => tag.replace("<", "‹").replace(">", "›"));
+  return neutralizeTags(text, FENCE_TAGS);
 }
 
 /** User-typed metadata on one line, so it can't add lines of instructions around the fence. */
 function oneLine(text: string): string {
-  return fenceSource(text).replace(/\s+/g, " ").trim();
+  return singleLine(text, FENCE_TAGS);
 }
 
 export function buildAnalyzerPrompt(input: AnalyzerPromptInput): string {

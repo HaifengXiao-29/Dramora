@@ -3,13 +3,14 @@ import { ChevronDown } from "lucide-react";
 import { Container } from "@/components/layout/container";
 import { SlugRow } from "@/components/marketing/kit/slug-row";
 import { brand } from "@/lib/config/brand";
-import { FREE_SIGNUP_CREDITS, formatCredits } from "@/lib/config/credits";
+import { CREDIT_COSTS, EPISODES_PER_OUTLINE_CHARGE, FREE_SIGNUP_CREDITS, formatCredits } from "@/lib/config/credits";
 import { DEFAULT_PLAN_ID, getPlan } from "@/lib/config/plans";
 import {
   PIPELINE_ORDER,
   STAGES,
   describeCreditCosts,
   isAnyCreditToolLive,
+  isLive,
   joinWithAnd,
   toolsByStatus,
   type Stage,
@@ -32,7 +33,7 @@ function isOrAre(tools: string[]): string {
 
 /**
  * Where the tools stand, from lib/config/release.ts, e.g. "The Drama Analyzer
- * is live too. The Story generator and the Episode generator are planned."
+ * and the Story Generator are live too. The Episode Generator is planned."
  * Projects (the Idea stage) is left out — callers mention it themselves; a
  * tool with stages at several statuses is named once, at its most advanced
  * one. Pass `afterProjects: false` when the sentence doesn't follow a mention
@@ -53,6 +54,20 @@ function toolStatusSentences({ afterProjects = true }: { afterProjects?: boolean
     sentences.push(`${capitalize(listTools(planned))} ${isOrAre(planned)} planned.`);
   }
   return sentences.join(" ");
+}
+
+/**
+ * The Story Generator's costs beyond its headline ones (once it's live): longer
+ * outlines and single-part regenerations, from CREDIT_COSTS.
+ */
+function storyCostDetails(): string {
+  if (!isLive("story")) return "";
+  const { GENERATE_EPISODE_OUTLINE, REGENERATE_STORY_CHARACTER, REGENERATE_OUTLINE_EPISODE } = CREDIT_COSTS;
+  const regenerate =
+    REGENERATE_STORY_CHARACTER === REGENERATE_OUTLINE_EPISODE
+      ? `regenerating one character or one episode costs ${formatCredits(REGENERATE_STORY_CHARACTER)}`
+      : `regenerating one character costs ${formatCredits(REGENERATE_STORY_CHARACTER)} and one episode ${formatCredits(REGENERATE_OUTLINE_EPISODE)}`;
+  return ` In the ${STAGES.story.tool}, an outline costs ${formatCredits(GENERATE_EPISODE_OUTLINE)} per started block of ${EPISODES_PER_OUTLINE_CHARGE} episodes, and ${regenerate}.`;
 }
 
 /** The first tool in the pipeline that will spend credits, e.g. "Drama Analyzer". */
@@ -91,10 +106,18 @@ function buildFaqs(billingLive: boolean): QuestionAndAnswer[] {
     {
       question: "How do credits work?",
       answer:
-        `Each AI tool has a fixed credit cost, shown before you run it. ${describeCreditCosts()} ` +
+        `Each AI tool has a set credit cost, shown before you run it. ${describeCreditCosts()}${storyCostDetails()} ` +
         "If a run fails, its credits are refunded automatically. Projects don't use credits. Every credit added or used appears in your credit history, and your balance can never go below zero." +
         noToolSpendsYet,
     },
+    ...(isLive("story") && !isLive("scenes")
+      ? [
+          {
+            question: `Does the ${STAGES.story.tool} write the episodes?`,
+            answer: `It outlines them: every episode gets a summary, a hook, a conflict, major events, an emotional objective and a cliffhanger, and you can regenerate the whole outline or a single episode. Full episode scripts and production breakdowns are planned for the ${STAGES.scenes.tool}.`,
+          },
+        ]
+      : []),
     {
       question: "Will this make my drama go viral?",
       answer:

@@ -67,29 +67,30 @@ export const STAGES = {
   story: {
     number: "03",
     name: "Story",
-    tool: "Story generator",
-    status: "planned",
+    tool: "Story Generator",
+    status: "live",
     creditCost: CREDIT_COSTS.GENERATE_STORY,
     costUnit: "per story",
     title: "Shape your own idea",
-    bring: "Your premise, genre, tone and episode count — optionally informed by an analysis.",
-    get: "A story bible: logline, characters, relationships and a season arc.",
+    bring: "Your premise, genre, tone, audience and episode count — optionally inspired by an analysis.",
+    get: "A story bible: logline, premise, characters and relationships, world and a season arc.",
   },
   episodes: {
     number: "04",
     name: "Episodes",
-    tool: "Story generator",
-    status: "planned",
+    tool: "Story Generator",
+    status: "live",
+    /** Per started block of 10 episodes (lib/config/credits.ts episodeOutlineCost). */
     creditCost: CREDIT_COSTS.GENERATE_EPISODE_OUTLINE,
     costUnit: "per 10-episode outline",
     title: "Outline the season",
     bring: "The story bible.",
-    get: "An outline where every episode has a hook, a conflict and a cliffhanger.",
+    get: "An outline where every episode has a hook, a conflict, major events and a cliffhanger.",
   },
   scenes: {
     number: "05",
     name: "Scenes",
-    tool: "Episode generator",
+    tool: "Episode Generator",
     status: "planned",
     creditCost: CREDIT_COSTS.GENERATE_EPISODE_SCRIPT,
     costUnit: "per episode script",
@@ -100,7 +101,7 @@ export const STAGES = {
   production: {
     number: "06",
     name: "Production",
-    tool: "Episode generator",
+    tool: "Episode Generator",
     status: "planned",
     creditCost: null,
     costUnit: null,
@@ -125,8 +126,8 @@ export function statusVerb(status: StageStatus): "can" | "is being built to" | "
 }
 
 /**
- * e.g. "Free", "10 credits per analysis" (live), "Expected: 15 credits per
- * story" (not live yet — the cost may change), or the stage's costLabel.
+ * e.g. "Free", "10 credits per analysis" (live), "Expected: 10 credits per
+ * episode script" (not live yet — the cost may change), or the stage's costLabel.
  */
 export function formatStageCost(id: StageId): string {
   const stage: Stage = STAGES[id];
@@ -143,10 +144,11 @@ export function joinWithAnd(items: string[]): string {
 }
 
 /**
- * How credit costs stand, for the FAQ: live tools' costs as facts, unshipped
- * ones as expectations. e.g. "The Drama Analyzer costs 10 credits per
- * analysis. Expected costs: 15 per story, 20 per 10-episode outline and 10 per
- * episode script — they may change before each tool launches."
+ * How credit costs stand, for the FAQ: live tools' costs as facts (one
+ * sentence per tool), unshipped ones as expectations. e.g. "The Drama Analyzer
+ * costs 10 credits per analysis. The Story Generator costs 15 credits per
+ * story and 20 per 10-episode outline. Expected cost: 10 per episode script —
+ * it may change before the Episode Generator launches."
  */
 export function describeCreditCosts(): string {
   const paid = PIPELINE_ORDER.map((id) => STAGES[id] as Stage).filter(
@@ -154,10 +156,22 @@ export function describeCreditCosts(): string {
   );
   const live = paid.filter((stage) => stage.status === "live");
   const expected = paid.filter((stage) => stage.status !== "live");
-  const sentences = live.map((stage) => `The ${stage.tool} costs ${stage.creditCost} credits ${stage.costUnit}.`);
+
+  const liveTools = [...new Set(live.map((stage) => stage.tool))];
+  const sentences = liveTools.map((tool) => {
+    const [first, ...rest] = live.filter((stage) => stage.tool === tool);
+    const costs = [`${first.creditCost} credits ${first.costUnit}`, ...rest.map((stage) => `${stage.creditCost} ${stage.costUnit}`)];
+    return `The ${tool} costs ${joinWithAnd(costs)}.`;
+  });
+
   if (expected.length > 0) {
     const costs = joinWithAnd(expected.map((stage) => `${stage.creditCost} ${stage.costUnit}`));
-    sentences.push(`Expected costs: ${costs} — they may change before each tool launches.`);
+    const tools = [...new Set(expected.map((stage) => stage.tool))];
+    sentences.push(
+      expected.length === 1 && tools.length === 1
+        ? `Expected cost: ${costs} — it may change before the ${tools[0]} launches.`
+        : `Expected costs: ${costs} — they may change before each tool launches.`,
+    );
   }
   return sentences.join(" ");
 }

@@ -21,6 +21,10 @@ export const SAMPLE_SERIES = {
   status: "in_progress" satisfies ProjectStatus,
   season: 1,
   episodeCount: 10,
+  /** Approximate episode length (one of lib/config/stories.ts EPISODE_LENGTHS). */
+  episodeLengthSeconds: 90,
+  /** The story version shown as current in the Story showcase. */
+  currentVersion: 3,
   logline:
     "A bride handed divorce papers at her own wedding has one night to learn who forged them — before a stranger claims she married the wrong man.",
   cast: [
@@ -30,15 +34,30 @@ export const SAMPLE_SERIES = {
     { name: "Adrian", role: "a stranger", want: null },
   ],
   episodes: [
-    { number: 1, title: "The Papers", cliffhanger: "A stranger claims to be the real groom." },
-    { number: 2, title: "The Stranger", cliffhanger: "He knows her childhood name." },
-    { number: 3, title: "The Ledger", cliffhanger: "Her maid of honor's signature is on the forgery." },
+    {
+      number: 1,
+      title: "The Papers",
+      hook: "Mid-vows, the groom's mother hands Elena divorce papers.",
+      cliffhanger: "A stranger claims to be the real groom.",
+    },
+    {
+      number: 2,
+      title: "The Stranger",
+      hook: "Adrian shows her a marriage licence with her name on it.",
+      cliffhanger: "He knows her childhood name.",
+    },
+    {
+      number: 3,
+      title: "The Ledger",
+      hook: "Elena slips into the Harlows' study to find the family ledger.",
+      cliffhanger: "Her maid of honor's signature is on the forgery.",
+    },
   ],
-  /** Turning points of the season. */
+  /** Season arc beats, as the Story Generator labels them. */
   arc: [
-    { episode: 1, beat: "Inciting incident" },
-    { episode: 6, beat: "Midpoint reversal" },
-    { episode: 10, beat: "Climax" },
+    { label: "Beginning", beat: "Elena is handed divorce papers at her own wedding." },
+    { label: "Midpoint", beat: "The forger is someone she trusts." },
+    { label: "Climax", beat: "Elena confronts the Harlows with the family ledger." },
   ],
 } as const;
 

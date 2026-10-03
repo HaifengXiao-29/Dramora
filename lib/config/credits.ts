@@ -25,10 +25,24 @@ export const PLAN_CREDIT_ALLOWANCES: Record<
  */
 export const CREDIT_COSTS = {
   ANALYZE_DRAMA: 10,
+  /** A story bible (overview, characters, world, season arc); also a full regeneration. */
   GENERATE_STORY: 15,
+  /** Per started block of EPISODES_PER_OUTLINE_CHARGE episodes. */
   GENERATE_EPISODE_OUTLINE: 20,
+  /** Regenerating one character of a story. */
+  REGENERATE_STORY_CHARACTER: 5,
+  /** Regenerating one episode of an outline. */
+  REGENERATE_OUTLINE_EPISODE: 5,
   GENERATE_EPISODE_SCRIPT: 10,
 } as const;
+
+/** Episodes covered by one GENERATE_EPISODE_OUTLINE charge ("per 10-episode outline"). */
+export const EPISODES_PER_OUTLINE_CHARGE = 10;
+
+/** Cost of an episode outline: 1–10 episodes = 20, 11–20 = 40, … */
+export function episodeOutlineCost(episodeCount: number): number {
+  return CREDIT_COSTS.GENERATE_EPISODE_OUTLINE * Math.max(1, Math.ceil(episodeCount / EPISODES_PER_OUTLINE_CHARGE));
+}
 
 export const CREDIT_LIMITS = {
   /** Largest single grant/deduction the app will request (the DB allows more). */

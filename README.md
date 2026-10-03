@@ -6,11 +6,12 @@ A SaaS that helps short-form creators analyze what makes short dramas work and
 turn their own ideas into structured, episodic stories. The long-term product
 vision and architecture are described in [`PROJECT_SPEC.md`](./PROJECT_SPEC.md).
 
-> **Status:** Milestone 5 — AI Drama Analyzer. Authentication, the application
+> **Status:** Milestone 6 — AI Story Generator. Authentication, the application
 > shell, projects, profile settings, credits, Stripe subscriptions (Checkout,
-> Billing Portal, webhooks, monthly credit grants) and the first paid AI tool —
-> the Drama Analyzer — work today. Story and episode generation are planned for
-> later milestones and are clearly marked "Coming soon" in the app.
+> Billing Portal, webhooks, monthly credit grants) and two paid AI tools — the
+> Drama Analyzer and the Story Generator (story bible and episode-by-episode
+> outline) — work today. Episode scripts and production breakdowns (Milestone 7)
+> are not built yet and are clearly marked "Coming soon" in the app.
 
 ### Branding
 
@@ -62,13 +63,13 @@ Then fill in `.env.local` (see below) and apply the database migration.
 | ------------------------------- | -------- | ------------------ | ----------- |
 | `NEXT_PUBLIC_SUPABASE_URL`      | Yes      | Yes                | Your Supabase project URL, e.g. `https://abcd1234.supabase.co`. |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Yes      | Yes                | The project's public client key — the legacy **anon** key or the newer **publishable** key (`sb_publishable_…`). Safe to expose: all data access is enforced by Row Level Security. |
-| `SUPABASE_SERVICE_ROLE_KEY`     | Yes      | **Never**          | Secret key that bypasses RLS. Used **only** by server-only services: the credit service (`lib/credits/service.ts`) to call the credit database functions, the billing service, and the analyzer's persistence (`lib/analyzer/repository.ts`). Without it the app runs but shows credits as unavailable. Never prefix it with `NEXT_PUBLIC_`. Local stack: `npx supabase status` → `SERVICE_ROLE_KEY`. |
+| `SUPABASE_SERVICE_ROLE_KEY`     | Yes      | **Never**          | Secret key that bypasses RLS. Used **only** by server-only services: the credit service (`lib/credits/service.ts`) to call the credit database functions, the billing service, and the persistence of the AI tools (`lib/analyzer/repository.ts`, `lib/stories/repository.ts`). Without it the app runs but shows credits as unavailable. Never prefix it with `NEXT_PUBLIC_`. Local stack: `npx supabase status` → `SERVICE_ROLE_KEY`. |
 | `NEXT_PUBLIC_APP_URL`           | Prod     | Yes                | Public base URL of the app, used to build links in auth emails and Stripe return URLs. Defaults to `http://localhost:3000`. **Must be set in production.** |
 | `STRIPE_SECRET_KEY`             | Billing  | **Never**          | Stripe secret key (`sk_test_…` in development). Without it, paid plans show as unavailable. |
 | `STRIPE_WEBHOOK_SECRET`         | Billing  | **Never**          | Webhook signing secret (`whsec_…`) from `stripe listen` or the Dashboard endpoint. |
 | `STRIPE_CREATOR_PRICE_ID` / `STRIPE_PRO_PRICE_ID` / `STRIPE_STUDIO_PRICE_ID` | Billing | No (server-only) | Stripe Price IDs for the paid plans (`npm run stripe:setup` prints them). |
 | `STRIPE_PORTAL_CONFIGURATION_ID` | Billing | No (server-only)   | Billing Portal configuration (`bpc_…`) from `npm run stripe:setup`. Required: the app verifies in Stripe that plan switching is off and cancellation is at period end before opening the portal. |
-| `ANTHROPIC_API_KEY`             | Analyzer | **Never**          | Anthropic API key (`sk-ant-…`). Read only by `lib/ai/config.ts`. Without it the Drama Analyzer shows as unavailable and nothing is charged; tests never need it. |
+| `ANTHROPIC_API_KEY`             | AI tools | **Never**          | Anthropic API key (`sk-ant-…`). Read only by `lib/ai/config.ts`. Without it the Drama Analyzer and the Story Generator show as unavailable and nothing is charged; tests never need it. |
 | `AI_PROVIDER`                   | No       | No (server-only)   | AI provider adapter. Defaults to `anthropic` (the only adapter today). |
 | `AI_MODEL`                      | No       | No (server-only)   | Model id used for every AI operation. Defaults to `DEFAULT_MODEL` in `lib/ai/config.ts`. Clients can never choose it. |
 
@@ -119,6 +120,9 @@ The migrations create:
   **Billing (Stripe)**.
 - `20261005120000_drama_analyses.sql` — `drama_analyses` (one row per analysis
   request; read-own RLS, server-only writes). See **AI Drama Analyzer**.
+- `20261006120000_stories.sql` — `stories` (user-editable briefs) and
+  `story_versions` (one row per paid generation; read-own RLS, server-only
+  writes). See **AI Story Generator**.
 
 **Option A — Supabase CLI (recommended).** The CLI is installed as a dev
 dependency:
@@ -132,8 +136,8 @@ npm run db:push            # applies supabase/migrations to the linked project
 **Option B — SQL editor.** Open **SQL Editor** in the Supabase dashboard and run
 **every** file in `supabase/migrations/`, one at a time, in filename (timestamp)
 order — currently `20261002213000_foundation.sql`,
-`20261003120000_credits.sql`, `20261004120000_billing.sql`, then
-`20261005120000_drama_analyses.sql`. (Use this only for a fresh project; prefer
+`20261003120000_credits.sql`, `20261004120000_billing.sql`,
+`20261005120000_drama_analyses.sql`, then `20261006120000_stories.sql`. (Use this only for a fresh project; prefer
 the CLI so migration history is tracked.)
 
 **Adding migrations later:**
@@ -453,6 +457,148 @@ analysis and clears the link. History is cursor-paginated
 To try the Analyzer locally, put a real `ANTHROPIC_API_KEY` in `.env.local` and
 run `npm run dev`.
 
+## AI Story Generator
+
+The second paid AI tool (Milestone 6): write a brief — premise, genre, tone,
+audience, platform, 3–20 episodes, episode length, optionally a project and one
+of your Drama Analyses as inspiration — and generate a **story bible**
+(overview with logline, premise, core conflict and central dramatic question;
+characters with personality, motivation, goal, fear/weakness, relationships
+and arc; world; season arc from beginning through turning points, midpoint,
+reversal and climax to resolution and unresolved threads), then an
+**episode-by-episode outline** (summary, hook, conflict, major events, turning
+point, reveal, emotional objective and cliffhanger per episode). Episode
+scripts and production breakdowns are Milestone 7 and not part of it.
+
+```text
+Browser ─▶ createStoryAction / generateStoryAction / restoreStoryVersionAction
+           (brief fields, story id, operation, target, direction, requestId only)
+             └─▶ story service ─▶ repository (story_versions, service role)
+                              ├─▶ analyzer repository (the user's own analysis, patterns only)
+                              ├─▶ credit service (deduct / refund)
+                              └─▶ AIProvider ─▶ Anthropic adapter ─▶ Claude
+Pages ─▶ lib/db/stories.ts (signed-in user's RLS client: briefs, versions, restore)
+```
+
+| Piece | Where |
+| --- | --- |
+| Per-operation limits and versions | `lib/ai/operations.ts` (`generateStoryBible`, `generateEpisodeOutline`, `regenerateStoryCharacter`, `regenerateOutlineEpisode`) |
+| Prompts | `lib/ai/prompts/story.ts` (fencing helper: `lib/ai/prompts/fence.ts`) |
+| Output schemas (Zod) | `lib/ai/schemas/story.ts` |
+| Shared paid-run building blocks | `lib/ai/paid-operation.ts` (`generateValidated`, `createSettlement`) |
+| Paid workflow | `lib/stories/service.ts` (+ `repository.ts`, `errors.ts`, `actions.ts`) |
+| Reads and brief edits (RLS) | `lib/db/stories.ts` |
+| Input validation / limits | `lib/validation/story.ts`, `lib/config/stories.ts` |
+| Costs | `CREDIT_COSTS` and `episodeOutlineCost()` in `lib/config/credits.ts`, `storyOperationCost()` in `lib/config/stories.ts` |
+
+**Configuration.** Same as the Analyzer: `ANTHROPIC_API_KEY` (optionally
+`AI_MODEL`, `AI_PROVIDER`). Without a key the Story Generator reports itself
+unavailable before anything is recorded or charged; briefs can still be
+written and saved. The browser never chooses the provider, model, token
+limits, cost, amount or user.
+
+**Structured output and validation.** Each operation has its own bounded Zod
+schema; the adapter constrains Claude to it and the service validates every
+response before saving, with stricter checks on top — character names unique,
+an outline with exactly the story's episode count numbered 1…n, a regenerated
+character whose name no other character uses, a regenerated episode that keeps
+its number. Invalid output and transient failures are retried once within the
+time budget (`generateValidated`); malformed output is never stored as a
+completed version, and stored content is re-validated when read.
+
+**Operations and costs** (server-side, shown in the UI before each run):
+
+| Operation | Cost |
+| --- | --- |
+| Generate the story bible (or regenerate the whole story) | 15 credits (`GENERATE_STORY`) |
+| Generate or regenerate the episode outline | 20 credits per started block of 10 episodes (`GENERATE_EPISODE_OUTLINE`): 3–10 episodes = 20, 11–20 = 40 |
+| Regenerate one character | 5 credits (`REGENERATE_STORY_CHARACTER`) |
+| Regenerate one outline episode | 5 credits (`REGENERATE_OUTLINE_EPISODE`) |
+
+Every regeneration can carry a short direction from the user ("make the rival
+more sympathetic", ≤ 500 characters), fenced as data in the prompt. An outline
+needs a story bible first; a character or episode must exist. If an
+operation doesn't fit, nothing is charged.
+
+**Credit flow, refunds and idempotency.** Like the Analyzer, built from the
+shared `generateValidated` + `createSettlement` blocks:
+
+1. The server action authenticates the user and validates the input with Zod;
+   the service loads the story and its current version server-side (the
+   user's own) and checks the operation fits. The page sends the version it
+   showed; if the story changed since (another tab generated or restored), the
+   request is refused before anything is charged, so a stale page can't
+   rewrite the wrong character or episode.
+2. It **claims** the request: a `processing` row in `story_versions` keyed by
+   `(user_id, request_id)`. A partial unique index allows **one generation per
+   story at a time** — a second concurrent request is refused ("a generation
+   is already running") instead of racing on the same base version.
+3. It **deducts** the server-side cost through the credit service with the
+   reference `story:{version id}`. Not enough credits → the unstarted row is
+   deleted and nothing is charged.
+4. It generates, validates and saves the **full story snapshot** (bible +
+   outline) as the version's content.
+5. On any failure after the charge it marks the version `failed` (a guarded
+   transition), **refunds** with the same reference (idempotent in the
+   ledger) and sets `credits_refunded`. Users see only the messages in
+   `lib/stories/errors.ts`. If the ledger has no charge to refund, that is
+   final only once the request is older than the stale threshold: a charge
+   request that failed ambiguously could still be landing, so until then the
+   refund stays pending and is retried (the Analyzer does the same).
+
+A double click, retry or resubmitted form carries the same `requestId` and gets
+the existing version back — no second charge or AI call. Creating a story is
+idempotent too (`stories.request_id`).
+
+**Versioning and restore.** Every completed generation is a new
+`story_versions` row holding the whole story; regenerating one part copies the
+rest from the base version. The database numbers versions per story when they
+complete and makes the newest current; completed versions never change again,
+so the original generation and every regeneration are preserved. Users can
+restore any earlier completed version (it becomes `current_version_id`; a
+trigger rejects anything that isn't a completed version of the same story,
+and any change while a generation runs, since its completion would replace
+the choice).
+
+**Recovery of interrupted runs.** `settleUnfinished(userId)` in
+`lib/stories/service.ts` marks generations still `processing` after
+`STORY_GENERATION_STALE_AFTER_MS` (6 minutes) as `failed` (`INTERRUPTED`) and
+refunds them, and retries refunds that didn't go through. It runs before each
+new generation by the same user and is idempotent.
+
+**Limits.** 3–20 episodes (`STORY_LIMITS`, also a database CHECK); premise
+20–4,000 characters, title ≤ 120, direction ≤ 500; at most 16,000 output
+tokens for a story bible or outline (6,000 for one character or episode),
+reasoning included; 110 s per attempt, at most 2 attempts and 240 s in total
+— below the route's `maxDuration` (300 s), which is below the stale threshold.
+Every string and list in the schemas is bounded.
+
+**Inspiration from analyses.** The server re-reads the chosen analysis with an
+ownership check (a composite foreign key also guarantees it is the user's) and
+passes only its patterns — genre, the opening mechanism and how many
+reveals, reversals and cliffhangers it uses (not the moments themselves),
+pacing, commercial elements, emotional beats, reusable patterns and
+weaknesses to avoid — never the analyzed drama's source text, plot or
+characters. The prompt tells the
+model to borrow structure only and keep everything original.
+
+**Data and access.** `stories` holds the brief; users read, create and edit
+their own briefs and choose the current version through RLS, with **column
+grants** limiting what they can write (no ownership, request id or deletion).
+`story_versions` is read-own (the request id, provider, model and token usage
+aren't granted) and every write is server-only (`lib/stories/repository.ts`,
+service role). Triggers enforce the version lifecycle (`processing → completed
+| failed`, settled content immutable, gap-free numbering), make completed
+versions current, check the current version and start new stories without
+one. Composite foreign keys keep a story's project and source analysis owned
+by the same user (deleting either keeps the story and clears the link).
+
+**Testing without API keys.** The fake provider (`tests/support/fake-ai.ts`)
+stands in for Claude: `npm test` covers the story schemas, prompts (fencing,
+inspiration digest) and validation; `npm run test:db` runs
+`scripts/db/stories-test.sql` (RLS, column grants, lifecycle triggers,
+ownership).
+
 ## Development
 
 ```bash
@@ -467,8 +613,8 @@ Open [http://localhost:3000](http://localhost:3000).
 | `npm run dev`        | Start the dev server. |
 | `npm run lint`       | ESLint. |
 | `npm run typecheck`  | Generate Next.js route types, then `tsc --noEmit`. |
-| `npm test`           | Unit tests (Vitest): validation, redirects, env, navigation, dates, release status, credit service, billing (plan resolver, credit policy, Stripe normalizers, webhook signatures/processing) and the AI layer and analyzer service (with a fake provider — no API key). |
-| `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs the RLS, credit, billing, analyzer and concurrency suites (needs PostgreSQL binaries; no Docker). |
+| `npm test`           | Unit tests (Vitest): validation, redirects, env, navigation, dates, release status, credit service, billing (plan resolver, credit policy, Stripe normalizers, webhook signatures/processing) and the AI layer, analyzer service and Story Generator (schemas, prompts, validation) with a fake provider — no API key. |
+| `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs the RLS, credit, billing, analyzer, stories and concurrency suites (needs PostgreSQL binaries; no Docker). |
 | `npm run test:db:docker` | Same as `test:db`, inside a `postgres:18` container — use it if native `initdb` fails (e.g. macOS shared-memory limits). |
 | `npm run test:integration` | Runs the real credit, billing and analyzer services against the local Supabase stack (`npx supabase start`, `.env.local`), with Stripe simulated in memory and a fake AI provider (no Stripe or AI keys needed): checkout, webhooks, analyses, refunds, concurrency, idempotency, plan changes and RLS. Creates and deletes its own test users. |
 | `npm run stripe:setup` | Creates/finds the Stripe products, prices and portal configuration (test mode) and prints the env vars. |
@@ -493,7 +639,7 @@ npm start
    `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (required for
    credits — never as a `NEXT_PUBLIC_` variable), `NEXT_PUBLIC_APP_URL`
    (`https://<your-domain>`), `ANTHROPIC_API_KEY` for the Drama Analyzer
-   (optionally `AI_MODEL`), and the Stripe variables for billing.
+   and the Story Generator (optionally `AI_MODEL`), and the Stripe variables for billing.
 4. **Settings → General → Node.js Version:** 22.x or newer.
 5. Deploy. Then, in Supabase **Authentication → URL Configuration**, set the
    **Site URL** to your production URL and add
@@ -510,7 +656,8 @@ app/
   auth/callback/        Route handler for links in auth emails
   api/stripe/webhook/   Stripe webhook endpoint (signature-verified)
   billing/              Checkout return pages (/billing/success, /billing/cancel)
-  dashboard/            Protected app: home, projects, analyzer (+ /analyzer/[id] reports), stories*, credits, billing, settings
+  dashboard/            Protected app: home, projects, analyzer (+ /analyzer/[id] reports),
+                        stories (+ /stories/new, /stories/[id] workspace), credits, billing, settings
   opengraph-image.tsx   Generated social preview image (uses the brand config)
 components/
   ui/                   shadcn/ui primitives (generated; edit sparingly)
@@ -523,15 +670,17 @@ components/
   billing/              Plan card, plan-change dialog, billing action/refresh buttons, status badge, sync poller
   credits/              Credit history table and signed amounts
   analyzer/             Analyzer form, report, history list and status badge
+  stories/              Story brief form, story workspace (bible, outline, regeneration, versions), list
   feedback/             FlashToast (toast after server-side redirects)
   forms/                Shared form helpers (field errors, submit button)
 lib/
   config/               brand.ts, navigation.ts, plans.ts (prices + Stripe price env keys), credits.ts,
-                        release.ts (what is live), analyzer.ts (input limits)
+                        release.ts (what is live), analyzer.ts (input limits), stories.ts (story limits, platforms, costs)
   ai/                   AI provider abstraction: provider interface, config, operations (limits/versions),
-                        Anthropic adapter (the only SDK import), prompts/, schemas/
+                        Anthropic adapter (the only SDK import), paid-operation.ts (shared paid-run blocks), prompts/, schemas/
   analyzer/             Drama Analyzer service (paid workflow), repository (service role), errors, actions
-  supabase/             Supabase clients: browser, server, proxy, admin (service role: credits, billing, analyzer only)
+  stories/              Story Generator service (paid workflow), repository (service role), errors, actions
+  supabase/             Supabase clients: browser, server, proxy, admin (service role: credits, billing, analyzer, stories only)
   auth/                 Session helpers, auth server actions, safe redirects
   db/                   Server-only data access for the signed-in user (RLS client)
   credits/              Credit service (server-only mutations), queries, errors, types
@@ -544,12 +693,10 @@ supabase/
   config.toml           Supabase CLI / local stack config
   migrations/           SQL migrations (source of truth)
   seed.sql              Local-only test users (alice/bob) and a sample project
-scripts/                test-db.sh + SQL suites (RLS, credits, billing), concurrency tests, stripe-setup.mts
+scripts/                test-db.sh + SQL suites (RLS, credits, billing, analyzer, stories), concurrency tests, stripe-setup.mts
 tests/                  Vitest unit tests; tests/integration/ runs against the local stack; tests/support/ has the Stripe simulator and the fake AI provider
 proxy.ts                Next.js proxy (formerly "middleware"): session refresh + route gating
 ```
-
-\* placeholder page for an unreleased feature, clearly marked "Coming soon".
 
 ### Architecture notes
 
@@ -557,7 +704,8 @@ proxy.ts                Next.js proxy (formerly "middleware"): session refresh +
   users away from `/dashboard`; pages and the data layer verify the session
   (`getClaims()` validates the JWT); and PostgreSQL RLS is the final authority.
 - **Data access** goes through `lib/db/*` (the signed-in user's RLS client) or,
-  for credits, `lib/credits/*`. Ownership (`user_id`) always comes from the
+  for credits, `lib/credits/*`; generated AI results are written only by the
+  analyzer and story repositories (service role). Ownership (`user_id`) always comes from the
   verified session, never from form input.
 - **Server actions** validate input with Zod and return user-safe messages.
   Internal errors are logged as structured JSON and never shown to users.
@@ -619,9 +767,17 @@ shadcn/ui; Supabase SSR auth (sign-up, login, logout, email callback);
 - Analyses on each project page and recent analyses on the dashboard; the analyzer is live in navigation and on the landing page
 - Unit, SQL and integration tests with a fake AI provider (no API key needed)
 
+**Milestone 6 — AI Story Generator:**
+
+- Story briefs (premise, genre, tone, audience, platform, 3–20 episodes, episode length, optional project and analysis inspiration)
+- Story bible and episode-by-episode outline generation with bounded Zod schemas, validated before persistence
+- Regeneration of the whole story, one character, the outline or one episode, each with an optional direction and its own server-side cost
+- `stories` + `story_versions` with RLS, column grants and lifecycle triggers; every generation is an immutable version; restore earlier versions
+- Paid workflow shared with the Analyzer (`lib/ai/paid-operation.ts`): idempotent claim → deduct → generate → validate → save; one generation per story at a time; refunds on every failure; recovery of interrupted runs
+- Stories in navigation, on the dashboard (quick action, recent stories), on each project page and from completed analyses; the landing page shows the live Story Generator
+
 ## Future milestones
 
 See [`PROJECT_SPEC.md` § 54](./PROJECT_SPEC.md) for the full plan:
 
-6. Story Generator · 7. Episode Generator · 8. Polish (SEO, analytics) ·
-9. Production
+7. Episode Generator · 8. Polish (SEO, analytics) · 9. Production

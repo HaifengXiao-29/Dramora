@@ -7,6 +7,7 @@ import { EmptyState } from "@/components/dashboard/empty-state";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { StatCard } from "@/components/dashboard/stat-card";
 import { ProjectStatusBadge } from "@/components/projects/project-status-badge";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireUser } from "@/lib/auth/session";
@@ -14,16 +15,19 @@ import { sourceKindLabel } from "@/lib/config/analyzer";
 import { CREDIT_COSTS, formatCredits } from "@/lib/config/credits";
 import { getPlan } from "@/lib/config/plans";
 import { listAnalyses, type AnalysisSummary } from "@/lib/db/analyses";
+import { listStories, type StorySummary } from "@/lib/db/stories";
 import { getBillingState } from "@/lib/db/billing";
 import { getCreditSummary } from "@/lib/db/credits";
 import { getCurrentProfile } from "@/lib/db/profiles";
 import { countProjects, getProjects } from "@/lib/db/projects";
 import { formatRelativeDate } from "@/lib/format";
 import { logger } from "@/lib/logger";
+import { genreLabel } from "@/lib/projects/constants";
 
 const RECENT_LIMIT = 5;
 
 const ANALYZE_COST = `${formatCredits(CREDIT_COSTS.ANALYZE_DRAMA)} credits per analysis`;
+const STORY_COST = `${formatCredits(CREDIT_COSTS.GENERATE_STORY)} credits per story, ${formatCredits(CREDIT_COSTS.GENERATE_EPISODE_OUTLINE)} per 10-episode outline`;
 
 /** The newest analyses, or null if they can't be loaded (the rest of the page still renders). */
 async function loadRecentAnalyses(): Promise<AnalysisSummary[] | null> {
@@ -36,15 +40,27 @@ async function loadRecentAnalyses(): Promise<AnalysisSummary[] | null> {
   }
 }
 
+/** The newest stories, or null if they can't be loaded (the rest of the page still renders). */
+async function loadRecentStories(): Promise<StorySummary[] | null> {
+  try {
+    const page = await listStories({ limit: RECENT_LIMIT });
+    return page.items;
+  } catch (error) {
+    logger.error("dashboard.recent_stories_failed", { error });
+    return null;
+  }
+}
+
 export default async function DashboardPage() {
   const { user } = await requireUser();
-  const [profile, projectCount, recent, credits, billing, analyses] = await Promise.all([
+  const [profile, projectCount, recent, credits, billing, analyses, stories] = await Promise.all([
     getCurrentProfile(),
     countProjects(),
     getProjects({ limit: RECENT_LIMIT }),
     getCreditSummary(),
     getBillingState(),
     loadRecentAnalyses(),
+    loadRecentStories(),
   ]);
 
   const name = profile?.displayName || user.email?.split("@")[0];
@@ -119,17 +135,16 @@ export default async function DashboardPage() {
             icon={ScanSearch}
           />
           <ActionCard
-            href="/dashboard/stories"
+            href="/dashboard/stories/new"
             title="Create a Story"
-            description="Turn an idea into a season arc and episode outline."
+            description={`Turn an idea into a story bible and an episode-by-episode outline. ${STORY_COST}.`}
             icon={BookOpen}
-            comingSoon
           />
         </div>
       </section>
 
-      <div className="grid gap-6 xl:grid-cols-2">
-        <section aria-labelledby="recent-heading">
+      <div className="grid gap-6 lg:grid-cols-2 2xl:grid-cols-3">
+        <section aria-labelledby="recent-heading" className="lg:col-span-2 2xl:col-span-1">
           <Card className="h-full shadow-xs">
             <CardHeader>
               <CardTitle>
@@ -184,6 +199,7 @@ export default async function DashboardPage() {
         </section>
 
         <RecentAnalyses analyses={analyses} />
+        <RecentStories stories={stories} />
       </div>
     </div>
   );
@@ -240,6 +256,72 @@ function RecentAnalyses({ analyses }: { analyses: AnalysisSummary[] | null }) {
                       </span>
                     </span>
                     <AnalysisStatusBadge status={analysis.status} />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+    </section>
+  );
+}
+
+function RecentStories({ stories }: { stories: StorySummary[] | null }) {
+  return (
+    <section aria-labelledby="recent-stories-heading">
+      <Card className="h-full shadow-xs">
+        <CardHeader>
+          <CardTitle>
+            <h2 id="recent-stories-heading">Recent stories</h2>
+          </CardTitle>
+          {stories && stories.length > 0 ? (
+            <CardAction>
+              <Button asChild variant="ghost" size="sm">
+                <Link href="/dashboard/stories">View all</Link>
+              </Button>
+            </CardAction>
+          ) : null}
+        </CardHeader>
+        <CardContent>
+          {stories === null ? (
+            <p className="text-sm text-muted-foreground" role="alert">
+              We couldn&apos;t load your stories. Please refresh to try again.
+            </p>
+          ) : stories.length === 0 ? (
+            <EmptyState
+              icon={BookOpen}
+              title="No stories yet"
+              description={`Write a short brief and get a story bible, then an episode-by-episode outline. ${STORY_COST}.`}
+              action={
+                <Button asChild>
+                  <Link href="/dashboard/stories/new">
+                    <BookOpen aria-hidden="true" />
+                    Create a story
+                  </Link>
+                </Button>
+              }
+            />
+          ) : (
+            <ul className="-mx-2 divide-y">
+              {stories.map((story) => (
+                <li key={story.id}>
+                  <Link
+                    href={`/dashboard/stories/${story.id}`}
+                    className="flex items-center justify-between gap-4 rounded-md px-2 py-3 hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                  >
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-medium">{story.title}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {[genreLabel(story.genre), `${story.episodeCount} episodes`].filter(Boolean).join(" · ")} ·{" "}
+                        <time dateTime={story.updatedAt}>{formatRelativeDate(story.updatedAt)}</time>
+                      </span>
+                    </span>
+                    {story.hasVersion ? (
+                      <Badge variant="secondary">Generated</Badge>
+                    ) : (
+                      <Badge variant="outline">Brief only</Badge>
+                    )}
                   </Link>
                 </li>
               ))}

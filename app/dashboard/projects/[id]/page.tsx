@@ -12,6 +12,7 @@ import { projectFormDefaults } from "@/components/projects/project-card";
 import { DeleteProjectDialog } from "@/components/projects/delete-project-dialog";
 import { EditProjectDialog } from "@/components/projects/edit-project-dialog";
 import { ProjectStatusBadge } from "@/components/projects/project-status-badge";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -19,18 +20,36 @@ import { requireUser } from "@/lib/auth/session";
 import { CREDIT_COSTS, formatCredits } from "@/lib/config/credits";
 import { listAnalyses, type AnalysisPage } from "@/lib/db/analyses";
 import { getProject, type Project } from "@/lib/db/projects";
+import { listStories, type StoryPage } from "@/lib/db/stories";
 import { formatDateTime, formatRelativeDate } from "@/lib/format";
 import { logger } from "@/lib/logger";
 import { deleteProjectAction, updateProjectAction } from "@/lib/projects/actions";
 import { genreLabel, statusLabel } from "@/lib/projects/constants";
 
-const TABS = ["overview", "analyses", "story", "episodes"] as const;
+const TABS = ["overview", "analyses", "stories", "episodes"] as const;
 type Tab = (typeof TABS)[number];
 
+/** Earlier tab names that old links may still use. */
+const TAB_ALIASES: Record<string, Tab> = { story: "stories" };
+
 const ANALYZE_COST = `${formatCredits(CREDIT_COSTS.ANALYZE_DRAMA)} credits per analysis`;
+const STORY_COST = `${formatCredits(CREDIT_COSTS.GENERATE_STORY)} credits per story, ${formatCredits(CREDIT_COSTS.GENERATE_EPISODE_OUTLINE)} per 10-episode outline`;
 
 /** The analyzer, with this project preselected. */
 const analyzeHref = (projectId: string) => `/dashboard/analyzer?project=${encodeURIComponent(projectId)}`;
+
+/** A new story, with this project preselected. */
+const newStoryHref = (projectId: string) => `/dashboard/stories/new?project=${encodeURIComponent(projectId)}`;
+
+/** This project's newest stories (one bounded page), or null if they can't be loaded. */
+async function loadProjectStories(projectId: string): Promise<StoryPage | null> {
+  try {
+    return await listStories({ projectId });
+  } catch (error) {
+    logger.error("projects.stories_failed", { projectId, error });
+    return null;
+  }
+}
 
 /** This project's newest analyses (one bounded page), or null if they can't be loaded. */
 async function loadProjectAnalyses(projectId: string): Promise<AnalysisPage | null> {
@@ -61,10 +80,11 @@ export default async function ProjectPage(props: PageProps<"/dashboard/projects/
   }
 
   // Only after the project is known to be the user's (and the id valid).
-  const analyses = await loadProjectAnalyses(project.id);
+  const [analyses, stories] = await Promise.all([loadProjectAnalyses(project.id), loadProjectStories(project.id)]);
   const genre = genreLabel(project.genre);
-  // ?tab=analyses opens a tab directly (e.g. links back from an analysis).
-  const initialTab: Tab = TABS.find((value) => value === tab) ?? "overview";
+  // ?tab=analyses or ?tab=stories opens a tab directly (e.g. links back from an analysis or a story).
+  const requestedTab = typeof tab === "string" ? (TAB_ALIASES[tab] ?? tab) : undefined;
+  const initialTab: Tab = TABS.find((value) => value === requestedTab) ?? "overview";
 
   return (
     <div className="space-y-8">
@@ -99,7 +119,7 @@ export default async function ProjectPage(props: PageProps<"/dashboard/projects/
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="analyses">Analyses</TabsTrigger>
-          <TabsTrigger value="story">Story</TabsTrigger>
+          <TabsTrigger value="stories">Stories</TabsTrigger>
           <TabsTrigger value="episodes">Episodes</TabsTrigger>
         </TabsList>
 
@@ -109,18 +129,14 @@ export default async function ProjectPage(props: PageProps<"/dashboard/projects/
         <TabsContent value="analyses" className="mt-6">
           <ProjectAnalyses project={project} page={analyses} />
         </TabsContent>
-        <TabsContent value="story" className="mt-6">
-          <ComingSoon
-            title="Story"
-            description="Develop this project's premise into a full season."
-            plannedItems={["Logline and premise", "Characters and relationships", "Season arc"]}
-          />
+        <TabsContent value="stories" className="mt-6">
+          <ProjectStories project={project} page={stories} />
         </TabsContent>
         <TabsContent value="episodes" className="mt-6">
           <ComingSoon
-            title="Episodes"
-            description="Outline and script each episode of this project."
-            plannedItems={["Episode-by-episode outline", "Short-form scripts", "Editing and export"]}
+            title="Episode scripts"
+            description="Episode-by-episode outlines are part of each story (see Stories). Writing each episode as a script comes next."
+            plannedItems={["Short-form scripts, scene by scene", "Dialogue, action and visual direction", "A production breakdown per episode"]}
           />
         </TabsContent>
       </Tabs>
@@ -174,11 +190,10 @@ function ProjectOverview({ project }: { project: Project }) {
               icon={ScanSearch}
             />
             <ActionCard
-              href="/dashboard/stories"
+              href={newStoryHref(project.id)}
               title="Create Story"
-              description="Develop this idea into a season and episodes."
+              description={`Develop this idea into a story bible and an episode outline. ${STORY_COST}.`}
               icon={BookOpen}
-              comingSoon
             />
           </div>
         </section>
@@ -252,6 +267,91 @@ function ProjectAnalyses({ project, page }: { project: Project; page: AnalysisPa
                 projectNames={{ [project.id]: project.name }}
                 projectId={project.id}
               />
+            </>
+          )}
+        </CardContent>
+      </Card>
+    </section>
+  );
+}
+
+/**
+ * The project's stories, newest first (the first page), each linking to its
+ * workspace. Stories without a generated version yet are marked as briefs.
+ */
+function ProjectStories({ project, page }: { project: Project; page: StoryPage | null }) {
+  const newStoryLink = (
+    <Button asChild>
+      <Link href={newStoryHref(project.id)}>
+        <BookOpen aria-hidden="true" />
+        Create a story for this project
+      </Link>
+    </Button>
+  );
+
+  return (
+    <section aria-labelledby="project-stories-heading">
+      <Card className="shadow-xs">
+        <CardHeader>
+          <CardTitle>
+            <h2 id="project-stories-heading">Stories</h2>
+          </CardTitle>
+          <CardDescription>Story bibles and episode outlines for this project, newest first.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {page === null ? (
+            <>
+              <p className="text-sm text-muted-foreground" role="alert">
+                We couldn&apos;t load this project&apos;s stories. Please refresh to try again.
+              </p>
+              {newStoryLink}
+            </>
+          ) : page.items.length === 0 ? (
+            <EmptyState
+              icon={BookOpen}
+              title="No stories yet"
+              description={`Write a short brief and turn it into a story bible, then an episode-by-episode outline. ${STORY_COST}.`}
+              action={newStoryLink}
+            />
+          ) : (
+            <>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-sm text-muted-foreground">{STORY_COST}, shown before you run it.</p>
+                {newStoryLink}
+              </div>
+              <ul className="-mx-2 divide-y">
+                {page.items.map((story) => (
+                  <li key={story.id}>
+                    <Link
+                      href={`/dashboard/stories/${story.id}`}
+                      className="flex items-start justify-between gap-4 rounded-md px-2 py-3 hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-medium">{story.title}</span>
+                        {story.premisePreview ? (
+                          <span className="mt-0.5 line-clamp-2 block text-sm text-muted-foreground">
+                            {story.premisePreview}
+                          </span>
+                        ) : null}
+                        <span className="mt-1 block text-xs text-muted-foreground">
+                          {[genreLabel(story.genre), `${story.episodeCount} episodes`].filter(Boolean).join(" · ")} ·
+                          Updated <time dateTime={story.updatedAt}>{formatRelativeDate(story.updatedAt)}</time>
+                        </span>
+                      </span>
+                      {story.hasVersion ? (
+                        <Badge variant="secondary">Generated</Badge>
+                      ) : (
+                        <Badge variant="outline">Brief only</Badge>
+                      )}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+              {page.nextCursor ? (
+                <Button asChild variant="outline">
+                  <Link href="/dashboard/stories">View all stories</Link>
+                </Button>
+              ) : null}
             </>
           )}
         </CardContent>

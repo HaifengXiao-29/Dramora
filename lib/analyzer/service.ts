@@ -1,8 +1,9 @@
 import "server-only";
 
 import { getAIProvider } from "@/lib/ai";
-import { AIError, isAIError, type AIErrorCode } from "@/lib/ai/errors";
+import { isAIError } from "@/lib/ai/errors";
 import { AI_OPERATIONS } from "@/lib/ai/operations";
+import { createSettlement, generateValidated } from "@/lib/ai/paid-operation";
 import { ANALYZER_SYSTEM_PROMPT, buildAnalyzerPrompt } from "@/lib/ai/prompts/analyze-drama";
 import type { AIProvider } from "@/lib/ai/provider";
 import { dramaAnalysisSchema, parseDramaAnalysis, type DramaAnalysis } from "@/lib/ai/schemas/drama-analysis";
@@ -30,15 +31,11 @@ import type { Json } from "@/types/database";
  * A request that was interrupted mid-way (process crash) stays "processing";
  * settleUnfinished() fails and refunds it later, as it does a refund that
  * didn't go through. Credits only ever move through the credit service.
+ * The generation and settlement steps are shared with other paid AI
+ * operations (lib/ai/paid-operation.ts).
  */
 
 const OPERATION = AI_OPERATIONS.analyzeDrama;
-
-/** Failures worth one more attempt: the next one may well succeed. */
-const RETRYABLE: ReadonlySet<AIErrorCode> = new Set(["INVALID_OUTPUT", "UNAVAILABLE"]);
-
-/** No retry with less time than this left in the budget. */
-const MIN_ATTEMPT_MS = 20_000;
 
 export type AnalyzeRequest = {
   userId: string;
@@ -69,120 +66,36 @@ const creditReference = (analysisId: string) => `analysis:${analysisId}`;
 
 export function createAnalyzerService(deps: AnalyzerDeps) {
   const { repo } = deps;
+  const { refund, settleFailure } = createSettlement({
+    store: repo,
+    refundCredits: deps.refundCredits,
+    reference: creditReference,
+    description: "Refund: drama analysis did not complete",
+    idKey: "analysis_id",
+    logKey: "analysisId",
+    logPrefix: "analyzer",
+    now: deps.now,
+    chargeSettledAfterMs: ANALYSIS_STALE_AFTER_MS,
+  });
 
-  /**
-   * Refunds a failed analysis (idempotent by reference) and marks it
-   * refunded. Never throws: a refund that didn't go through stays pending
-   * (failed, not refunded) and settleUnfinished() retries it.
-   */
-  async function refund(userId: string, analysisId: string, reason: string, failureEvent: string): Promise<boolean> {
-    try {
-      await deps.refundCredits({
-        userId,
-        referenceId: creditReference(analysisId),
-        description: "Refund: drama analysis did not complete",
-        metadata: { analysis_id: analysisId, reason },
-      });
-    } catch (error) {
-      // No charge to refund (it never went through) counts as settled.
-      if (!(isCreditError(error) && error.code === "REFUND_NOT_ALLOWED")) {
-        logger.error(failureEvent, { analysisId, error });
-        return false;
-      }
-    }
-    try {
-      await repo.markRefunded(analysisId);
-    } catch (error) {
-      // The credits are back; the flag is set again on the next settle (the refund is idempotent).
-      logger.error("analyzer.mark_refunded_failed", { analysisId, error });
-    }
-    return true;
-  }
-
-  /**
-   * Records the failure, then refunds. The guarded processing → failed
-   * transition comes first, so a run that did complete (or was settled
-   * elsewhere) is never refunded. Returns false when the row was no longer
-   * processing. Never throws.
-   */
-  async function settleFailure(
-    userId: string,
-    analysisId: string,
-    errorCode: AnalysisFailureCode,
-    latencyMs?: number,
-  ): Promise<boolean> {
-    let failed: boolean;
-    try {
-      failed = await repo.markFailed(analysisId, { errorCode, refunded: false, latencyMs });
-    } catch (error) {
-      // Still processing: settleUnfinished() fails and refunds it once it's stale.
-      logger.error("analyzer.mark_failed_failed", { analysisId, error });
-      return false;
-    }
-    if (!failed) {
-      logger.warn("analyzer.already_settled", { analysisId, errorCode });
-      return false;
-    }
-    const refunded = await refund(userId, analysisId, errorCode, "analyzer.refund_failed");
-    logger.warn("analyzer.failed", { analysisId, errorCode, refunded });
-    return true;
-  }
-
-  /**
-   * Calls the provider and validates the result. Retries once on invalid
-   * output or a transient provider failure, within the operation's time
-   * budget (so a run ends well before the page's maxDuration).
-   */
-  async function generate(provider: AIProvider, request: AnalyzeRequest) {
-    const prompt = buildAnalyzerPrompt({
-      title: request.title,
-      sourceKind: request.sourceKind,
-      genre: request.genre,
-      sourceText: request.sourceText,
+  /** Calls the provider and validates the result (bounded retry, time budget). */
+  function generate(provider: AIProvider, request: AnalyzeRequest) {
+    return generateValidated<DramaAnalysis>({
+      provider,
+      operation: "analyzeDrama",
+      config: OPERATION,
+      system: ANALYZER_SYSTEM_PROMPT,
+      prompt: buildAnalyzerPrompt({
+        title: request.title,
+        sourceKind: request.sourceKind,
+        genre: request.genre,
+        sourceText: request.sourceText,
+      }),
+      schema: dramaAnalysisSchema,
+      validate: parseDramaAnalysis,
+      now: deps.now,
+      logPrefix: "analyzer",
     });
-    const usage = { inputTokens: 0, outputTokens: 0 };
-    const deadline = deps.now().getTime() + OPERATION.deadlineMs;
-    let lastError: AIError | null = null;
-
-    for (let attempt = 1; attempt <= OPERATION.maxAttempts; attempt++) {
-      const remainingMs = deadline - deps.now().getTime();
-      if (attempt > 1 && remainingMs < MIN_ATTEMPT_MS) break;
-
-      let response;
-      try {
-        response = await provider.generateStructured({
-          operation: "analyzeDrama",
-          system: ANALYZER_SYSTEM_PROMPT,
-          prompt,
-          schema: dramaAnalysisSchema,
-          maxOutputTokens: OPERATION.maxOutputTokens,
-          temperature: OPERATION.temperature,
-          effort: OPERATION.effort,
-          timeoutMs: Math.min(OPERATION.timeoutMs, remainingMs),
-        });
-      } catch (error) {
-        // Unparseable output and transient failures get the same single retry as schema-invalid output.
-        if (isAIError(error) && RETRYABLE.has(error.code)) {
-          logger.warn("analyzer.attempt_failed", { attempt, code: error.code });
-          lastError = error;
-          continue;
-        }
-        throw error;
-      }
-      usage.inputTokens += response.usage.inputTokens;
-      usage.outputTokens += response.usage.outputTokens;
-
-      const parsed = parseDramaAnalysis(response.output);
-      if (parsed.success) return { analysis: parsed.data, model: response.model, usage };
-
-      // Field paths only — never log the content.
-      logger.warn("analyzer.invalid_output", {
-        attempt,
-        issues: parsed.error.issues.slice(0, 5).map((issue) => issue.path.join(".")),
-      });
-      lastError = new AIError("INVALID_OUTPUT", "The model's output did not match the analysis schema.");
-    }
-    throw lastError ?? new AIError("INVALID_OUTPUT", "No valid output.");
   }
 
   /**
@@ -199,8 +112,8 @@ export function createAnalyzerService(deps: AnalyzerDeps) {
       return;
     }
     for (const row of rows) {
-      if (row.status === "processing") await settleFailure(userId, row.id, "INTERRUPTED");
-      else await refund(userId, row.id, row.error_code ?? "unknown", "analyzer.settle_refund_failed");
+      if (row.status === "processing") await settleFailure(userId, row.id, "INTERRUPTED", row.created_at);
+      else await refund(userId, row.id, row.error_code ?? "unknown", "settle_refund_failed", row.created_at);
     }
   }
 
@@ -234,6 +147,7 @@ export function createAnalyzerService(deps: AnalyzerDeps) {
     }
 
     const analysisId = claimed.id;
+    const claimedAt = claimed.created_at;
     try {
       await deps.deductCredits({
         userId: request.userId,
@@ -251,18 +165,18 @@ export function createAnalyzerService(deps: AnalyzerDeps) {
         throw new AnalyzerError("INSUFFICIENT_CREDITS");
       }
       logger.error("analyzer.charge_failed", { analysisId, error });
-      await settleFailure(request.userId, analysisId, "CREDITS_FAILED");
+      await settleFailure(request.userId, analysisId, "CREDITS_FAILED", claimedAt);
       throw new AnalyzerError("ANALYSIS_FAILED", { cause: error });
     }
 
     const startedAt = deps.now().getTime();
-    let result: { analysis: DramaAnalysis; model: string; usage: { inputTokens: number; outputTokens: number } };
+    let result: Awaited<ReturnType<typeof generate>>;
     try {
       result = await generate(provider, request);
     } catch (error) {
       const code: AnalysisFailureCode = isAIError(error) ? error.code : "INTERNAL";
       if (!isAIError(error)) logger.error("analyzer.generate_crashed", { analysisId, error });
-      await settleFailure(request.userId, analysisId, code, deps.now().getTime() - startedAt);
+      await settleFailure(request.userId, analysisId, code, claimedAt, deps.now().getTime() - startedAt);
       throw new AnalyzerError(code === "RATE_LIMITED" || code === "UNAVAILABLE" ? "ANALYZER_BUSY" : "ANALYSIS_FAILED", {
         cause: error,
       });
@@ -272,7 +186,7 @@ export function createAnalyzerService(deps: AnalyzerDeps) {
     let saved = false;
     try {
       saved = await repo.markCompleted(analysisId, {
-        analysis: result.analysis as unknown as Json,
+        analysis: result.output as unknown as Json,
         model: result.model,
         inputTokens: result.usage.inputTokens,
         outputTokens: result.usage.outputTokens,
@@ -284,7 +198,7 @@ export function createAnalyzerService(deps: AnalyzerDeps) {
     if (!saved) {
       // The user didn't get a result, so they don't pay for it — unless the
       // save did go through and only its response was lost.
-      const settled = await settleFailure(request.userId, analysisId, "SAVE_FAILED", latencyMs);
+      const settled = await settleFailure(request.userId, analysisId, "SAVE_FAILED", claimedAt, latencyMs);
       if (!settled) {
         const row = await repo.findById(request.userId, analysisId).catch(() => null);
         if (row?.status === "completed") return { analysisId, status: "completed", replayed: false };

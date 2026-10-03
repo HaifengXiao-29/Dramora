@@ -84,7 +84,7 @@ function parseCursor(cursor: string | undefined): { createdAt: string; id: strin
 
 /** One page of the user's analyses, newest first (optionally for one project). */
 export async function listAnalyses(
-  options: { projectId?: string; cursor?: string; limit?: number } = {},
+  options: { projectId?: string; status?: AnalysisStatus; cursor?: string; limit?: number } = {},
 ): Promise<AnalysisPage> {
   const { supabase, user } = await requireUser();
   const limit = Math.min(options.limit ?? ANALYSIS_HISTORY_PAGE_SIZE, ANALYSIS_HISTORY_PAGE_SIZE);
@@ -98,6 +98,7 @@ export async function listAnalyses(
     .limit(limit + 1);
 
   if (options.projectId) query = query.eq("project_id", options.projectId);
+  if (options.status) query = query.eq("status", options.status);
   const cursor = parseCursor(options.cursor);
   if (cursor) {
     query = query.or(`created_at.lt.${cursor.createdAt},and(created_at.eq.${cursor.createdAt},id.lt.${cursor.id})`);

@@ -5,6 +5,7 @@
 import { AIError, type AIErrorCode } from "@/lib/ai/errors";
 import type { AIProvider, StructuredRequest, StructuredResponse } from "@/lib/ai/provider";
 import type { DramaAnalysis } from "@/lib/ai/schemas/drama-analysis";
+import type { EpisodeOutline, OutlineEpisode, StoryBible, StoryCharacter } from "@/lib/ai/schemas/story";
 
 type Step = { output: unknown } | { error: AIErrorCode } | { crash: Error };
 
@@ -99,4 +100,99 @@ export function sampleAnalysis(): DramaAnalysis {
     weaknesses: ["The middle scene repeats exposition."],
     limitations: ["The excerpt ends before the climax."],
   };
+}
+
+// ------------------------------------------------------------- Story Generator
+
+/** A schema-valid character (lib/ai/schemas/story.ts). */
+export function sampleCharacter(name = "Mara Quinn"): StoryCharacter {
+  return {
+    name,
+    role: "protagonist",
+    personality: "Dry-witted, stubborn, quietly generous.",
+    motivation: "Prove her late mother's lighthouse wasn't sold through fraud.",
+    goal: "Win back the lighthouse before the auction at the end of the season.",
+    weakness: "She trusts paperwork more than people.",
+    relationships: [
+      { name: "Elias Venn", relationship: "The developer who bought the lighthouse; her former mentor." },
+      { name: "Juno Park", relationship: "Her best friend and the town's only notary." },
+    ],
+    arc: "From a loner who fights alone to a leader who lets the town fight with her.",
+  };
+}
+
+/** A complete, schema-valid story bible of an original story (no names shared with sampleAnalysis()). */
+export function sampleStoryBible(): StoryBible {
+  return {
+    overview: {
+      title: "The Lighthouse Ledger",
+      logline: "A stubborn archivist must expose her mentor's forged deed before the town's lighthouse is auctioned off.",
+      genre: "Mystery / drama",
+      tone: "Tense, warm, bittersweet",
+      targetAudience: "Viewers of small-town mystery and family-secret short dramas.",
+      premise: "Mara returns home to find the lighthouse her mother kept sold under a deed she knows is forged.",
+      coreConflict: "Mara's need for the truth against the man who taught her everything she knows about records.",
+      centralQuestion: "Will Mara save the lighthouse without destroying the town that depends on its buyer?",
+    },
+    characters: [
+      sampleCharacter("Mara Quinn"),
+      {
+        name: "Elias Venn",
+        role: "antagonist",
+        personality: "Charming, patient, never raises his voice.",
+        motivation: "Keep the town's future in his own hands.",
+        goal: "Close the lighthouse sale before anyone checks the deed.",
+        weakness: "He cannot admit he was ever wrong.",
+        relationships: [{ name: "Mara Quinn", relationship: "His former apprentice, now his opponent." }],
+        arc: "From respected benefactor to a man exposed by his own records.",
+      },
+      {
+        name: "Juno Park",
+        role: "ally",
+        personality: "Cheerful, nosy, fiercely loyal.",
+        motivation: "Keep her friend from leaving town again.",
+        goal: "Find the original deed in the notary archive.",
+        weakness: "She notarized a page she never read.",
+        relationships: [{ name: "Mara Quinn", relationship: "Childhood best friend." }],
+        arc: "From a bystander to the witness who turns the case.",
+      },
+    ],
+    world: {
+      setting: "A fog-bound fishing town on a northern coast, present day.",
+      socialEnvironment: "Everyone owes Elias a favour; the lighthouse is the last thing the town owns together.",
+      rules: ["A deed is valid only with the notary's seal and the keeper's signature."],
+      context: null,
+    },
+    arc: {
+      beginning: "Mara arrives for her mother's funeral and finds the lighthouse padlocked.",
+      turningPoints: ["Mara finds her mother's signature traced in pencil.", "Juno admits she sealed the deed."],
+      escalation: "Elias offers Mara a job that would bury the case; the town turns against her.",
+      midpoint: "The original logbook proves the keeper never signed.",
+      majorReversal: "Elias reveals Mara's mother asked him to sell.",
+      climax: "At the auction, Mara reads the logbook's last entry aloud.",
+      resolution: "The town buys the lighthouse back together; Elias leaves on the last ferry.",
+      unresolvedThreads: ["Who sent Mara the anonymous letter?"],
+    },
+  };
+}
+
+/** A schema-valid outline episode with the given number. */
+export function sampleOutlineEpisode(number: number): OutlineEpisode {
+  return {
+    number,
+    title: `Episode ${number}: The Ledger Turns`,
+    summary: `Mara follows the paper trail one step further in episode ${number}.`,
+    hook: "A door slams on the lighthouse stairs.",
+    conflict: "Elias blocks Mara's access to the archive.",
+    majorEvents: ["Mara finds a torn receipt.", "Juno lies to protect her."],
+    turningPoint: null,
+    reveal: "The receipt is dated after her mother's death.",
+    emotionalObjective: "Suspicion",
+    cliffhanger: "Someone has been reading Mara's notes.",
+  };
+}
+
+/** A schema-valid outline of `count` episodes numbered 1…count. */
+export function sampleEpisodeOutline(count: number): EpisodeOutline {
+  return { episodes: Array.from({ length: count }, (_, index) => sampleOutlineEpisode(index + 1)) };
 }

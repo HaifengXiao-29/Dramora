@@ -17,11 +17,13 @@ import {
 } from "@/lib/config/release";
 import { cn } from "@/lib/utils";
 
-/** What each credit-spending tool will cost, in pipeline order. Amounts come from CREDIT_COSTS. */
+/** What each credit-spending operation costs, in pipeline order. Amounts come from CREDIT_COSTS. */
 const RATES = [
   { stage: "analyze", label: "Analyze a drama", cost: CREDIT_COSTS.ANALYZE_DRAMA },
   { stage: "story", label: "Generate a story", cost: CREDIT_COSTS.GENERATE_STORY },
   { stage: "episodes", label: "Generate a 10-episode outline", cost: CREDIT_COSTS.GENERATE_EPISODE_OUTLINE },
+  { stage: "story", label: "Regenerate one character", cost: CREDIT_COSTS.REGENERATE_STORY_CHARACTER },
+  { stage: "episodes", label: "Regenerate one outline episode", cost: CREDIT_COSTS.REGENERATE_OUTLINE_EPISODE },
   { stage: "scenes", label: "Generate an episode script", cost: CREDIT_COSTS.GENERATE_EPISODE_SCRIPT },
 ] as const satisfies readonly { stage: StageId; label: string; cost: number }[];
 
@@ -93,7 +95,7 @@ export function Pricing({ pricing }: { pricing: PublicPricing }) {
               {RATES.map((rate) => {
                 const status = stageStatus(rate.stage);
                 return (
-                  <div key={rate.stage} className="flex items-baseline gap-3 py-1.5 text-sm">
+                  <div key={rate.label} className="flex items-baseline gap-3 py-1.5 text-sm">
                     <dt className="flex min-w-0 flex-1 items-baseline gap-3 text-foreground after:min-w-6 after:flex-1 after:border-b after:border-dotted after:border-line-planned after:content-['']">
                       <span>
                         {rate.label}

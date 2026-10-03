@@ -8,6 +8,9 @@
 export const NOTICES = {
   "project-created": "Project created.",
   "project-deleted": "Project deleted.",
+  "story-created": "Story created.",
+  "story-saved": "Story saved. You can generate it from here.",
+  "story-saved-no-credits": "Story saved. You need more credits to generate it.",
 } as const;
 
 export type NoticeCode = keyof typeof NOTICES;

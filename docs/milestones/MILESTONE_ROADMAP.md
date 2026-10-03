@@ -98,8 +98,8 @@ is documented in README.md ("Billing (Stripe)").
 
 ## M5 — AI Drama Analyzer
 
-Status: COMPLETE — verified with a fake AI provider; the first real Claude run
-needs `ANTHROPIC_API_KEY` (see README.md, "AI Drama Analyzer").
+Status: COMPLETE (commit 3a0cfe1) — verified with a fake AI provider; the
+first real Claude run needs `ANTHROPIC_API_KEY` (see README.md, "AI Drama Analyzer").
 
 Specification:
 
@@ -125,6 +125,9 @@ Establish the reusable server-side AI architecture.
 ---
 
 ## M6 — Story Generator
+
+Status: COMPLETE — verified with a fake AI provider; the first real Claude run
+needs `ANTHROPIC_API_KEY` (see README.md, "AI Story Generator").
 
 Specification:
 

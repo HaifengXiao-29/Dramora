@@ -1,0 +1,445 @@
+"use client";
+
+import { CircleAlert, Coins, Loader2, Sparkles, TriangleAlert } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { createContext, use, useActionState, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+
+import { FieldError } from "@/components/forms/form-fields";
+import { creditsLabel } from "@/components/stories/labels";
+import { newRequestId } from "@/components/stories/request-id";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { formatCredits } from "@/lib/config/credits";
+import { STORY_LIMITS, type StoryOperation } from "@/lib/config/stories";
+import { generateStoryAction, type GenerateStoryState } from "@/lib/stories/actions";
+import { cn } from "@/lib/utils";
+
+/**
+ * Paid generations on one story. A story runs one generation at a time, so the
+ * page shares a single action (and pending state) between all its "Generate" /
+ * "Regenerate" dialogs: while one runs, the others are disabled.
+ *
+ * Request ids: a submission gets a fresh id unless it repeats an attempt whose
+ * answer never arrived (dropped connection) — then it reuses that id, so the
+ * server replays the earlier request instead of charging again. Any answer from
+ * the server (success or error) retires the id, so every opening of a dialog
+ * after that starts a new request.
+ */
+
+type GenerationResult = { key: string; state: GenerateStoryState };
+
+type GenerationContextValue = {
+  balance: number | null;
+  blockedReason: string | null;
+  openKey: string | null;
+  activeKey: string | null;
+  /** When the running generation was submitted (ms since epoch). */
+  startedAt: number;
+  pending: boolean;
+  result: GenerationResult | null;
+  direction: string;
+  setDirection: (value: string) => void;
+  openDialog: (key: string) => void;
+  closeDialog: () => void;
+  markSubmitted: (key: string) => void;
+  formAction: (formData: FormData) => void;
+};
+
+const GenerationContext = createContext<GenerationContextValue | null>(null);
+/** The story's id (static for the page); the dialogs send it in a hidden field. */
+const StoryIdContext = createContext<string>("");
+/**
+ * The version this page shows as current ("" for none). Sent with every
+ * generation: the server refuses (without charging) if the story changed since,
+ * e.g. in another tab, so a stale page can't rewrite the wrong character or episode.
+ */
+const BaseVersionContext = createContext<string>("");
+
+const CONNECTION_ERROR =
+  "We couldn't confirm the generation — the connection may have dropped. Check the version history, or try again: retrying the same request won't charge you twice.";
+const FALLBACK_ERROR = "Something went wrong while generating. Please try again.";
+const initialState: GenerateStoryState = { status: "idle" };
+
+function generationKey(operation: StoryOperation, target: number | null | undefined): string {
+  return `${operation}:${target ?? ""}`;
+}
+
+type StoryGenerationProviderProps = {
+  storyId: string;
+  /** The story's current version as rendered, or null before the first generation. */
+  baseVersionId: string | null;
+  /** Current balance, or null when it couldn't be read (the server still checks). */
+  balance: number | null;
+  /** Why nothing can be generated right now (no AI provider, a generation running), or null. */
+  blockedReason: string | null;
+  children: React.ReactNode;
+};
+
+export function StoryGenerationProvider({
+  storyId,
+  baseVersionId,
+  balance,
+  blockedReason,
+  children,
+}: StoryGenerationProviderProps) {
+  const router = useRouter();
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  /** The latest open dialog, readable after an await (state in the closure would be stale). */
+  const openKeyRef = useRef<string | null>(null);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [startedAt, setStartedAt] = useState(0);
+  const [draft, setDraft] = useState({ key: "", direction: "" });
+  const [result, setResult] = useState<GenerationResult | null>(null);
+  const attempt = useRef<{ id: string; fingerprint: string } | null>(null);
+
+  function setOpen(key: string | null) {
+    openKeyRef.current = key;
+    setOpenKey(key);
+  }
+
+  const [, formAction, pending] = useActionState(
+    async (previous: GenerateStoryState, formData: FormData): Promise<GenerateStoryState> => {
+      const operation = String(formData.get("operation") ?? "");
+      const target = String(formData.get("target") ?? "");
+      const key = `${operation}:${target}`;
+      const fingerprint = `${key}\u0000${String(formData.get("direction") ?? "")}`;
+      if (attempt.current?.fingerprint !== fingerprint) attempt.current = { id: newRequestId(), fingerprint };
+      formData.set("requestId", attempt.current.id);
+
+      let state: GenerateStoryState;
+      try {
+        state = await generateStoryAction(previous, formData);
+      } catch {
+        // The request may or may not have reached the server: keep the id so a retry replays it.
+        state = { status: "error", message: CONNECTION_ERROR };
+        setResult({ key, state });
+        if (openKeyRef.current !== key) toast.error(CONNECTION_ERROR);
+        router.refresh();
+        return state;
+      }
+
+      // The server answered: the next submission is a new request.
+      attempt.current = null;
+      if (state.status === "success") {
+        setResult(null);
+        setDraft({ key: "", direction: "" });
+        if (openKeyRef.current === key) setOpen(null);
+        toast.success(state.message ?? "Generated.");
+      } else {
+        setResult({ key, state });
+        // Closed while it ran: tell the user anyway.
+        if (openKeyRef.current !== key) toast.error(state.message ?? FALLBACK_ERROR);
+      }
+      // Credits and versions changed (or a generation is already running): show them.
+      router.refresh();
+      return state;
+    },
+    initialState,
+  );
+
+  const value: GenerationContextValue = {
+    balance,
+    blockedReason,
+    openKey,
+    activeKey,
+    startedAt,
+    pending,
+    result,
+    direction: draft.direction,
+    setDirection: (direction) => setDraft((current) => ({ ...current, direction })),
+    openDialog: (key) => {
+      setOpen(key);
+      // Each dialog keeps its own unsent direction; switching dialogs starts empty.
+      if (draft.key !== key) setDraft({ key, direction: "" });
+      // A previous answer for this dialog is stale once it's reopened (unless it's still running).
+      if (!(pending && activeKey === key)) setResult(null);
+    },
+    closeDialog: () => setOpen(null),
+    markSubmitted: (key) => {
+      setActiveKey(key);
+      setStartedAt(Date.now());
+      setResult(null);
+    },
+    formAction,
+  };
+
+  return (
+    <GenerationContext value={value}>
+      <StoryIdContext value={storyId}>
+        <BaseVersionContext value={baseVersionId ?? ""}>{children}</BaseVersionContext>
+      </StoryIdContext>
+    </GenerationContext>
+  );
+}
+
+function useGeneration(): GenerationContextValue & { storyId: string; baseVersionId: string } {
+  const context = use(GenerationContext);
+  const storyId = use(StoryIdContext);
+  const baseVersionId = use(BaseVersionContext);
+  if (!context) throw new Error("GenerateDialog must be used inside StoryGenerationProvider.");
+  return { ...context, storyId, baseVersionId };
+}
+
+type GenerateDialogProps = {
+  operation: StoryOperation;
+  /** Character index (0-based) or episode number. */
+  target?: number;
+  /** Server-decided cost (display only — the server charges). */
+  cost: number;
+  /** Dialog heading, e.g. "Regenerate episode 4?". */
+  title: string;
+  /** What will happen, in plain words. */
+  description: string;
+  /** Visible trigger text, e.g. "Regenerate"; the cost is appended. */
+  triggerLabel: string;
+  /** What the trigger applies to, for its accessible name (e.g. the character's name). */
+  triggerContext?: string;
+  /** Confirm button text, e.g. "Regenerate episode"; the cost is appended. */
+  confirmLabel: string;
+  directionPlaceholder?: string;
+  variant?: "default" | "outline" | "ghost" | "secondary";
+  size?: "default" | "sm";
+  className?: string;
+};
+
+export function GenerateDialog({
+  operation,
+  target,
+  cost,
+  title,
+  description,
+  triggerLabel,
+  triggerContext,
+  confirmLabel,
+  directionPlaceholder = "e.g. Raise the stakes and make the rival more sympathetic",
+  variant = "outline",
+  size = "default",
+  className,
+}: GenerateDialogProps) {
+  const generation = useGeneration();
+  const key = generationKey(operation, target);
+  const running = generation.pending && generation.activeKey === key;
+  const otherRunning = generation.pending && generation.activeKey !== key;
+  const open = generation.openKey === key;
+  const insufficient = generation.balance !== null && generation.balance < cost;
+  const ownResult = generation.result?.key === key ? generation.result.state : null;
+  const errorMessage = !running && ownResult?.status === "error" ? ownResult : null;
+  const directionErrors = errorMessage?.fieldErrors?.direction;
+  const fieldPrefix = `generate-${operation}-${target ?? "all"}`;
+  const messageRef = useRef<HTMLDivElement>(null);
+
+  // Bring a new error into view and focus for keyboard and screen-reader users.
+  useEffect(() => {
+    if (errorMessage && !directionErrors) messageRef.current?.focus();
+  }, [errorMessage, directionErrors]);
+
+  const triggerDisabled = !running && (generation.blockedReason !== null || otherRunning);
+  const submitDisabled = generation.pending || insufficient || generation.blockedReason !== null;
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => (next ? generation.openDialog(key) : generation.closeDialog())}>
+      <DialogTrigger asChild>
+        <Button
+          variant={variant}
+          className={cn(
+            size === "sm" ? "h-11 px-3 lg:h-7 lg:px-2.5 lg:text-[0.8rem]" : "h-11 px-4 lg:h-8 lg:px-2.5",
+            className,
+          )}
+          disabled={triggerDisabled}
+          aria-disabled={triggerDisabled}
+          // The visible text plus what it applies to (e.g. the character's name).
+          aria-label={
+            running
+              ? `Generating${triggerContext ? ` ${triggerContext}` : ""}…`
+              : `${triggerLabel}${triggerContext ? ` ${triggerContext}` : ""} · ${creditsLabel(cost)}`
+          }
+        >
+          {running ? (
+            <>
+              <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              Generating…
+            </>
+          ) : (
+            <>
+              <Sparkles aria-hidden="true" />
+              {triggerLabel}
+              <span className="font-normal opacity-80">· {creditsLabel(cost)}</span>
+            </>
+          )}
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
+
+        <form
+          action={generation.formAction}
+          onSubmit={(event) => {
+            if (submitDisabled) {
+              event.preventDefault();
+              return;
+            }
+            generation.markSubmitted(key);
+          }}
+          className="space-y-5"
+          noValidate
+          aria-busy={running}
+        >
+          <input type="hidden" name="storyId" value={generation.storyId} />
+          <input type="hidden" name="baseVersionId" value={generation.baseVersionId} />
+          <input type="hidden" name="operation" value={operation} />
+          <input type="hidden" name="target" value={target ?? ""} />
+
+          <div className="space-y-2">
+            <Label htmlFor={`${fieldPrefix}-direction`}>
+              Direction <span className="font-normal text-muted-foreground">(optional)</span>
+            </Label>
+            <p id={`${fieldPrefix}-direction-hint`} className="text-xs text-muted-foreground">
+              Tell the writer what to change. Your brief is always used.
+            </p>
+            <Textarea
+              id={`${fieldPrefix}-direction`}
+              name="direction"
+              rows={3}
+              maxLength={STORY_LIMITS.directionMax}
+              placeholder={directionPlaceholder}
+              value={generation.direction}
+              onChange={(event) => generation.setDirection(event.target.value)}
+              disabled={running}
+              className="min-h-20 resize-y leading-relaxed"
+              aria-invalid={directionErrors?.length ? true : undefined}
+              aria-describedby={[
+                directionErrors?.length ? `${fieldPrefix}-direction-error` : null,
+                `${fieldPrefix}-direction-hint`,
+                `${fieldPrefix}-direction-count`,
+              ]
+                .filter(Boolean)
+                .join(" ")}
+            />
+            <FieldError id={`${fieldPrefix}-direction-error`} errors={directionErrors} />
+            <p id={`${fieldPrefix}-direction-count`} className="text-xs text-muted-foreground tabular-nums">
+              {generation.direction.length} / {STORY_LIMITS.directionMax} characters
+            </p>
+          </div>
+
+          <p className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Coins className="size-4 shrink-0" aria-hidden="true" />
+            <span>
+              Cost: <span className="font-medium text-foreground">{creditsLabel(cost)}</span>
+              {" · "}
+              {generation.balance === null ? (
+                "Balance unavailable"
+              ) : (
+                <>
+                  You have{" "}
+                  <span className={cn("font-medium text-foreground", insufficient && "text-destructive")}>
+                    {formatCredits(generation.balance)} {generation.balance === 1 ? "credit" : "credits"}
+                  </span>
+                </>
+              )}
+            </span>
+          </p>
+
+          {insufficient ? (
+            <Alert id={`${fieldPrefix}-blocked`} role="status">
+              <TriangleAlert />
+              <AlertTitle>Not enough credits</AlertTitle>
+              <AlertDescription>
+                <p>
+                  This costs {creditsLabel(cost)} and you have {creditsLabel(generation.balance ?? 0)}. Add credits with a
+                  plan to continue — <Link href="/dashboard/billing">view plans</Link>.
+                </p>
+              </AlertDescription>
+            </Alert>
+          ) : generation.blockedReason ? (
+            <Alert id={`${fieldPrefix}-blocked`} role="status">
+              <CircleAlert />
+              <AlertDescription>{generation.blockedReason}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          {errorMessage?.message ? (
+            <div ref={messageRef} tabIndex={-1} className="rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+              <Alert variant="destructive">
+                <CircleAlert />
+                <AlertDescription>{errorMessage.message}</AlertDescription>
+              </Alert>
+            </div>
+          ) : null}
+
+          <div role="status" aria-live="polite">
+            {running ? (
+              <div className="rounded-lg border bg-muted/40 p-3 text-sm">
+                <p className="font-medium">Generating… this usually takes under a minute.</p>
+                <p className="mt-1 text-muted-foreground">
+                  You can close this window or leave the page and come back — the result appears in the version
+                  history. If it fails, your credits are refunded automatically.
+                </p>
+                <Elapsed since={generation.startedAt} />
+              </div>
+            ) : null}
+          </div>
+
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button type="button" variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
+                {running ? "Close" : "Cancel"}
+              </Button>
+            </DialogClose>
+            <Button
+              type="submit"
+              className="h-11 px-4 lg:h-8 lg:px-2.5"
+              disabled={submitDisabled}
+              aria-disabled={submitDisabled}
+              aria-describedby={insufficient || generation.blockedReason ? `${fieldPrefix}-blocked` : undefined}
+            >
+              {running ? (
+                <>
+                  <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                  Generating…
+                </>
+              ) : (
+                `${confirmLabel} · ${creditsLabel(cost)}`
+              )}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Time since the generation started (decorative; the status text carries the meaning). */
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(since);
+
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const seconds = Math.max(0, Math.floor((now - since) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return (
+    <p className="mt-2 text-xs text-muted-foreground tabular-nums" aria-hidden="true">
+      Elapsed {minutes}:{String(seconds % 60).padStart(2, "0")}
+    </p>
+  );
+}
