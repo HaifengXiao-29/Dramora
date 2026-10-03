@@ -3,6 +3,8 @@ import "server-only";
 import type { PostgrestError, SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 
+import { track } from "@/lib/analytics";
+import { creditUsage } from "@/lib/analytics/events";
 import { CREDIT_LIMITS, FREE_SIGNUP_CREDITS } from "@/lib/config/credits";
 import { CreditError, toCreditError } from "@/lib/credits/errors";
 import { fetchTransactionPage } from "@/lib/credits/queries";
@@ -204,7 +206,7 @@ export async function initializeCredits(id: string): Promise<CreditOperationResu
 /** Consumes credits atomically. Throws INSUFFICIENT_CREDITS (nothing written). */
 export async function deductCredits(input: DeductCreditsInput): Promise<CreditOperationResult> {
   const data = parse(deductSchema, input);
-  return execute(
+  const result = await execute(
     "deduct",
     { userId: data.userId, type: data.type, amount: data.amount, referenceId: data.referenceId },
     (client) =>
@@ -217,6 +219,14 @@ export async function deductCredits(input: DeductCreditsInput): Promise<CreditOp
         p_metadata: (data.metadata ?? {}) as Json,
       }),
   );
+  // Only a first application uses credits; an idempotent replay changed nothing.
+  if (result.applied) {
+    await track("credits_used", {
+      userId: data.userId,
+      properties: { amount: data.amount, type: data.type, ...creditUsage(data.metadata) },
+    });
+  }
+  return result;
 }
 
 /**
@@ -225,7 +235,7 @@ export async function deductCredits(input: DeductCreditsInput): Promise<CreditOp
  */
 export async function refundCredits(input: RefundCreditsInput): Promise<CreditOperationResult> {
   const data = parse(refundSchema, input);
-  return execute(
+  const result = await execute(
     "refund",
     { userId: data.userId, type: "refund", amount: data.amount, referenceId: data.referenceId },
     (client) =>
@@ -237,6 +247,14 @@ export async function refundCredits(input: RefundCreditsInput): Promise<CreditOp
         p_metadata: (data.metadata ?? {}) as Json,
       }),
   );
+  // Only a first application gives credits back; an idempotent replay changed nothing.
+  if (result.applied && result.amount !== 0) {
+    await track("credits_refunded", {
+      userId: data.userId,
+      properties: { amount: Math.abs(result.amount), feature: creditUsage(data.metadata).feature },
+    });
+  }
+  return result;
 }
 
 /** Adds credits: plan renewals, purchases, admin grants and adjustments. */

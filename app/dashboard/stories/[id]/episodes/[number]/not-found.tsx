@@ -14,6 +14,7 @@ export default function EpisodeNotFound() {
 
   return (
     <EmptyState
+      headingLevel="h1"
       icon={FileQuestion}
       title="Episode not found"
       description="It isn't in the story's current episode outline, or the story isn't available to you."

@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   listStories: vi.fn(),
   setCurrentVersion: vi.fn(),
   updateStoryBrief: vi.fn(),
+  track: vi.fn(),
   revalidatePath: vi.fn(),
   redirect: vi.fn((url: string) => {
     throw Object.assign(new Error("NEXT_REDIRECT"), { url });
@@ -29,6 +30,7 @@ vi.mock("@/lib/db/stories", () => ({
 vi.mock("next/navigation", () => ({ redirect: mocks.redirect }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock("@/lib/analytics", () => ({ track: mocks.track }));
 
 import { AppError, ERROR_MESSAGES } from "@/lib/errors";
 import { logger } from "@/lib/logger";
@@ -503,6 +505,59 @@ describe("generateStoryAction", () => {
     expect(result).toMatchObject({ status: "error", message: STORY_ERROR_MESSAGES.GENERATION_FAILED, retryable: true });
     expect(JSON.stringify(result)).not.toContain("23514");
     expect(logger.error).toHaveBeenCalledWith("stories.generate_action_failed", expect.objectContaining({ userId: USER }));
+  });
+});
+
+describe("story analytics", () => {
+  it("records a generated new story once (no content)", async () => {
+    signedIn();
+    await createRedirect(createForm());
+    expect(mocks.track.mock.calls).toEqual([
+      ["story_generated", { userId: USER, properties: { operation: "story", new_story: true } }],
+    ]);
+    expect(JSON.stringify(mocks.track.mock.calls)).not.toContain("Lighthouse");
+  });
+
+  it("records nothing when the story is only saved or the generation is replayed", async () => {
+    signedIn();
+    await createRedirect(createForm({ intent: "save" }));
+    mocks.generate.mockResolvedValue({ versionId: VERSION_ID, storyId: STORY_ID, status: "completed", replayed: true });
+    await createRedirect(createForm());
+    await generateStoryAction(idleGenerate, generateForm({ operation: "outline" }));
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+
+  it("records a failed generation with its error code", async () => {
+    signedIn();
+    mocks.generate.mockRejectedValue(new StoryError("INSUFFICIENT_CREDITS"));
+    await createRedirect(createForm());
+    expect(mocks.track).toHaveBeenLastCalledWith("story_generation_failed", {
+      userId: USER,
+      properties: { operation: "story", reason: "INSUFFICIENT_CREDITS" },
+    });
+
+    mocks.generate.mockRejectedValue(new Error("connection reset"));
+    await generateStoryAction(idleGenerate, generateForm({ operation: "outline" }));
+    expect(mocks.track).toHaveBeenLastCalledWith("story_generation_failed", {
+      userId: USER,
+      properties: { operation: "outline", reason: "INTERNAL" },
+    });
+    expect(mocks.track).toHaveBeenCalledTimes(2);
+  });
+
+  it("records each new generation with its operation", async () => {
+    signedIn();
+    await generateStoryAction(idleGenerate, generateForm({ operation: "character", target: "2" }));
+    expect(mocks.track.mock.calls).toEqual([
+      ["story_generated", { userId: USER, properties: { operation: "character", new_story: false } }],
+    ]);
+  });
+
+  it("records nothing for invalid or unauthorized requests", async () => {
+    await generateStoryAction(idleGenerate, generateForm());
+    signedIn();
+    await generateStoryAction(idleGenerate, generateForm({ operation: "delete" }));
+    expect(mocks.track).not.toHaveBeenCalled();
   });
 });
 

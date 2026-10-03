@@ -43,6 +43,7 @@ export function CreditHistory({ initialPage }: { initialPage: CreditTransactionP
   if (transactions.length === 0) {
     return (
       <EmptyState
+        headingLevel="h3"
         icon={History}
         title="No credit activity yet"
         description="Credits you receive and use will appear here."

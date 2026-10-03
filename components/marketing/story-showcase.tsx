@@ -1,6 +1,7 @@
 import { Container } from "@/components/layout/container";
 import { LiveFrame } from "@/components/marketing/kit/live-frame";
 import { SlugRow } from "@/components/marketing/kit/slug-row";
+import { ToolPageLink } from "@/components/marketing/kit/tool-page-link";
 import { StatusChip } from "@/components/marketing/kit/status-chip";
 import { SAMPLE_SERIES } from "@/components/marketing/sample-production";
 import { CREDIT_COSTS, EPISODES_PER_OUTLINE_CHARGE, episodeOutlineCost, formatCredits } from "@/lib/config/credits";
@@ -92,7 +93,7 @@ export function StoryShowcase() {
           </p>
           <p className="mt-4 max-w-[56ch] text-base leading-[1.6] text-muted-foreground">
             Regenerate the whole story, one character, the outline or a single episode, with a short direction if you
-            like. Every generation is saved as a version you can go back to.
+            like. Every completed generation is saved as a version; restore any recent one from the version history.
           </p>
           <dl className="mt-6 border-b sm:mt-8">
             {SPEC.map((row) => (
@@ -105,18 +106,27 @@ export function StoryShowcase() {
               </div>
             ))}
           </dl>
+          <ToolPageLink slug="story-generator" className="mt-4" />
         </div>
 
         <div className="min-w-0 lg:order-first lg:col-span-8 lg:col-start-1">
-          <LiveFrame
-            label="Simplified view"
-            caption={`Simplified rendering of the live ${STORY.tool} workspace. The sample story is fictional.`}
-          >
-            <Workspace />
-          </LiveFrame>
+          <StoryPreview />
         </div>
       </Container>
     </section>
+  );
+}
+
+/** The story workspace for the fictional sample series, in a LiveFrame (also used on its tool page). */
+export function StoryPreview({ className }: { className?: string }) {
+  return (
+    <LiveFrame
+      label="Simplified view"
+      caption={`Simplified rendering of the live ${STORY.tool} workspace. The sample story is fictional.`}
+      className={className}
+    >
+      <Workspace />
+    </LiveFrame>
   );
 }
 

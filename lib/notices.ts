@@ -8,9 +8,12 @@
 export const NOTICES = {
   "project-created": "Project created.",
   "project-deleted": "Project deleted.",
+  "already-signed-in":
+    "You're already signed in, so that link wasn't used. To confirm a different account, sign out first and open the link again.",
   "story-created": "Story created.",
   "story-saved": "Story saved. You can generate it from here.",
   "story-saved-no-credits": "Story saved. You need more credits to generate it.",
+  "password-updated": "Password updated. You're signed in.",
 } as const;
 
 export type NoticeCode = keyof typeof NOTICES;

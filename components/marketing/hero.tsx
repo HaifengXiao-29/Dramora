@@ -10,7 +10,8 @@ import { MARKETING_AUTH } from "@/lib/config/navigation";
 import { getPlan } from "@/lib/config/plans";
 import { toolsByStatus } from "@/lib/config/release";
 
-const MICROCOPY = `${getPlan("free").name} plan · ${formatCredits(FREE_SIGNUP_CREDITS)} credits on signup · No card required`;
+/** Under every signup CTA that opens a page (also on the tool pages). */
+export const SIGNUP_MICROCOPY = `${getPlan("free").name} plan · ${formatCredits(FREE_SIGNUP_CREDITS)} credits on signup · No card required`;
 
 /**
  * The title card: scene label and two-line serif headline, the lead, the one
@@ -67,7 +68,7 @@ export function Hero() {
               </CtaLink>
             </div>
             <p className="mt-2 text-center text-balance text-faint type-meta sm:mt-3 sm:text-left lg:text-right lg:whitespace-nowrap">
-              {MICROCOPY}
+              {SIGNUP_MICROCOPY}
             </p>
           </div>
         </div>

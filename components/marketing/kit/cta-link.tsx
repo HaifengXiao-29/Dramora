@@ -9,6 +9,8 @@ type CtaLinkProps = {
   size: "sm" | "md" | "lg";
   icon?: "right" | "down";
   className?: string;
+  /** Pass false for links into the signed-in app, so anonymous visitors don't prefetch a redirect. */
+  prefetch?: boolean;
   children: React.ReactNode;
 };
 
@@ -19,11 +21,12 @@ const SIZES = {
 } as const;
 
 /** Marketing call-to-action link. Primary = the one signal-colored action; quiet = underlined. */
-export function CtaLink({ href, variant, size, icon, className, children }: CtaLinkProps) {
+export function CtaLink({ href, variant, size, icon, className, prefetch, children }: CtaLinkProps) {
   const Icon = icon === "down" ? ArrowDown : icon === "right" ? ArrowRight : null;
   return (
     <NavLink
       href={href}
+      prefetch={prefetch}
       className={cn(
         "group inline-flex items-center justify-center gap-2 font-medium whitespace-nowrap transition-colors duration-150 ease-out motion-reduce:transition-none",
         variant === "primary"

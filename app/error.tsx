@@ -4,8 +4,12 @@ import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 
-/** Error boundary for public pages. Shows a generic message only. */
-export default function RootError({ retry }: { error: Error & { digest?: string }; retry: () => void }) {
+/**
+ * Error boundary for public pages. Shows friendly copy and the error
+ * reference (digest) only — never the message or stack trace; the details are
+ * in the server log line with the same digest (instrumentation.ts).
+ */
+export default function RootError({ error, retry }: { error: Error & { digest?: string }; retry: () => void }) {
   return (
     <main
       id="main"
@@ -14,6 +18,11 @@ export default function RootError({ retry }: { error: Error & { digest?: string 
       <div className="space-y-2">
         <h1 className="text-2xl font-semibold tracking-tight">Something went wrong</h1>
         <p className="text-muted-foreground">Please try again. If the problem continues, come back later.</p>
+        {error.digest ? (
+          <p className="text-xs text-muted-foreground">
+            Reference: <span className="font-mono">{error.digest}</span>
+          </p>
+        ) : null}
       </div>
       <div className="flex gap-2">
         <Button onClick={() => retry()}>Try again</Button>

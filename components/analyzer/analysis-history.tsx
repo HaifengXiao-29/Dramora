@@ -69,6 +69,7 @@ export function AnalysisHistory({ initialPage, projectNames, projectId }: Analys
   if (items.length === 0) {
     return (
       <EmptyState
+        headingLevel="h3"
         icon={History}
         title="No analyses yet"
         description="Analyses you run appear here, so you can come back to them any time."

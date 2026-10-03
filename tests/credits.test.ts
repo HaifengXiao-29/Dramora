@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => {
     rpc: vi.fn(),
     from: vi.fn(),
     createAdminClient: vi.fn(),
+    track: vi.fn(),
     MissingServiceRoleKeyError,
   };
 });
@@ -17,6 +18,7 @@ vi.mock("@/lib/supabase/admin", () => ({
 vi.mock("@/lib/logger", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
+vi.mock("@/lib/analytics", () => ({ track: mocks.track }));
 
 import {
   CREDIT_LIMITS,
@@ -54,6 +56,7 @@ beforeEach(() => {
   vi.mocked(logger.warn).mockClear();
   vi.mocked(logger.error).mockClear();
   mocks.rpc.mockReset();
+  mocks.track.mockClear();
   mocks.createAdminClient.mockReset();
   mocks.createAdminClient.mockReturnValue({ rpc: mocks.rpc, from: mocks.from });
 });
@@ -156,6 +159,55 @@ describe("deductCredits", () => {
       deductCredits({ userId: USER, amount: 5, referenceId: "job" }),
       "CREDITS_UNAVAILABLE",
     );
+  });
+});
+
+describe("deductCredits analytics", () => {
+  it("records credits_used for an applied deduction, typed from the credit metadata", async () => {
+    mocks.rpc.mockResolvedValue({ data: [row()], error: null });
+    await deductCredits({
+      userId: USER,
+      amount: 30,
+      referenceId: "story:v1",
+      description: "Story outline",
+      metadata: { story_id: "s1", story_version_id: "v1", operation: "outline" },
+    });
+    expect(mocks.track).toHaveBeenCalledTimes(1);
+    expect(mocks.track).toHaveBeenCalledWith("credits_used", {
+      userId: USER,
+      properties: { amount: 30, type: "generation", feature: "story", operation: "outline" },
+    });
+  });
+
+  it("records nothing for idempotent replays or rejected deductions", async () => {
+    mocks.rpc.mockResolvedValue({ data: [row({ applied: false })], error: null });
+    await deductCredits({ userId: USER, amount: 30, referenceId: "job-1" });
+
+    mocks.rpc.mockResolvedValue({ data: null, error: { code: "CR001", message: "insufficient" } });
+    await expectCreditError(deductCredits({ userId: USER, amount: 30, referenceId: "job-2" }), "INSUFFICIENT_CREDITS");
+
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+
+  it("records nothing for grants or initialization", async () => {
+    mocks.rpc.mockResolvedValue({ data: [row({ amount: 30 })], error: null });
+    await grantCredits({ userId: USER, amount: 30, type: "purchase", referenceId: "pi_1" });
+    await initializeCredits(USER);
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+
+  it("records credits_refunded for an applied refund (with its feature), and nothing for a replayed one", async () => {
+    mocks.rpc.mockResolvedValue({ data: [row({ amount: 15 })], error: null });
+    await refundCredits({ userId: USER, referenceId: "story:v1", metadata: { story_version_id: "v1", reason: "TIMEOUT" } });
+    expect(mocks.track).toHaveBeenCalledWith("credits_refunded", {
+      userId: USER,
+      properties: { amount: 15, feature: "story" },
+    });
+
+    mocks.track.mockClear();
+    mocks.rpc.mockResolvedValue({ data: [row({ amount: 15, applied: false })], error: null });
+    await refundCredits({ userId: USER, referenceId: "story:v1" });
+    expect(mocks.track).not.toHaveBeenCalled();
   });
 });
 

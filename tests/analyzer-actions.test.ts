@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   getAuthContext: vi.fn(),
   analyze: vi.fn(),
   getProject: vi.fn(),
+  track: vi.fn(),
   revalidatePath: vi.fn(),
   redirect: vi.fn((url: string) => {
     throw Object.assign(new Error("NEXT_REDIRECT"), { url });
@@ -17,6 +18,7 @@ vi.mock("@/lib/db/projects", () => ({ getProject: mocks.getProject }));
 vi.mock("next/navigation", () => ({ redirect: mocks.redirect }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock("@/lib/analytics", () => ({ track: mocks.track }));
 
 import { analyzeDrama, type AnalyzeFormState } from "@/lib/analyzer/actions";
 import { ANALYZER_ERROR_MESSAGES, AnalyzerError } from "@/lib/analyzer/errors";
@@ -197,5 +199,54 @@ describe("analyzeDrama", () => {
     expect(JSON.stringify(result)).not.toContain("duplicate key");
     expect(logger.error).toHaveBeenCalledWith("analyzer.action_failed", expect.objectContaining({ userId: USER }));
     expect(mocks.redirect).not.toHaveBeenCalled();
+  });
+});
+
+describe("analyzeDrama analytics", () => {
+  const events = () => mocks.track.mock.calls.map(([event, options]) => [event, options]);
+
+  it("records started and completed for a new analysis (no content)", async () => {
+    signedIn();
+    mocks.getProject.mockResolvedValue({ id: PROJECT_ID, name: "Rain" });
+    await redirectedTo(form({ projectId: PROJECT_ID }));
+
+    expect(events()).toEqual([
+      ["analyzer_started", { userId: USER, properties: { source_kind: "transcript", with_project: true } }],
+      ["analyzer_completed", { userId: USER, properties: { source_kind: "transcript" } }],
+    ]);
+    expect(JSON.stringify(events())).not.toContain("Signed in Rain");
+  });
+
+  it("records nothing for a replayed submission", async () => {
+    signedIn();
+    mocks.analyze.mockResolvedValue({ analysisId: ANALYSIS_ID, status: "completed", replayed: true });
+    await redirectedTo(form());
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+
+  it("records started and failed with the error code", async () => {
+    signedIn();
+    mocks.analyze.mockRejectedValue(new AnalyzerError("INSUFFICIENT_CREDITS"));
+    await analyzeDrama(idle, form());
+    expect(events()).toEqual([
+      ["analyzer_started", { userId: USER, properties: { source_kind: "transcript", with_project: false } }],
+      ["analyzer_failed", { userId: USER, properties: { source_kind: "transcript", reason: "INSUFFICIENT_CREDITS" } }],
+    ]);
+
+    mocks.track.mockClear();
+    mocks.analyze.mockRejectedValue(new Error("boom"));
+    await analyzeDrama(idle, form());
+    expect(mocks.track).toHaveBeenLastCalledWith("analyzer_failed", {
+      userId: USER,
+      properties: { source_kind: "transcript", reason: "INTERNAL" },
+    });
+  });
+
+  it("records nothing for invalid or unauthorized submissions", async () => {
+    await analyzeDrama(idle, form());
+    signedIn();
+    await analyzeDrama(idle, form({ title: "" }));
+    await analyzeDrama(idle, form({ projectId: PROJECT_ID }));
+    expect(mocks.track).not.toHaveBeenCalled();
   });
 });

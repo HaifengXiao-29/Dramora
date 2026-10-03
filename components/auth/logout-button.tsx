@@ -16,7 +16,7 @@ export function LogoutButton() {
       onClick={() => startTransition(() => logout())}
     >
       {pending ? <Loader2 className="animate-spin" aria-hidden="true" /> : <LogOut aria-hidden="true" />}
-      {pending ? "Signing out…" : "Log out"}
+      {pending ? "Signing out…" : "Sign out"}
     </Button>
   );
 }

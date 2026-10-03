@@ -23,7 +23,33 @@ export type Database = {
           }
         },"public": {
           Tables: {
-            "billing_rate_limits": {
+            "analytics_daily_counts": {
+                  Row: {
+                    "count": number,"day": string,"event": string,"path": string
+                  }
+                  Insert: {
+                    "count"?: number,"day": string,"event": string,"path": string
+                  }
+                  Update: {
+                    "count"?: number,"day"?: string,"event"?: string,"path"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"analytics_events": {
+                  Row: {
+                    "event": string,"id": string,"occurred_at": string,"properties": NonNullable<Json>,"user_id": string | null
+                  }
+                  Insert: {
+                    "event": string,"id"?: string,"occurred_at"?: string,"properties"?: NonNullable<Json>,"user_id"?: string | null
+                  }
+                  Update: {
+                    "event"?: string,"id"?: string,"occurred_at"?: string,"properties"?: NonNullable<Json>,"user_id"?: string | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"billing_rate_limits": {
                   Row: {
                     "action": string,"last_at": string,"locked_until": string | null,"user_id": string
                   }
@@ -261,7 +287,14 @@ isOneToOne: false
                 }
           }
           Views: {
-            [_ in never]: never
+            "analytics_funnel": {
+                  Row: {
+                    "day": string | null,"signups": number | null,"visits": number | null,"with_analysis": number | null,"with_checkout_completed": number | null,"with_checkout_started": number | null,"with_episode": number | null,"with_paid_subscription": number | null,"with_project": number | null,"with_story": number | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                }
           }
           Functions: {
             "begin_billing_operation":
@@ -288,6 +321,9 @@ isOneToOne: false
 { Args: { "p_amount": number,"p_description"?: string,"p_metadata"?: Json,"p_reference_id": string,"p_type": string,"p_user_id": string }; Returns: {
               "amount": number,"applied": boolean,"balance_after": number,"transaction_id": string
             }[]
+                           },
+"increment_analytics_count":
+{ Args: { "p_event": string,"p_path": string }; Returns: boolean
                            },
 "initialize_user_credits":
 { Args: { "p_amount": number,"p_user_id": string }; Returns: {

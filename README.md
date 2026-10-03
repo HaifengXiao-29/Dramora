@@ -7,13 +7,14 @@ turn their own ideas into structured, episodic stories and scene-by-scene
 episode scripts. The long-term product vision and architecture are described
 in [`PROJECT_SPEC.md`](./PROJECT_SPEC.md).
 
-> **Status:** Milestone 7 — AI Episode Generator. Authentication, the
-> application shell, projects, profile settings, credits, Stripe subscriptions
-> (Checkout, Billing Portal, webhooks, monthly credit grants) and three paid AI
-> tools — the Drama Analyzer, the Story Generator (story bible and
-> episode-by-episode outline) and the Episode Generator (scene-by-scene episode
-> scripts with a production breakdown) — work today. There is no video, voice,
-> image or audio generation.
+> **Status:** Milestone 8 — product polish, SEO and analytics. Authentication
+> (with password reset), the application shell with a getting-started guide,
+> projects, profile settings, credits, Stripe subscriptions (Checkout, Billing
+> Portal, webhooks, monthly credit grants) and three paid AI tools — the Drama
+> Analyzer, the Story Generator (story bible and episode-by-episode outline)
+> and the Episode Generator (scene-by-scene episode scripts with a production
+> breakdown) — work today, with first-party product analytics and public tool
+> pages. There is no video, voice, image or audio generation.
 
 ### Branding
 
@@ -87,8 +88,9 @@ configure (in development) instead of crashing.
    `.env.local` (`SUPABASE_SERVICE_ROLE_KEY` is required for credits).
 3. **Authentication → URL Configuration**:
    - **Site URL:** `http://localhost:3000` (your production URL once deployed).
-   - **Redirect URLs:** add `http://localhost:3000/auth/callback` and, later,
-     `https://<your-domain>/auth/callback`.
+   - **Redirect URLs:** add `http://localhost:3000/auth/callback?**` and,
+     later, `https://<your-domain>/auth/callback?**` (the callback carries a
+     `?next=` path, e.g. for password reset).
 4. **Authentication → Sign In / Providers → Email:**
    - *Confirm email* **on** (recommended): users must click the link in the
      confirmation email before they can sign in.
@@ -98,10 +100,19 @@ configure (in development) instead of crashing.
    change the link to use the token-hash flow so confirmation works even when
    the email is opened in a different browser:
    ```html
-   <a href="{{ .SiteURL }}/auth/callback?token_hash={{ .TokenHash }}&type=email&next=/dashboard">Confirm your email</a>
+   <a href="{{ .SiteURL }}/auth/callback?token_hash={{ .TokenHash }}&type=signup&next=/dashboard">Confirm your email</a>
    ```
    The default template also works (it uses the `?code=` flow, handled by the
-   same route).
+   same route). Use `type=signup` exactly: the callback accepts token-hash
+   links only for signup confirmation (GoTrue's `type=email` would also accept
+   recovery and magic-link hashes), and never uses one while the browser is
+   already signed in. The residual risk of any cross-browser confirmation
+   link remains: a signed-out browser that opens someone else's confirmation
+   link is signed into that new account — the app always shows which account
+   is signed in. Keep the default **Reset password** template: reset links use
+   the browser-bound `?code=` flow on purpose, so they must be opened in the
+   browser that asked for them (otherwise the user lands on
+   `/forgot-password?error=link_expired`).
 6. Apply the database migration (next section).
 
 ## Database migrations
@@ -129,6 +140,9 @@ The migrations create:
   users may only choose its current version) and `episode_versions` (one row
   per generation or edit; read-own RLS, server-only writes). See **AI Episode
   Generator**.
+- `20261008120000_analytics.sql` — `analytics_events`, `analytics_daily_counts`,
+  `increment_analytics_count()` and the `analytics_funnel` view, all
+  service-role only. See **Analytics and error monitoring**.
 
 **Option A — Supabase CLI (recommended).** The CLI is installed as a dev
 dependency:
@@ -762,6 +776,86 @@ validation and the paid workflow (charges, refunds, idempotency, stale pages,
 one change at a time); `npm run test:db` runs `scripts/db/episodes-test.sql`
 (RLS, column grants, lifecycle triggers, ownership).
 
+## Accounts: password reset and onboarding
+
+**Password reset.** *Sign in → Forgot password?* (`/forgot-password`) emails a
+reset link without revealing whether an account exists (every outcome shows the
+same message; only an invalid address or the per-IP rate limit is reported).
+The link's target is fixed on the server (`/auth/callback?next=/reset-password`).
+The callback signs the user in with a recovery session and sets a 30-minute,
+httpOnly marker cookie holding that user's id, scoped to `/reset-password` and
+cleared on sign-out and after a successful reset; `/reset-password` requires a
+session for the same user plus the marker, so it's reached right after a reset
+link. That is a convenience guard, not a server-side control: the marker is
+unsigned, and Supabase itself lets any signed-in session change its password
+(`secure_password_change` is off, the Supabase default — turning on
+reauthentication is a product decision). The new password follows the signup rules;
+afterwards the user lands on the dashboard. Settings → Account links to the
+same flow. Locally, emails appear in Inbucket at http://127.0.0.1:54324. Sign
+out ends the session on all devices; if the auth server can't be reached,
+logout deletes this browser's session cookies directly (other devices stay
+signed in until their sessions expire).
+
+**Onboarding.** The dashboard's *Get started* card is derived from the user's
+data (`lib/onboarding.ts`, `lib/db/onboarding.ts` — bounded existence checks):
+project → analyze a drama (optional) → story → outline → episode script, with
+the next step highlighted and a one-line credit explanation from
+`lib/config/credits.ts`. It disappears once the core loop is done; *Hide* is a
+per-browser preference (localStorage `dashboard.getting-started.hidden`).
+
+## Analytics and error monitoring
+
+No third-party analytics or error-monitoring provider is configured (adding one
+needs the product owner's approval); the first-party layer below is
+provider-neutral, so one can be plugged in as another sink.
+
+- **Events** are defined in one catalog, `lib/analytics/events.ts` (strict Zod
+  schemas of enums, booleans and bounded integers — never emails, names,
+  titles, premises, scripts or other user text, IPs, user agents or cookies),
+  and recorded only through `track()` from `lib/analytics` (server-only): a
+  structured log line (`analytics.<event>`) and a row in `analytics_events`.
+  `track()` runs after the response (`after()`) and never throws; idempotent
+  replays are never recorded. Events: `signup`, `project_created`,
+  `analyzer_started/completed/failed`, `story_generated` /
+  `story_generation_failed`, `episode_generated` /
+  `episode_generation_failed`, `episode_edited`, `credits_used`,
+  `credits_refunded`, `checkout_started`, `checkout_completed`,
+  `subscription_paid` (the first subscription invoice paid). `signup` is
+  recorded once per account, when its free credits are first granted.
+- **Visitors** are counted only as aggregate daily counts per published
+  public page (`lib/analytics/pages.ts`, the exact server-side list) through
+  `POST /api/analytics`
+  (cookieless `fetch`, no identifiers; skipped under Global Privacy Control or
+  Do Not Track; at most 500 distinct paths per day).
+- **Funnel** (service role, e.g. Supabase Studio):
+  `select * from analytics_funnel order by day desc;` — per signup day: visits
+  (page views, not unique visitors), signups, and how many of those users
+  reached a project, an analysis, a story, an episode script, a started and a
+  completed checkout, and a paid subscription (`subscription_paid`, or a
+  completed checkout whose subscription was already active or trialing).
+- **Errors:** `instrumentation.ts` (`onRequestError`) logs one PII-free
+  `request.error` line (route pattern, method, digest, truncated message);
+  error pages show users only a reference (the digest), never details.
+
+## SEO and public pages
+
+`lib/seo.ts` builds the public pages' metadata and the shared defaults
+(private pages set only a title; their layouts set `noindex`): root defaults (`metadataBase` from
+`NEXT_PUBLIC_APP_URL`, which must be the public URL in production; title
+template; Open Graph and Twitter `summary_large_image`), per-page metadata and
+JSON-LD. Indexable pages are exactly `PUBLIC_ROUTES` — `/`, `/tools` and
+`/tools/<slug>` — which also feed `sitemap.xml`. Auth pages are crawlable but
+`noindex`; the dashboard and `/billing/*` are `noindex, nofollow` and, with
+`/api/` and `/auth/`, disallowed in `robots.txt`. The tool pages
+(`/tools/drama-analyzer`, `/tools/story-generator`, `/tools/episode-generator`)
+come from one content config, `lib/content/tools.ts`, whose names, costs and
+limits are computed from `lib/config/*`; a page exists only while all its
+stages are live. Structured data: home (Organization, WebSite,
+SoftwareApplication with plan offers), `/tools` (BreadcrumbList, ItemList),
+tool pages (BreadcrumbList, SoftwareApplication, FAQPage matching the visible
+FAQ) — never ratings or reviews. Any new public page must be added to
+`PUBLIC_ROUTES` or be `noindex`, or the tests fail.
+
 ## Development
 
 ```bash
@@ -955,9 +1049,18 @@ shadcn/ui; Supabase SSR auth (sign-up, login, logout, email callback);
 - `episodes` + `episode_versions` with RLS, column grants and lifecycle triggers; one change per episode at a time; stale pages refused before any charge
 - Paid workflow shared with the other tools: idempotent claim → deduct → generate → validate → save; refunds on every failure; recovery of interrupted runs
 - Episode scripts linked from each story's outline and listed on each project page; the landing page shows the live Episode Generator. No video, voice, image or audio generation
+- Shared UI primitives fixed to match Radix's data attributes (active tabs were never styled; dialog, menu and select animations never ran)
+
+**Milestone 8 — Product polish, SEO and analytics:**
+
+- Password reset (forgot/reset pages, recovery-bound marker cookie, no account enumeration) and a safer logout
+- Dashboard getting-started guide derived from the user's data; missing loading states, heading order and copy fixes across the app
+- First-party analytics: one event catalog, server-side `track()` at every key step, cookieless aggregate visitor counts and a funnel view; PII-free request error logging and a global error page
+- Public tool pages from one content config, complete metadata (canonical, Open Graph, Twitter), JSON-LD, sitemap and noindex boundaries
 
 ## Future milestones
 
-See [`PROJECT_SPEC.md` § 54](./PROJECT_SPEC.md) for the full plan:
+See [`docs/milestones/MILESTONE_ROADMAP.md`](./docs/milestones/MILESTONE_ROADMAP.md)
+(and [`PROJECT_SPEC.md` § 54](./PROJECT_SPEC.md) for Milestone 9):
 
-8. Polish (SEO, analytics) · 9. Production
+9. Production · 10. Launch and growth

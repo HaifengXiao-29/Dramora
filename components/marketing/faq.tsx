@@ -15,8 +15,7 @@ import {
   toolsByStatus,
   type Stage,
 } from "@/lib/config/release";
-
-type QuestionAndAnswer = { question: string; answer: string };
+import type { QuestionAndAnswer } from "@/lib/content/tools";
 
 /** "the A", "the A and the B", "the A, the B and the C". */
 function listTools(tools: string[]): string {
@@ -168,21 +167,28 @@ export function Faq({ billingLive }: { billingLive: boolean }) {
           <p className="mt-6 type-lead">Where the product is today, and what it won&apos;t do.</p>
         </div>
 
-        <div className="min-w-0 lg:col-span-8 lg:col-start-5">
-          {faqs.map((faq) => (
-            <details key={faq.question} className="group border-b">
-              <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-4 rounded-sm py-4 text-[17px] leading-snug font-medium text-foreground sm:text-lg [&::-webkit-details-marker]:hidden">
-                {faq.question}
-                <ChevronDown
-                  aria-hidden="true"
-                  className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-out group-open:rotate-180 motion-reduce:transition-none"
-                />
-              </summary>
-              <p className="max-w-[64ch] pb-6 text-base leading-[1.6] text-muted-foreground">{faq.answer}</p>
-            </details>
-          ))}
-        </div>
+        <FaqList items={faqs} className="min-w-0 lg:col-span-8 lg:col-start-5" />
       </Container>
     </section>
+  );
+}
+
+/** Questions as native disclosures (keyboard and screen-reader friendly, no script); also used on tool pages. */
+export function FaqList({ items, className }: { items: readonly QuestionAndAnswer[]; className?: string }) {
+  return (
+    <div className={className}>
+      {items.map((faq) => (
+        <details key={faq.question} className="group border-b">
+          <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-4 rounded-sm py-4 text-[17px] leading-snug font-medium text-foreground sm:text-lg [&::-webkit-details-marker]:hidden">
+            {faq.question}
+            <ChevronDown
+              aria-hidden="true"
+              className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-out group-open:rotate-180 motion-reduce:transition-none"
+            />
+          </summary>
+          <p className="max-w-[64ch] pb-6 text-base leading-[1.6] text-muted-foreground">{faq.answer}</p>
+        </details>
+      ))}
+    </div>
   );
 }

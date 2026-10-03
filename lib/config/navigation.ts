@@ -9,6 +9,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import { STAGES } from "@/lib/config/release";
+
 /**
  * The single navigation configuration for the authenticated app. Used by the
  * desktop sidebar, the mobile drawer and the header breadcrumb.
@@ -98,10 +100,14 @@ export function getBreadcrumbs(pathname: string): Breadcrumb[] {
 
 export type MarketingLink = { href: string; label: string };
 
-/** Header links on the public site, in page order. */
+/**
+ * Header links on the public site. "Tools" (the tools index) stands in for the
+ * home page's "Product" section here so the bar fits from `md`; the footer
+ * keeps both.
+ */
 export const MARKETING_NAV: MarketingLink[] = [
   { href: "/#how-it-works", label: "How it works" },
-  { href: "/#product", label: "Product" },
+  { href: "/tools", label: "Tools" },
   { href: "/#pricing", label: "Pricing" },
 ];
 
@@ -113,6 +119,19 @@ export const MARKETING_FOOTER_NAV: MarketingLink[] = [
   { href: "/#product", label: "Product" },
   { href: "/#pricing", label: "Pricing" },
   { href: "/#faq", label: "FAQ" },
+];
+
+/**
+ * The footer's Tools column: the index, then one page per AI tool, in
+ * pipeline order. Names come from lib/config/release.ts; the pages and their
+ * slugs from lib/content/tools.ts (not imported here, to keep the page copy
+ * out of client bundles — tests/seo-content.test.ts keeps the two in sync).
+ */
+export const MARKETING_TOOLS_NAV: MarketingLink[] = [
+  { href: "/tools", label: "All tools" },
+  { href: "/tools/drama-analyzer", label: STAGES.analyze.tool },
+  { href: "/tools/story-generator", label: STAGES.story.tool },
+  { href: "/tools/episode-generator", label: STAGES.scenes.tool },
 ];
 
 export const MARKETING_AUTH = {

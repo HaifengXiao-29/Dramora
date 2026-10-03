@@ -2,8 +2,11 @@
 
 import type { AuthError } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
+import { track } from "@/lib/analytics";
+import { clearRecovery } from "@/lib/auth/recovery";
 import { ROUTES, safeRedirectPath } from "@/lib/auth/redirect";
 import { initializeCredits } from "@/lib/credits/service";
 import { getAppUrl, isSupabaseConfigured } from "@/lib/env";
@@ -109,9 +112,15 @@ export async function signup(
   // `identities` list is Supabase's placeholder for an already-registered
   // email (enumeration protection) — there is no new user to initialize.
   if (data.user && data.user.identities?.length !== 0) {
-    await initializeCredits(data.user.id).catch((creditError: unknown) => {
+    const credits = await initializeCredits(data.user.id).catch((creditError: unknown) => {
       logger.warn("auth.signup_credit_init_failed", { error: creditError });
+      return null;
     });
+    // Count the signup once: only when this call set the account up. An
+    // unconfirmed user resubmitting the form gets applied: false; if
+    // initialization failed, the dashboard's first visit records it instead
+    // (getCreditSummary in lib/db/credits.ts).
+    if (credits?.applied) await track("signup", { userId: data.user.id, properties: { method: "email" } });
   }
 
   // Email confirmation disabled: the user is signed in immediately.
@@ -129,13 +138,27 @@ export async function signup(
   };
 }
 
+/** Supabase SSR session cookies: sb-<ref>-auth-token (possibly chunked .0, .1…) and the PKCE verifier. */
+const SUPABASE_AUTH_COOKIE = /^sb-.+-auth-token(?:-code-verifier)?(?:\.\d+)?$/;
+
 export async function logout(): Promise<void> {
   if (isSupabaseConfigured()) {
     const supabase = await createClient();
     const { error } = await supabase.auth.signOut();
     if (error) {
       logger.error("auth.logout_failed", { code: error.code, error });
+      // The sign-out couldn't reach the auth server. auth-js keeps the session
+      // in some of those cases (e.g. an expired access token it can't refresh),
+      // and any other signOut call needs the server too — so remove this
+      // browser's session cookies directly. Other devices stay signed in until
+      // their sessions expire.
+      const store = await cookies();
+      for (const { name } of store.getAll()) {
+        if (SUPABASE_AUTH_COOKIE.test(name)) store.delete(name);
+      }
     }
+    // A pending password-reset marker never outlives the session that set it.
+    await clearRecovery();
   }
 
   revalidatePath("/", "layout");

@@ -1,6 +1,7 @@
 import { Container } from "@/components/layout/container";
 import { LiveFrame } from "@/components/marketing/kit/live-frame";
 import { SlugRow } from "@/components/marketing/kit/slug-row";
+import { ToolPageLink } from "@/components/marketing/kit/tool-page-link";
 import { StatusChip } from "@/components/marketing/kit/status-chip";
 import { REFERENCE_DRAMA } from "@/components/marketing/sample-production";
 import { ANALYZER_LIMITS, sourceKindLabel } from "@/lib/config/analyzer";
@@ -80,18 +81,27 @@ export function AnalyzerShowcase() {
               </div>
             ))}
           </dl>
+          <ToolPageLink slug="drama-analyzer" className="mt-4" />
         </div>
 
         <div className="min-w-0 lg:col-span-8">
-          <LiveFrame
-            label="Simplified view"
-            caption={`Simplified rendering of the live ${ANALYZE.tool} report. The sample drama and its analysis are fictional.`}
-          >
-            <Report />
-          </LiveFrame>
+          <AnalyzerPreview />
         </div>
       </Container>
     </section>
+  );
+}
+
+/** The Analyzer report for the fictional sample drama, in a LiveFrame (also used on its tool page). */
+export function AnalyzerPreview({ className }: { className?: string }) {
+  return (
+    <LiveFrame
+      label="Simplified view"
+      caption={`Simplified rendering of the live ${ANALYZE.tool} report. The sample drama and its analysis are fictional.`}
+      className={className}
+    >
+      <Report />
+    </LiveFrame>
   );
 }
 

@@ -38,7 +38,7 @@ export function UserAvatar({ user, className }: { user: ShellUser; className?: s
   );
 }
 
-/** Sidebar footer: current user with a menu for settings, billing and logout. */
+/** Sidebar footer: current user with a menu for settings, billing and sign-out. */
 export function UserMenu({ user, onNavigate }: { user: ShellUser; onNavigate?: () => void }) {
   const [pending, startTransition] = useTransition();
   const name = user.displayName || user.email || "Account";
@@ -89,7 +89,7 @@ export function UserMenu({ user, onNavigate }: { user: ShellUser; onNavigate?: (
           ) : (
             <LogOut aria-hidden="true" />
           )}
-          {pending ? "Signing out…" : "Log out"}
+          {pending ? "Signing out…" : "Sign out"}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

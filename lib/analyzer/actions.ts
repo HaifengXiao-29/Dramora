@@ -3,7 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
-import { ANALYZER_ERROR_MESSAGES, isAnalyzerError } from "@/lib/analyzer/errors";
+import { track } from "@/lib/analytics";
+import { ANALYZER_ERROR_MESSAGES, isAnalyzerError, type AnalyzerErrorCode } from "@/lib/analyzer/errors";
 import { getAnalyzerService } from "@/lib/analyzer/service";
 import { getAuthContext } from "@/lib/auth/session";
 import { getProject } from "@/lib/db/projects";
@@ -31,6 +32,18 @@ function readForm(formData: FormData) {
     genre: getFormString(formData, "genre"),
     sourceText: getFormString(formData, "sourceText"),
   };
+}
+
+/** Analytics for a new (not replayed) analysis: started, then completed or failed. No content. */
+async function trackAnalysis(
+  userId: string,
+  input: { sourceKind: string; projectId: string | null },
+  failure: AnalyzerErrorCode | "INTERNAL" | null,
+) {
+  const base = { source_kind: input.sourceKind };
+  await track("analyzer_started", { userId, properties: { ...base, with_project: input.projectId !== null } });
+  if (failure) await track("analyzer_failed", { userId, properties: { ...base, reason: failure } });
+  else await track("analyzer_completed", { userId, properties: base });
 }
 
 export async function analyzeDrama(_prev: AnalyzeFormState, formData: FormData): Promise<AnalyzeFormState> {
@@ -72,7 +85,9 @@ export async function analyzeDrama(_prev: AnalyzeFormState, formData: FormData):
       sourceText: input.sourceText,
     });
     analysisId = outcome.analysisId;
+    if (!outcome.replayed) await trackAnalysis(context.user.id, input, null);
   } catch (error) {
+    await trackAnalysis(context.user.id, input, isAnalyzerError(error) ? error.code : "INTERNAL");
     // Credits changed (charged and refunded) or not; either way refresh the balance shown.
     revalidatePath("/dashboard", "layout");
     if (isAnalyzerError(error)) {

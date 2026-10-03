@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 export default function ProjectNotFound() {
   return (
     <EmptyState
+      headingLevel="h1"
       icon={FileQuestion}
       title="Project not found"
       description="It may have been deleted, or you may not have access to it."

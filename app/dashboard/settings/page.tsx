@@ -1,9 +1,12 @@
+import { KeyRound } from "lucide-react";
 import type { Metadata } from "next";
+import Link from "next/link";
 
 import { LogoutButton } from "@/components/auth/logout-button";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { ProfileForm } from "@/components/settings/profile-form";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -56,11 +59,27 @@ export default async function SettingsPage() {
             )}
           </CardDescription>
         </CardHeader>
-        <CardContent className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-muted-foreground">
-            Sign out of {email ? <span className="font-medium text-foreground">{email}</span> : "your account"} on this device.
-          </p>
-          <LogoutButton />
+        <CardContent className="divide-y">
+          <div className="flex flex-col gap-4 pb-4 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-muted-foreground">
+              Change your password with a reset link sent to{" "}
+              {email ? <span className="font-medium text-foreground">{email}</span> : "your email"}.
+            </p>
+            <Button asChild variant="outline">
+              <Link href="/forgot-password">
+                <KeyRound aria-hidden="true" />
+                Reset password
+              </Link>
+            </Button>
+          </div>
+          <div className="flex flex-col gap-4 pt-4 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-muted-foreground">
+              {/* logout() signs out globally (every session of this account), not just this browser. */}
+              Sign out of {email ? <span className="font-medium text-foreground">{email}</span> : "your account"} on all your
+              devices.
+            </p>
+            <LogoutButton />
+          </div>
         </CardContent>
       </Card>
 

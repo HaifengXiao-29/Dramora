@@ -152,7 +152,7 @@ Introduce reusable story/version structures.
 
 ## M7 — Episode Generator
 
-Status: COMPLETE — episode scripts and production breakdowns with the existing
+Status: COMPLETE (commit 0e35272) — episode scripts and production breakdowns with the existing
 AI provider; no video, voice or image providers (not authorized; the package is
 provider-neutral). Verified with a fake AI provider; real runs need
 `ANTHROPIC_API_KEY` (see README.md, "AI Episode Generator").
@@ -181,6 +181,11 @@ Do not unnecessarily lock the product to a specific video/audio provider.
 ---
 
 ## M8 — Product Polish / SEO / Analytics
+
+Status: COMPLETE — password reset, onboarding guide, UX/accessibility fixes,
+first-party analytics (event catalog, funnel view, cookieless aggregate visits),
+PII-free error logging, SEO infrastructure and public tool pages. No
+third-party analytics or monitoring provider (needs product-owner approval).
 
 Specification:
 

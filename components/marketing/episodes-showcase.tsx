@@ -2,6 +2,7 @@ import { Container } from "@/components/layout/container";
 import { LiveFrame } from "@/components/marketing/kit/live-frame";
 import { Dialogue, Direction, SceneHeading } from "@/components/marketing/kit/screenplay";
 import { SlugRow } from "@/components/marketing/kit/slug-row";
+import { ToolPageLink } from "@/components/marketing/kit/tool-page-link";
 import { StatusChip } from "@/components/marketing/kit/status-chip";
 import { EPISODE_1_SCRIPT, SAMPLE_SCENES, SAMPLE_SERIES, SCENE_5 } from "@/components/marketing/sample-production";
 import { brand } from "@/lib/config/brand";
@@ -85,8 +86,8 @@ export function EpisodesShowcase() {
             </p>
             <p className="mt-4 max-w-[56ch] text-base leading-[1.6] text-muted-foreground">
               Rewrite the whole episode or a single scene, with a short direction if you like, or edit the screenplay
-              yourself. Every change is saved as a version you can restore; copy the script or export it as .txt or
-              .json.
+              yourself. Every completed change is saved as a version — restore any recent one from the version
+              history — and copy the script or export it as .txt or .json.
             </p>
             <dl className="mt-6 border-b sm:mt-8">
               {SPEC.map((row) => (
@@ -102,26 +103,40 @@ export function EpisodesShowcase() {
                 </div>
               ))}
             </dl>
+            <ToolPageLink slug="episode-generator" className="mt-4" />
           </div>
         </div>
 
-        <LiveFrame
-          label="Simplified view"
-          caption={`Simplified rendering of the live ${SCENES.tool}: one scene as screenplay, beside its fields. The sample script is fictional.`}
-          className="mt-12 md:mt-14 lg:mt-16"
-        >
-          <EpisodeView />
-        </LiveFrame>
-
-        <LiveFrame
-          label="Production breakdown"
-          caption={`Simplified rendering of the production breakdown, included with every episode script. ${brand.productName} writes scripts; it doesn't generate video, voices or images.`}
-          className="mt-8 hidden md:block"
-        >
-          <Breakdown />
-        </LiveFrame>
+        <EpisodePreview className="mt-12 md:mt-14 lg:mt-16" />
+        <BreakdownPreview className="mt-8 hidden md:block" />
       </Container>
     </section>
+  );
+}
+
+/** Frame A in a LiveFrame: one scene of the fictional sample script beside its fields (also used on its tool page). */
+export function EpisodePreview({ className }: { className?: string }) {
+  return (
+    <LiveFrame
+      label="Simplified view"
+      caption={`Simplified rendering of the live ${SCENES.tool}: one scene as screenplay, beside its fields. The sample script is fictional.`}
+      className={className}
+    >
+      <EpisodeView />
+    </LiveFrame>
+  );
+}
+
+/** Frame B in a LiveFrame: the sample episode's production breakdown (also used on its tool page). */
+export function BreakdownPreview({ className }: { className?: string }) {
+  return (
+    <LiveFrame
+      label="Production breakdown"
+      caption={`Simplified rendering of the production breakdown, included with every episode script. ${brand.productName} writes scripts; it doesn't generate video, voices or images.`}
+      className={className}
+    >
+      <Breakdown />
+    </LiveFrame>
   );
 }
 

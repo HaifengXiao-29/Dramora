@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 
+import { track } from "@/lib/analytics";
 import { getAuthContext } from "@/lib/auth/session";
 import { readEpisode, setCurrentEpisodeVersion } from "@/lib/db/episodes";
 import { ERROR_MESSAGES, isAppError } from "@/lib/errors";
@@ -87,6 +88,8 @@ export async function generateEpisodeAction(
       baseVersionId: input.baseVersionId,
     });
   } catch (error) {
+    const reason = isEpisodeError(error) ? error.code : "INTERNAL";
+    await track("episode_generation_failed", { userId: context.user.id, properties: { operation: input.operation, reason } });
     // Credits changed (charged and refunded) or not; either way refresh what's shown.
     revalidatePath("/dashboard", "layout");
     if (isEpisodeError(error)) {
@@ -101,6 +104,8 @@ export async function generateEpisodeAction(
     return { status: "error", message: EPISODE_ERROR_MESSAGES.GENERATION_FAILED, values, retryable: true };
   }
 
+  // A replayed request was already counted when it first ran.
+  if (!outcome.replayed) await track("episode_generated", { userId: context.user.id, properties: { operation: input.operation } });
   revalidatePath("/dashboard", "layout");
   // A replayed request reports what actually happened to the first submission.
   if (outcome.status === "failed") {
@@ -157,6 +162,7 @@ export async function saveEpisodeEditAction(
     return { status: "error", message: EPISODE_ERROR_MESSAGES.SAVE_FAILED, values, retryable: true };
   }
 
+  if (!outcome.replayed && outcome.status === "completed") await track("episode_edited", { userId: context.user.id });
   revalidatePath(episodePath(input.storyId, input.episodeNumber));
   if (outcome.status !== "completed") {
     return { status: "error", message: EPISODE_ERROR_MESSAGES.SAVE_FAILED, values, retryable: true };

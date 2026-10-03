@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
+import { track } from "@/lib/analytics";
+import { getAuthContext } from "@/lib/auth/session";
 import { createProject, deleteProject, updateProject } from "@/lib/db/projects";
 import { ERROR_MESSAGES, isAppError } from "@/lib/errors";
 import {
@@ -58,6 +60,10 @@ export async function createProjectAction(
   } catch (error) {
     return errorState(error, values);
   }
+
+  // The session was verified by createProject (memoized per request).
+  const context = await getAuthContext().catch(() => null);
+  if (context) await track("project_created", { userId: context.user.id });
 
   revalidatePath("/dashboard", "layout");
   redirect(withNotice(`/dashboard/projects/${projectId}`, "project-created"));

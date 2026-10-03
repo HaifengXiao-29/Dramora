@@ -2,6 +2,7 @@ import "server-only";
 
 import { cache } from "react";
 
+import { track } from "@/lib/analytics";
 import { getAuthContext } from "@/lib/auth/session";
 import { isCreditError } from "@/lib/credits/errors";
 import { fetchTransactionPage } from "@/lib/credits/queries";
@@ -58,7 +59,11 @@ export const getCreditSummary = cache(async (): Promise<CreditSummary> => {
   if (!context) throw new AppError("UNAUTHORIZED");
 
   try {
-    await initializeCredits(context.user.id);
+    const result = await initializeCredits(context.user.id);
+    // Signup couldn't set the account up (lib/auth/actions.ts records signup
+    // only when it does), so this first application is the signup. Repeats
+    // return applied: false and record nothing.
+    if (result.applied) await track("signup", { userId: context.user.id, properties: { method: "email" } });
   } catch (error) {
     if (!isCreditError(error)) logger.error("credits.lazy_init_unexpected", { error });
     return { status: "unavailable" };

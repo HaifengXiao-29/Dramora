@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   saveEdit: vi.fn(),
   readEpisode: vi.fn(),
   setCurrentEpisodeVersion: vi.fn(),
+  track: vi.fn(),
   revalidatePath: vi.fn(),
 }));
 
@@ -20,6 +21,7 @@ vi.mock("@/lib/db/episodes", () => ({
 }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock("@/lib/analytics", () => ({ track: mocks.track }));
 
 import { AppError, ERROR_MESSAGES } from "@/lib/errors";
 import {
@@ -365,6 +367,46 @@ describe("saveEpisodeEditAction", () => {
 });
 
 // --------------------------------------------------- restoreEpisodeVersionAction
+
+describe("episode analytics", () => {
+  it("records a new generation with its operation", async () => {
+    signedIn();
+    await generateEpisodeAction(idleGenerate, generateForm({ operation: "scene", target: "2", baseVersionId: VERSION_ID }));
+    expect(mocks.track.mock.calls).toEqual([["episode_generated", { userId: USER, properties: { operation: "scene" } }]]);
+  });
+
+  it("records a failed generation with its error code", async () => {
+    signedIn();
+    mocks.generate.mockRejectedValue(new EpisodeError("GENERATOR_BUSY"));
+    await generateEpisodeAction(idleGenerate, generateForm());
+    mocks.generate.mockRejectedValue(new Error("socket hang up"));
+    await generateEpisodeAction(idleGenerate, generateForm());
+    expect(mocks.track.mock.calls).toEqual([
+      ["episode_generation_failed", { userId: USER, properties: { operation: "episode", reason: "GENERATOR_BUSY" } }],
+      ["episode_generation_failed", { userId: USER, properties: { operation: "episode", reason: "INTERNAL" } }],
+    ]);
+  });
+
+  it("records a saved edit without its text", async () => {
+    signedIn();
+    await saveEpisodeEditAction(idleEdit, editForm());
+    expect(mocks.track.mock.calls).toEqual([["episode_edited", { userId: USER }]]);
+    expect(JSON.stringify(mocks.track.mock.calls)).not.toContain("MARA");
+  });
+
+  it("records nothing for replays, unsaved edits, invalid or unauthorized requests", async () => {
+    await generateEpisodeAction(idleGenerate, generateForm());
+    signedIn();
+    mocks.generate.mockResolvedValue({ versionId: VERSION_ID, episodeId: EPISODE_ID, status: "completed", replayed: true });
+    await generateEpisodeAction(idleGenerate, generateForm());
+    mocks.saveEdit.mockResolvedValue({ versionId: VERSION_ID, episodeId: EPISODE_ID, status: "completed", replayed: true });
+    await saveEpisodeEditAction(idleEdit, editForm());
+    mocks.saveEdit.mockRejectedValue(new EpisodeError("NO_CHANGES"));
+    await saveEpisodeEditAction(idleEdit, editForm());
+    await generateEpisodeAction(idleGenerate, generateForm({ operation: "delete" }));
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+});
 
 describe("restoreEpisodeVersionAction", () => {
   it("refuses signed-out users", async () => {

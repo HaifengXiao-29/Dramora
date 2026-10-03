@@ -4,6 +4,7 @@ import Link from "next/link";
 import { AnalysisStatusBadge } from "@/components/analyzer/analysis-status-badge";
 import { ActionCard } from "@/components/dashboard/action-card";
 import { EmptyState } from "@/components/dashboard/empty-state";
+import { OnboardingGuide } from "@/components/dashboard/onboarding-guide";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { StatCard } from "@/components/dashboard/stat-card";
 import { ProjectStatusBadge } from "@/components/projects/project-status-badge";
@@ -18,10 +19,12 @@ import { listAnalyses, type AnalysisSummary } from "@/lib/db/analyses";
 import { listStories, type StorySummary } from "@/lib/db/stories";
 import { getBillingState } from "@/lib/db/billing";
 import { getCreditSummary } from "@/lib/db/credits";
+import { getOnboardingFacts } from "@/lib/db/onboarding";
 import { getCurrentProfile } from "@/lib/db/profiles";
 import { countProjects, getProjects } from "@/lib/db/projects";
 import { formatRelativeDate } from "@/lib/format";
 import { logger } from "@/lib/logger";
+import { deriveOnboarding, type Onboarding } from "@/lib/onboarding";
 import { genreLabel } from "@/lib/projects/constants";
 
 const RECENT_LIMIT = 5;
@@ -51,9 +54,19 @@ async function loadRecentStories(): Promise<StorySummary[] | null> {
   }
 }
 
+/** The getting-started guide, or null if it can't be loaded (it's optional; the page still renders). */
+async function loadOnboarding(): Promise<Onboarding | null> {
+  try {
+    return deriveOnboarding(await getOnboardingFacts());
+  } catch (error) {
+    logger.error("dashboard.onboarding_failed", { error });
+    return null;
+  }
+}
+
 export default async function DashboardPage() {
   const { user } = await requireUser();
-  const [profile, projectCount, recent, credits, billing, analyses, stories] = await Promise.all([
+  const [profile, projectCount, recent, credits, billing, analyses, stories, onboarding] = await Promise.all([
     getCurrentProfile(),
     countProjects(),
     getProjects({ limit: RECENT_LIMIT }),
@@ -61,6 +74,7 @@ export default async function DashboardPage() {
     getBillingState(),
     loadRecentAnalyses(),
     loadRecentStories(),
+    loadOnboarding(),
   ]);
 
   const name = profile?.displayName || user.email?.split("@")[0];
@@ -72,6 +86,13 @@ export default async function DashboardPage() {
         title={name ? `Welcome back, ${name}` : "Welcome back"}
         description="Turn your next idea into a short-drama series."
       />
+
+      {onboarding ? (
+        <OnboardingGuide
+          onboarding={onboarding}
+          balance={credits.status === "ready" ? credits.balance : null}
+        />
+      ) : null}
 
       <section aria-labelledby="overview-heading" className="space-y-4">
         <h2 id="overview-heading" className="sr-only">Overview</h2>
@@ -101,7 +122,7 @@ export default async function DashboardPage() {
             icon={Coins}
             footer={
               <Link href="/dashboard/credits" className="font-medium text-foreground underline-offset-4 hover:underline">
-                View usage →
+                View usage
               </Link>
             }
           />
@@ -123,20 +144,20 @@ export default async function DashboardPage() {
         <div className="grid gap-4 md:grid-cols-3">
           <ActionCard
             href="/dashboard/projects/new"
-            title="Create a Project"
+            title="Create a project"
             description="Start a new short-drama production."
             icon={Plus}
             primary
           />
           <ActionCard
             href="/dashboard/analyzer"
-            title="Analyze a Drama"
+            title="Analyze a drama"
             description={`Break down the hooks, twists and pacing of a successful drama. ${ANALYZE_COST}.`}
             icon={ScanSearch}
           />
           <ActionCard
             href="/dashboard/stories/new"
-            title="Create a Story"
+            title="Create a story"
             description={`Turn an idea into a story bible and an episode-by-episode outline. ${STORY_COST}.`}
             icon={BookOpen}
           />
@@ -161,6 +182,7 @@ export default async function DashboardPage() {
             <CardContent>
               {recent.length === 0 ? (
                 <EmptyState
+                  headingLevel="h3"
                   icon={FolderKanban}
                   title="No projects yet"
                   description="Create your first short-drama project to get started."
@@ -168,7 +190,7 @@ export default async function DashboardPage() {
                     <Button asChild>
                       <Link href="/dashboard/projects/new">
                         <Plus aria-hidden="true" />
-                        Create Project
+                        Create a project
                       </Link>
                     </Button>
                   }
@@ -228,6 +250,7 @@ function RecentAnalyses({ analyses }: { analyses: AnalysisSummary[] | null }) {
             </p>
           ) : analyses.length === 0 ? (
             <EmptyState
+              headingLevel="h3"
               icon={ScanSearch}
               title="No analyses yet"
               description={`Paste a script, transcript or synopsis to see its hook, structure and likely retention mechanisms. ${ANALYZE_COST}.`}
@@ -290,6 +313,7 @@ function RecentStories({ stories }: { stories: StorySummary[] | null }) {
             </p>
           ) : stories.length === 0 ? (
             <EmptyState
+              headingLevel="h3"
               icon={BookOpen}
               title="No stories yet"
               description={`Write a short brief and get a story bible, then an episode-by-episode outline. ${STORY_COST}.`}

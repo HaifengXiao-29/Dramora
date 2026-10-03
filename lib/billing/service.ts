@@ -1,5 +1,6 @@
 import "server-only";
 
+import { track } from "@/lib/analytics";
 import { getStripeSettings, type StripeSettings } from "@/lib/billing/config";
 import { decideInvoiceCredits } from "@/lib/billing/credit-policy";
 import { BillingError, UnknownPriceError } from "@/lib/billing/errors";
@@ -336,6 +337,12 @@ export function createBillingService(deps: BillingDeps) {
           ...(decision.kind === "upgrade" ? { previous_plan: decision.from.key } : {}),
         },
       });
+      // Funnel "paid": the subscription's first invoice is paid. Counted only
+      // when this grant is applied for the first time (deterministic
+      // reference), so webhook retries and refreshes never count it twice.
+      if (result.applied && decision.kind === "monthly" && invoice.billingReason === "subscription_create") {
+        await track("subscription_paid", { userId, properties: { plan: decision.plan.key } });
+      }
       return `${decision.kind} credits ${result.applied ? "granted" : "already granted"}: ${decision.amount}`;
     } catch (error) {
       // Same reference already used with a different amount (e.g. the
@@ -405,6 +412,7 @@ export function createBillingService(deps: BillingDeps) {
         cancelUrl: `${appUrl}/billing/cancel`,
       });
       logger.info("billing.checkout_created", { userId: user.id, plan: planKey, sessionId: session.id });
+      await track("checkout_started", { userId: user.id, properties: { plan: planKey } });
       return session.url;
     });
   }

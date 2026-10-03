@@ -3,10 +3,16 @@ import { Container } from "@/components/layout/container";
 import { NavLink } from "@/components/marketing/kit/nav-link";
 import { getPublicPricing } from "@/lib/billing/public-pricing";
 import { brand } from "@/lib/config/brand";
-import { MARKETING_AUTH, MARKETING_FOOTER_NAV, type MarketingLink } from "@/lib/config/navigation";
+import {
+  MARKETING_AUTH,
+  MARKETING_FOOTER_NAV,
+  MARKETING_TOOLS_NAV,
+  type MarketingLink,
+} from "@/lib/config/navigation";
 
 const FOOTER_COLUMNS: { id: string; title: string; links: MarketingLink[] }[] = [
   { id: "footer-product", title: "Product", links: MARKETING_FOOTER_NAV },
+  { id: "footer-tools", title: "Tools", links: MARKETING_TOOLS_NAV },
   { id: "footer-account", title: "Account", links: [MARKETING_AUTH.login, MARKETING_AUTH.signup] },
 ];
 
@@ -14,8 +20,8 @@ const FOOTER_LINK =
   "flex h-11 w-full items-center rounded-sm text-sm text-muted-foreground transition-colors duration-150 ease-out hover:text-foreground motion-reduce:transition-none";
 
 /**
- * Public site footer: brand and category ("FADE OUT."), the Product and
- * Account link columns, and the copyright line. The Stripe line shows only
+ * Public site footer: brand and category ("FADE OUT."), the Product, Tools
+ * and Account link columns, and the copyright line. The Stripe line shows only
  * while paid plans can be bought.
  */
 export function SiteFooter() {
@@ -34,7 +40,7 @@ export function SiteFooter() {
           </div>
           <nav
             aria-label="Footer"
-            className="grid grid-cols-2 gap-x-6 gap-y-8 md:col-span-6 md:col-start-7 lg:gap-x-8"
+            className="grid grid-cols-2 gap-x-6 gap-y-8 sm:grid-cols-3 md:col-span-7 md:col-start-6 lg:gap-x-8"
           >
             {FOOTER_COLUMNS.map((column) => (
               <div key={column.id}>

@@ -2,9 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 
 import { Toaster } from "@/components/ui/sonner";
-import { brand } from "@/lib/config/brand";
-import { getAppUrl } from "@/lib/env";
-import { HOME_SEO } from "@/lib/seo";
+import { buildRootMetadata } from "@/lib/seo";
 
 import "./globals.css";
 
@@ -18,27 +16,12 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-export const metadata: Metadata = {
-  metadataBase: new URL(getAppUrl()),
-  title: {
-    default: HOME_SEO.title,
-    template: `%s · ${brand.productName}`,
-  },
-  description: HOME_SEO.description,
-  applicationName: brand.productName,
-  // Pages inherit these (and the file-based opengraph-image) unless they set their own.
-  openGraph: {
-    type: "website",
-    siteName: brand.productName,
-    title: HOME_SEO.title,
-    description: HOME_SEO.description,
-  },
-  twitter: {
-    card: "summary_large_image",
-    title: HOME_SEO.title,
-    description: HOME_SEO.description,
-  },
-};
+/**
+ * Site-wide defaults (lib/seo.ts): metadataBase, the title template, and the
+ * Open Graph and Twitter cards every page inherits — with the file-based
+ * opengraph-image — unless it sets its own.
+ */
+export const metadata: Metadata = buildRootMetadata();
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (

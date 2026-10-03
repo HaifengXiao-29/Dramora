@@ -1,5 +1,6 @@
 import type { Viewport } from "next";
 
+import { PageViewBeacon } from "@/components/analytics/page-view-beacon";
 import { SiteFooter } from "@/components/marketing/site-footer";
 import { SiteHeader } from "@/components/marketing/site-header";
 import { STUDIO_COLORS } from "@/lib/config/studio-colors";
@@ -35,6 +36,8 @@ export default function MarketingLayout({ children }: LayoutProps<"/">) {
         {children}
       </main>
       <SiteFooter />
+      {/* Cookieless, aggregate page-view count (skipped under Global Privacy Control / Do Not Track). */}
+      <PageViewBeacon />
     </div>
   );
 }

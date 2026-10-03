@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/auth/session", () => ({ getAuthContext: mocks.getAuthContext }));
 vi.mock("@/lib/credits/service", () => ({ initializeCredits: mocks.initializeCredits }));
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+// The lazy first initialization records signup; never reach the real sinks from unit tests.
+vi.mock("@/lib/analytics", () => ({ track: vi.fn(), trackPageView: vi.fn() }));
 
 import { CreditError } from "@/lib/credits/errors";
 import { getCreditSummary } from "@/lib/db/credits";

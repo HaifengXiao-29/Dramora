@@ -50,6 +50,14 @@ export function LoginForm({ next }: { next?: string }) {
           {...fieldA11y("password", errors.password)}
         />
         <FieldError id="password-error" errors={errors.password} />
+        <p className="text-right text-sm">
+          <Link
+            href="/forgot-password"
+            className="rounded-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+          >
+            Forgot password?
+          </Link>
+        </p>
       </div>
 
       <SubmitButton pending={pending} pendingLabel="Signing in…" className="w-full">

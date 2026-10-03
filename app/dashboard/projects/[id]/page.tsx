@@ -18,7 +18,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { requireUser } from "@/lib/auth/session";
 import { CREDIT_COSTS, formatCredits } from "@/lib/config/credits";
 import { listAnalyses, type AnalysisPage } from "@/lib/db/analyses";
-import { listStoryEpisodes, type EpisodeSummary } from "@/lib/db/episodes";
+import { listEpisodesForStories, type EpisodeSummary } from "@/lib/db/episodes";
 import { getProject, type Project } from "@/lib/db/projects";
 import { listStories, type StoryPage, type StorySummary } from "@/lib/db/stories";
 import { formatDateTime, formatRelativeDate } from "@/lib/format";
@@ -60,23 +60,24 @@ type StoryEpisodes = { story: StorySummary; episodes: EpisodeSummary[] | null };
 
 /**
  * The episode scripts of this project's newest generated stories (bounded):
- * episodes with a current script or a script change running. One story
- * failing to load doesn't hide the others.
+ * episodes with a current script or a script change running — one lookup for
+ * all of them.
  */
 async function loadProjectEpisodes(stories: StoryPage | null): Promise<StoryEpisodes[] | null> {
   if (stories === null) return null;
   const generated = stories.items.filter((story) => story.hasVersion).slice(0, EPISODE_STORIES_LIMIT);
-  return Promise.all(
-    generated.map(async (story) => {
-      try {
-        const episodes = await listStoryEpisodes(story.id);
-        return { story, episodes: episodes.filter((episode) => episode.currentVersionId || episode.processing) };
-      } catch (error) {
-        logger.error("projects.episodes_failed", { storyId: story.id, error });
-        return { story, episodes: null };
-      }
-    }),
-  );
+  let byStory: Map<string, EpisodeSummary[]> | null = null;
+  try {
+    byStory = await listEpisodesForStories(generated.map((story) => story.id));
+  } catch (error) {
+    logger.error("projects.episodes_failed", { stories: generated.length, error });
+  }
+  return generated.map((story) => ({
+    story,
+    episodes: byStory
+      ? (byStory.get(story.id) ?? []).filter((episode) => episode.currentVersionId || episode.processing)
+      : null,
+  }));
 }
 
 /** This project's newest analyses (one bounded page), or null if they can't be loaded. */
@@ -188,7 +189,9 @@ function ProjectOverview({ project }: { project: Project }) {
       <div className="space-y-6">
         <Card className="shadow-xs">
           <CardHeader>
-            <CardTitle>Description</CardTitle>
+            <CardTitle>
+              <h2>Description</h2>
+            </CardTitle>
           </CardHeader>
           <CardContent>
             {project.description ? (
@@ -210,13 +213,13 @@ function ProjectOverview({ project }: { project: Project }) {
           <div className="grid gap-4 sm:grid-cols-2">
             <ActionCard
               href={analyzeHref(project.id)}
-              title="Analyze Drama"
+              title="Analyze a drama"
               description={`Study a reference drama's hooks, twists and pacing. ${ANALYZE_COST}.`}
               icon={ScanSearch}
             />
             <ActionCard
               href={newStoryHref(project.id)}
-              title="Create Story"
+              title="Create a story"
               description={`Develop this idea into a story bible and an episode outline. ${STORY_COST}.`}
               icon={BookOpen}
             />
@@ -226,7 +229,9 @@ function ProjectOverview({ project }: { project: Project }) {
 
       <Card className="h-fit shadow-xs">
         <CardHeader>
-          <CardTitle>Details</CardTitle>
+          <CardTitle>
+            <h2>Details</h2>
+          </CardTitle>
         </CardHeader>
         <CardContent>
           <dl className="space-y-3 text-sm">
@@ -276,6 +281,7 @@ function ProjectAnalyses({ project, page }: { project: Project; page: AnalysisPa
             </>
           ) : page.items.length === 0 ? (
             <EmptyState
+              headingLevel="h3"
               icon={ScanSearch}
               title="No analyses yet"
               description={`Paste the script, transcript or synopsis of a drama you're studying and keep its analysis with this project. ${ANALYZE_COST}.`}
@@ -333,6 +339,7 @@ function ProjectStories({ project, page }: { project: Project; page: StoryPage |
             </>
           ) : page.items.length === 0 ? (
             <EmptyState
+              headingLevel="h3"
               icon={BookOpen}
               title="No stories yet"
               description={`Write a short brief and turn it into a story bible, then an episode-by-episode outline. ${STORY_COST}.`}
@@ -439,6 +446,7 @@ function ProjectEpisodes({
             </p>
           ) : withScripts.length === 0 ? (
             <EmptyState
+              headingLevel="h3"
               icon={Clapperboard}
               title="No episode scripts yet"
               description={

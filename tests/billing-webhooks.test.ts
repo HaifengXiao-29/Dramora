@@ -1,7 +1,10 @@
 import Stripe from "stripe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const mocks = vi.hoisted(() => ({ track: vi.fn() }));
+
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock("@/lib/analytics", () => ({ track: mocks.track }));
 
 import type { BillingEvent } from "@/lib/billing/gateway";
 import type { BillingRepository, ClaimResult } from "@/lib/billing/repository";
@@ -124,6 +127,60 @@ describe("processStripeEvent", () => {
     const repo = fakeRepo();
     repo.claimEvent.mockRejectedValueOnce(new Error("connection refused"));
     expect((await processStripeEvent(event("invoice.paid"), { repo, service: fakeService() })).httpStatus).toBe(500);
+  });
+});
+
+describe("checkout_completed analytics", () => {
+  const checkoutEvent = (id = "evt_1", mode = "subscription") =>
+    event("checkout.session.completed", {
+      id,
+      checkout: { mode, customerId: "cus_1", subscriptionId: "sub_1", clientReferenceId: "u" },
+    });
+
+  it("records the completed subscription checkout once the event is marked processed", async () => {
+    const repo = fakeRepo();
+    await processStripeEvent(checkoutEvent(), { repo, service: fakeService() });
+
+    expect(mocks.track).toHaveBeenCalledTimes(1);
+    expect(mocks.track).toHaveBeenCalledWith("checkout_completed", {
+      userId: "u",
+      properties: { plan: "pro", status: "active" },
+    });
+    expect(repo.completeEvent.mock.invocationCallOrder[0]).toBeLessThan(mocks.track.mock.invocationCallOrder[0]);
+  });
+
+  it("doesn't count duplicate, concurrent or failed deliveries; a successful retry counts once", async () => {
+    const service = fakeService();
+    await processStripeEvent(checkoutEvent(), { repo: fakeRepo("already_processed"), service });
+    await processStripeEvent(checkoutEvent(), { repo: fakeRepo("in_progress"), service });
+
+    const failing = fakeRepo();
+    failing.completeEvent.mockRejectedValueOnce(new Error("database timeout"));
+    expect((await processStripeEvent(checkoutEvent(), { repo: failing, service })).httpStatus).toBe(500);
+    expect(mocks.track).not.toHaveBeenCalled();
+
+    expect((await processStripeEvent(checkoutEvent(), { repo: failing, service })).httpStatus).toBe(200);
+    expect(mocks.track).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't count other checkouts, unmapped customers or other events", async () => {
+    const service = fakeService();
+    await processStripeEvent(checkoutEvent("evt_2", "payment"), { repo: fakeRepo(), service });
+    service.syncSubscription.mockResolvedValueOnce({ outcome: "ignored", reason: "unmapped customer cus_1" } as never);
+    await processStripeEvent(checkoutEvent("evt_3"), { repo: fakeRepo(), service });
+    await processStripeEvent(event("customer.subscription.created"), { repo: fakeRepo(), service });
+    await processStripeEvent(event("invoice.paid"), { repo: fakeRepo(), service });
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+
+  it("omits a plan or status it doesn't recognize", async () => {
+    const service = fakeService();
+    service.syncSubscription.mockResolvedValueOnce({ outcome: "synced", userId: "u", planKey: null, status: "weird" } as never);
+    await processStripeEvent(checkoutEvent(), { repo: fakeRepo(), service });
+    expect(mocks.track).toHaveBeenCalledWith("checkout_completed", {
+      userId: "u",
+      properties: { plan: undefined, status: undefined },
+    });
   });
 });
 

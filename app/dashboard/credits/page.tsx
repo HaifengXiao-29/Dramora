@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 
 import { CreditHistory } from "@/components/credits/credit-history";
+import { creditCostsSentence } from "@/components/dashboard/credit-costs";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { StatCard } from "@/components/dashboard/stat-card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -33,8 +34,10 @@ export default async function CreditsPage() {
   // Summary first: it initializes credits for brand-new users, so the history
   // below already includes the welcome grant.
   const summary = await getCreditSummary();
-  const firstPage = await loadFirstPage();
-  const { effectivePlanId, available, unknownPlan } = await getBillingState();
+  const [firstPage, { effectivePlanId, available, unknownPlan }] = await Promise.all([
+    loadFirstPage(),
+    getBillingState(),
+  ]);
   const planAvailable = available && !unknownPlan;
   const plan = getPlan(effectivePlanId);
 
@@ -59,7 +62,7 @@ export default async function CreditsPage() {
               </>
             }
             icon={Coins}
-            footer="Credits pay for AI tools such as the Drama Analyzer. Failed runs are refunded automatically."
+            footer={`${creditCostsSentence()} Failed runs are refunded automatically.`}
           />
           <StatCard
             label="Total received"

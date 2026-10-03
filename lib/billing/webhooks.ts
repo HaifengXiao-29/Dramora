@@ -1,8 +1,11 @@
 import "server-only";
 
+import { track } from "@/lib/analytics";
 import type { BillingEvent, BillingGateway } from "@/lib/billing/gateway";
+import { parsePaidPlanKey } from "@/lib/billing/plans";
 import type { BillingRepository } from "@/lib/billing/repository";
 import type { BillingService, SyncResult } from "@/lib/billing/service";
+import { isSubscriptionStatus } from "@/lib/billing/types";
 import { logger } from "@/lib/logger";
 
 /**
@@ -64,14 +67,35 @@ function syncNote(result: SyncResult): string {
     : `ignored: ${result.reason}`;
 }
 
-async function dispatch(event: BillingEvent, service: BillingService): Promise<string> {
+/** Analytics for a completed subscription checkout (plan and status only). */
+function trackCheckoutCompleted(result: SyncResult): () => Promise<void> {
+  return async () => {
+    if (result.outcome !== "synced") return;
+    await track("checkout_completed", {
+      userId: result.userId,
+      properties: {
+        plan: parsePaidPlanKey(result.planKey) ?? undefined,
+        status: isSubscriptionStatus(result.status) ? result.status : undefined,
+      },
+    });
+  };
+}
+
+/** `onProcessed` collects effects to run once the event is recorded as processed. */
+async function dispatch(
+  event: BillingEvent,
+  service: BillingService,
+  onProcessed: (() => Promise<void>)[],
+): Promise<string> {
   switch (event.type) {
     case "checkout.session.completed": {
       const checkout = event.checkout;
       if (!checkout || checkout.mode !== "subscription") return "ignored: not a subscription checkout";
       if (!checkout.subscriptionId) return "ignored: checkout without subscription";
       // Establishes the subscription locally; credits come from invoice.paid.
-      return syncNote(await service.syncSubscription(checkout.subscriptionId));
+      const result = await service.syncSubscription(checkout.subscriptionId);
+      onProcessed.push(trackCheckoutCompleted(result));
+      return syncNote(result);
     }
     case "customer.subscription.created":
     case "customer.subscription.updated":
@@ -124,8 +148,9 @@ export async function processStripeEvent(
   }
 
   const startedAt = performance.now();
+  const onProcessed: (() => Promise<void>)[] = [];
   try {
-    const note = await dispatch(event, deps.service);
+    const note = await dispatch(event, deps.service, onProcessed);
     await deps.repo.completeEvent(event.id, note);
     logger.info("billing.webhook_processed", {
       eventId: event.id,
@@ -133,6 +158,8 @@ export async function processStripeEvent(
       note,
       latencyMs: Math.round(performance.now() - startedAt),
     });
+    // Only now: a failed attempt is retried, a processed event never runs again.
+    for (const effect of onProcessed) await effect();
     return { httpStatus: 200, body: { received: true, result: "processed" } };
   } catch (error) {
     const message = describeError(error);

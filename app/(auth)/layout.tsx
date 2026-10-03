@@ -1,4 +1,15 @@
+import type { Metadata } from "next";
+
 import { Logo } from "@/components/brand/logo";
+import { AUTH_PAGE_ROBOTS } from "@/lib/seo";
+
+/**
+ * Sign in, sign up and password pages are never indexed. They stay crawlable
+ * (robots.txt allows them) so search engines can read this noindex.
+ */
+export const metadata: Metadata = {
+  robots: AUTH_PAGE_ROBOTS,
+};
 
 export default function AuthLayout({ children }: { children: React.ReactNode }) {
   return (

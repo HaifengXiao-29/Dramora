@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
+import { track } from "@/lib/analytics";
 import { getAuthContext } from "@/lib/auth/session";
 import { getAnalysis } from "@/lib/db/analyses";
 import { getProject } from "@/lib/db/projects";
@@ -117,7 +118,7 @@ export async function createStoryAction(_prev: StoryFormState, formData: FormDat
   // (then the story page shows why, and nothing stays charged).
   let notice: NoticeCode = "story-created";
   try {
-    await getStoryService().generate({
+    const outcome = await getStoryService().generate({
       userId: context.user.id,
       storyId,
       requestId: input.requestId,
@@ -127,7 +128,10 @@ export async function createStoryAction(_prev: StoryFormState, formData: FormDat
       // A new story has no version yet; a replayed submission is matched by its request id first.
       baseVersionId: null,
     });
+    if (!outcome.replayed) await track("story_generated", { userId: context.user.id, properties: { operation: "story", new_story: true } });
   } catch (error) {
+    const reason = isStoryError(error) ? error.code : "INTERNAL";
+    await track("story_generation_failed", { userId: context.user.id, properties: { operation: "story", reason } });
     notice = isStoryError(error) && error.code === "INSUFFICIENT_CREDITS" ? "story-saved-no-credits" : "story-saved";
     if (!isStoryError(error)) logger.error("stories.create_generate_failed", { userId: context.user.id, storyId, error });
   }
@@ -171,6 +175,8 @@ export async function generateStoryAction(_prev: GenerateStoryState, formData: F
       baseVersionId: input.baseVersionId,
     });
   } catch (error) {
+    const reason = isStoryError(error) ? error.code : "INTERNAL";
+    await track("story_generation_failed", { userId: context.user.id, properties: { operation: input.operation, reason } });
     // Credits changed (charged and refunded) or not; either way refresh what's shown.
     revalidatePath("/dashboard", "layout");
     if (isStoryError(error)) {
@@ -185,6 +191,8 @@ export async function generateStoryAction(_prev: GenerateStoryState, formData: F
     return { status: "error", message: STORY_ERROR_MESSAGES.GENERATION_FAILED, values, retryable: true };
   }
 
+  // A replayed request was already counted when it first ran.
+  if (!outcome.replayed) await track("story_generated", { userId: context.user.id, properties: { operation: input.operation, new_story: false } });
   revalidatePath("/dashboard", "layout");
   // A replayed request reports what actually happened to the first submission.
   if (outcome.status === "failed") {

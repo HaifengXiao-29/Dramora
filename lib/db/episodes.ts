@@ -98,19 +98,29 @@ const isEpisodeNumber = (value: number) => Number.isInteger(value) && value >= 1
 
 /** The story's episodes that have (or are getting) a script, by number. */
 export async function listStoryEpisodes(storyId: string): Promise<EpisodeSummary[]> {
-  if (!storyIdSchema.safeParse(storyId).success) return [];
+  return (await listEpisodesForStories([storyId])).get(storyId) ?? [];
+}
+
+/**
+ * The episodes of several of the user's stories (at most 20 stories, 20
+ * episodes each), by story id, in two queries however many stories there are.
+ */
+export async function listEpisodesForStories(storyIds: readonly string[]): Promise<Map<string, EpisodeSummary[]>> {
+  const ids = [...new Set(storyIds)].filter((id) => storyIdSchema.safeParse(id).success).slice(0, 20);
+  const byStory = new Map<string, EpisodeSummary[]>(ids.map((id) => [id, []]));
+  if (ids.length === 0) return byStory;
   const { supabase, user } = await requireUser();
 
   const { data, error } = await supabase
     .from("episodes")
     .select("id, story_id, episode_number, current_version_id, updated_at")
-    .eq("story_id", storyId)
+    .in("story_id", ids)
     .eq("user_id", user.id)
     .order("episode_number")
-    .limit(20)
+    .limit(ids.length * 20)
     .abortSignal(new AbortController().signal);
-  if (error) throw databaseError("list", error, { userId: user.id, storyId });
-  if (data.length === 0) return [];
+  if (error) throw databaseError("list", error, { userId: user.id, storyIds: ids });
+  if (data.length === 0) return byStory;
 
   const { data: running, error: runningError } = await supabase
     .from("episode_versions")
@@ -122,17 +132,20 @@ export async function listStoryEpisodes(storyId: string): Promise<EpisodeSummary
     .eq("user_id", user.id)
     .eq("status", "processing")
     .abortSignal(new AbortController().signal);
-  if (runningError) throw databaseError("list_running", runningError, { userId: user.id, storyId });
+  if (runningError) throw databaseError("list_running", runningError, { userId: user.id, storyIds: ids });
   const processing = new Set(running.map((row) => row.episode_id));
 
-  return data.map((row) => ({
-    id: row.id,
-    storyId: row.story_id,
-    episodeNumber: row.episode_number,
-    currentVersionId: row.current_version_id,
-    processing: processing.has(row.id),
-    updatedAt: row.updated_at,
-  }));
+  for (const row of data) {
+    byStory.get(row.story_id)?.push({
+      id: row.id,
+      storyId: row.story_id,
+      episodeNumber: row.episode_number,
+      currentVersionId: row.current_version_id,
+      processing: processing.has(row.id),
+      updatedAt: row.updated_at,
+    });
+  }
+  return byStory;
 }
 
 /** The user's episode of the story, or null if it has no script yet (or isn't theirs). */

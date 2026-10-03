@@ -27,7 +27,7 @@ export default async function ProjectsPage() {
             <Button asChild>
               <Link href="/dashboard/projects/new">
                 <Plus aria-hidden="true" />
-                New Project
+                New project
               </Link>
             </Button>
           ) : null
@@ -43,7 +43,7 @@ export default async function ProjectsPage() {
             <Button asChild>
               <Link href="/dashboard/projects/new">
                 <Plus aria-hidden="true" />
-                Create Project
+                Create a project
               </Link>
             </Button>
           }

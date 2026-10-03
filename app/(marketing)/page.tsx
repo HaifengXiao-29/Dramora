@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, ResolvingMetadata } from "next";
 
 import { AnalyzerShowcase } from "@/components/marketing/analyzer-showcase";
 import { Audiences } from "@/components/marketing/audiences";
@@ -12,17 +12,19 @@ import { Pipeline } from "@/components/marketing/pipeline";
 import { Pricing } from "@/components/marketing/pricing";
 import { StoryShowcase } from "@/components/marketing/story-showcase";
 import { getPublicPricing } from "@/lib/billing/public-pricing";
-import { HOME_SEO } from "@/lib/seo";
+import { HOME_SEO, buildHomeJsonLd, buildPageMetadata, getSiteUrl, inheritedSocialImages } from "@/lib/seo";
 
 /**
- * Open Graph and Twitter cards come from the root layout (with the file-based
- * opengraph-image); defining them here would replace them and drop the image.
+ * The home page's own title, description, canonical URL and Open Graph and
+ * Twitter cards, keeping the social image the root resolved (the file-based
+ * app/opengraph-image): setting `openGraph` here replaces the root's object.
  */
-export const metadata: Metadata = {
-  title: { absolute: HOME_SEO.title },
-  description: HOME_SEO.description,
-  alternates: { canonical: "/" },
-};
+export async function generateMetadata(_props: PageProps<"/">, parent: ResolvingMetadata): Promise<Metadata> {
+  return buildPageMetadata(
+    { path: "/", title: HOME_SEO.title, description: HOME_SEO.description, absoluteTitle: true },
+    await inheritedSocialImages(parent),
+  );
+}
 
 /**
  * The public landing page: one fictional series moves through the pipeline
@@ -34,7 +36,7 @@ export default function HomePage() {
 
   return (
     <>
-      <JsonLd pricing={pricing} />
+      <JsonLd data={buildHomeJsonLd(pricing, getSiteUrl())} />
       <Hero />
       <Pipeline />
       <div id="product" className="scroll-mt-20">

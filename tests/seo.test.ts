@@ -32,7 +32,13 @@ describe("robots and sitemap", () => {
   it("lists only public pages", () => {
     vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://example.com");
     const urls = sitemap().map((entry) => entry.url);
-    expect(urls).toEqual(["https://example.com"]);
+    expect(urls).toEqual([
+      "https://example.com",
+      "https://example.com/tools",
+      "https://example.com/tools/drama-analyzer",
+      "https://example.com/tools/story-generator",
+      "https://example.com/tools/episode-generator",
+    ]);
     for (const url of urls) {
       for (const prefix of [...PRIVATE_PATH_PREFIXES, "/login", "/signup"]) expect(url).not.toContain(prefix);
     }

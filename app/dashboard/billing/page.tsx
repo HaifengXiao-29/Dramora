@@ -196,7 +196,7 @@ export default async function BillingPage() {
           icon={Coins}
           footer={
             <Link href="/dashboard/credits" className="font-medium text-foreground underline-offset-4 hover:underline">
-              View credit history →
+              View credit history
             </Link>
           }
         />

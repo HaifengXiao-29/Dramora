@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 export default function StoryNotFound() {
   return (
     <EmptyState
+      headingLevel="h1"
       icon={FileQuestion}
       title="Story not found"
       description="It may have been removed, or you may not have access to it."

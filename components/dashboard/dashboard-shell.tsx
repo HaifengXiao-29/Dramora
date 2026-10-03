@@ -25,7 +25,8 @@ export function DashboardShell({ user, children }: DashboardShellProps) {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <AppHeader user={user} />
-        <main id="main" className="flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-10">
+        {/* Focusable (not tabbable) so the skip link and in-page actions can move focus here. */}
+        <main id="main" tabIndex={-1} className="flex-1 px-4 py-6 outline-none sm:px-6 sm:py-8 lg:px-10">
           <div className="mx-auto w-full max-w-6xl">{children}</div>
         </main>
       </div>
