@@ -20,8 +20,8 @@ export const PLAN_CREDIT_ALLOWANCES: Record<
 };
 
 /**
- * Planned cost per AI operation (PROJECT_SPEC.md §14). Nothing is charged yet:
- * AI features arrive in later milestones and will read these values.
+ * Cost per AI operation (PROJECT_SPEC.md §14), charged through the credit
+ * service. Release status per tool lives in lib/config/release.ts.
  */
 export const CREDIT_COSTS = {
   ANALYZE_DRAMA: 10,

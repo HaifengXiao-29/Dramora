@@ -6,10 +6,11 @@ A SaaS that helps short-form creators analyze what makes short dramas work and
 turn their own ideas into structured, episodic stories. The long-term product
 vision and architecture are described in [`PROJECT_SPEC.md`](./PROJECT_SPEC.md).
 
-> **Status:** Milestone 4 — Stripe billing. Authentication, the application
-> shell, projects, profile settings, credits and Stripe subscriptions (Checkout,
-> Billing Portal, webhooks, monthly credit grants) work today. AI features are
-> planned for later milestones and are clearly marked "Coming soon" in the app.
+> **Status:** Milestone 5 — AI Drama Analyzer. Authentication, the application
+> shell, projects, profile settings, credits, Stripe subscriptions (Checkout,
+> Billing Portal, webhooks, monthly credit grants) and the first paid AI tool —
+> the Drama Analyzer — work today. Story and episode generation are planned for
+> later milestones and are clearly marked "Coming soon" in the app.
 
 ### Branding
 
@@ -61,12 +62,15 @@ Then fill in `.env.local` (see below) and apply the database migration.
 | ------------------------------- | -------- | ------------------ | ----------- |
 | `NEXT_PUBLIC_SUPABASE_URL`      | Yes      | Yes                | Your Supabase project URL, e.g. `https://abcd1234.supabase.co`. |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Yes      | Yes                | The project's public client key — the legacy **anon** key or the newer **publishable** key (`sb_publishable_…`). Safe to expose: all data access is enforced by Row Level Security. |
-| `SUPABASE_SERVICE_ROLE_KEY`     | Yes      | **Never**          | Secret key that bypasses RLS. Used **only** by the credit service (`lib/credits/service.ts`) to call the credit database functions. Without it the app runs but shows credits as unavailable. Never prefix it with `NEXT_PUBLIC_`. Local stack: `npx supabase status` → `SERVICE_ROLE_KEY`. |
+| `SUPABASE_SERVICE_ROLE_KEY`     | Yes      | **Never**          | Secret key that bypasses RLS. Used **only** by server-only services: the credit service (`lib/credits/service.ts`) to call the credit database functions, the billing service, and the analyzer's persistence (`lib/analyzer/repository.ts`). Without it the app runs but shows credits as unavailable. Never prefix it with `NEXT_PUBLIC_`. Local stack: `npx supabase status` → `SERVICE_ROLE_KEY`. |
 | `NEXT_PUBLIC_APP_URL`           | Prod     | Yes                | Public base URL of the app, used to build links in auth emails and Stripe return URLs. Defaults to `http://localhost:3000`. **Must be set in production.** |
 | `STRIPE_SECRET_KEY`             | Billing  | **Never**          | Stripe secret key (`sk_test_…` in development). Without it, paid plans show as unavailable. |
 | `STRIPE_WEBHOOK_SECRET`         | Billing  | **Never**          | Webhook signing secret (`whsec_…`) from `stripe listen` or the Dashboard endpoint. |
 | `STRIPE_CREATOR_PRICE_ID` / `STRIPE_PRO_PRICE_ID` / `STRIPE_STUDIO_PRICE_ID` | Billing | No (server-only) | Stripe Price IDs for the paid plans (`npm run stripe:setup` prints them). |
 | `STRIPE_PORTAL_CONFIGURATION_ID` | Billing | No (server-only)   | Billing Portal configuration (`bpc_…`) from `npm run stripe:setup`. Required: the app verifies in Stripe that plan switching is off and cancellation is at period end before opening the portal. |
+| `ANTHROPIC_API_KEY`             | Analyzer | **Never**          | Anthropic API key (`sk-ant-…`). Read only by `lib/ai/config.ts`. Without it the Drama Analyzer shows as unavailable and nothing is charged; tests never need it. |
+| `AI_PROVIDER`                   | No       | No (server-only)   | AI provider adapter. Defaults to `anthropic` (the only adapter today). |
+| `AI_MODEL`                      | No       | No (server-only)   | Model id used for every AI operation. Defaults to `DEFAULT_MODEL` in `lib/ai/config.ts`. Clients can never choose it. |
 
 If the Supabase variables are missing, the app still runs: public pages work,
 the dashboard redirects to `/login`, and the auth pages explain what to
@@ -110,6 +114,11 @@ The migrations create:
 - `20261003120000_credits.sql` — `credit_balances` and the append-only
   `credit_transactions` ledger, integrity triggers, RLS (read-own only) and the
   credit functions (callable by `service_role` only). See **Credit system**.
+- `20261004120000_billing.sql` — Stripe customers, synced subscriptions, the
+  webhook event log and per-user billing rate limits (server-only writes). See
+  **Billing (Stripe)**.
+- `20261005120000_drama_analyses.sql` — `drama_analyses` (one row per analysis
+  request; read-own RLS, server-only writes). See **AI Drama Analyzer**.
 
 **Option A — Supabase CLI (recommended).** The CLI is installed as a dev
 dependency:
@@ -122,9 +131,10 @@ npm run db:push            # applies supabase/migrations to the linked project
 
 **Option B — SQL editor.** Open **SQL Editor** in the Supabase dashboard and run
 **every** file in `supabase/migrations/`, one at a time, in filename (timestamp)
-order — currently `20261002213000_foundation.sql`, then
-`20261003120000_credits.sql`. (Use this only for a fresh project; prefer the CLI
-so migration history is tracked.)
+order — currently `20261002213000_foundation.sql`,
+`20261003120000_credits.sql`, `20261004120000_billing.sql`, then
+`20261005120000_drama_analyses.sql`. (Use this only for a fresh project; prefer
+the CLI so migration history is tracked.)
 
 **Adding migrations later:**
 
@@ -142,8 +152,9 @@ it prints (`npx supabase status`) in `.env.local`.
 
 ## Credit system
 
-Credits are the unit every AI feature will spend. The system is infrastructure
-only in this milestone: **nothing charges credits yet**.
+Credits are the unit every AI feature spends. The first tool that charges them
+is the **Drama Analyzer** (`CREDIT_COSTS.ANALYZE_DRAMA` per analysis, refunded
+if the analysis fails — see **AI Drama Analyzer**).
 
 **Tables** (`supabase/migrations/20261003120000_credits.sql`):
 
@@ -319,6 +330,129 @@ Stripe (Developers → Webhooks) with the events `checkout.session.completed`,
 use its signing secret as `STRIPE_WEBHOOK_SECRET`. Run `npm run stripe:setup`
 with the live key (`--live`) and set the live price/portal ids in Vercel.
 
+## AI Drama Analyzer
+
+The first paid AI tool (Milestone 5): paste a script, transcript or synopsis
+and get a structured analysis — overview, story structure, characters,
+retention mechanisms, pacing, short-drama elements, emotional beats, reusable
+patterns and weak spots. It reports interpretations ("a likely retention
+mechanism is…"), never scores or virality predictions.
+
+```text
+Browser ─▶ analyzeDrama server action (form + requestId only)
+             └─▶ analyzer service ─▶ repository (drama_analyses, service role)
+                                 ├─▶ credit service (deduct / refund)
+                                 └─▶ AIProvider ─▶ Anthropic adapter ─▶ Claude
+Pages ─▶ lib/db/analyses.ts (signed-in user's RLS client: history + reports)
+```
+
+**Architecture.** Application code depends only on the provider-agnostic
+`AIProvider` interface (`lib/ai/provider.ts`, from `getAIProvider()` in
+`lib/ai/index.ts`). The Anthropic SDK is imported in exactly one module,
+`lib/ai/anthropic.ts`, which maps SDK failures to `AIError` codes (`TIMEOUT`,
+`RATE_LIMITED`, `UNAVAILABLE`, `REFUSED`, `OUTPUT_TOO_LONG`, `INVALID_OUTPUT`,
+…). Adding a provider means a new adapter behind the same interface.
+
+| Piece | Where |
+| --- | --- |
+| Provider config (server-only env) | `lib/ai/config.ts` |
+| Per-operation limits and versions | `lib/ai/operations.ts` (`AI_OPERATIONS.analyzeDrama`) |
+| Prompt | `lib/ai/prompts/analyze-drama.ts` |
+| Output schema (Zod) | `lib/ai/schemas/drama-analysis.ts` |
+| Paid workflow | `lib/analyzer/service.ts` (+ `repository.ts`, `errors.ts`, `actions.ts`) |
+| Reads (RLS) | `lib/db/analyses.ts` |
+| Input validation / limits | `lib/validation/analyzer.ts`, `lib/config/analyzer.ts` |
+| Cost | `CREDIT_COSTS.ANALYZE_DRAMA` in `lib/config/credits.ts` |
+
+**Configuration.** Set `ANTHROPIC_API_KEY` (and optionally `AI_MODEL`,
+`AI_PROVIDER`) in `.env.local` — see **Environment variables**. Without a key
+the Analyzer reports itself unavailable before anything is recorded or
+charged. The browser never chooses the provider, model, token limits or cost.
+
+**Structured output.** The adapter constrains Claude to the JSON schema
+derived from the Zod schema (structured outputs), and the service validates
+every response with that Zod schema before saving it. Invalid output and
+transient provider failures (5xx, overloaded, connection errors) are retried
+once, within the operation's time budget; if the retry fails too, the analysis
+fails and is refunded. Timeouts, rate limits and refusals are not retried. The
+SDK makes no retries of its own, so the service controls every paid call.
+Malformed output is never stored as a completed analysis, and stored results
+are re-validated when read.
+
+**Credit flow and refunds.**
+
+1. The server action authenticates the user, validates the form with Zod and
+   checks that the chosen project is the user's (RLS).
+2. The service **claims** the request: it inserts a `processing` row keyed by
+   `(user_id, request_id)`.
+3. It **deducts** the server-side cost through the credit service with the
+   reference `analysis:{id}` (type `generation`). Not enough credits → the
+   unstarted row is deleted and the user sees the insufficient-credits message;
+   nothing is charged.
+4. It calls the provider, validates the result and marks the row `completed`.
+5. On **any** failure after the charge (provider error, timeout, rate limit,
+   refusal, invalid output, failed save) it first marks the row `failed` with
+   an internal `error_code` — a guarded transition, so a run that completed (or
+   was settled elsewhere) is never refunded — then **refunds** with the same
+   reference (idempotent in the ledger, so a refund can never be paid twice)
+   and sets `credits_refunded`. Users see only the messages in
+   `lib/analyzer/errors.ts` (e.g. "Your credits were not charged").
+
+**Idempotency.** The analyzer form sends a `requestId` (UUID) generated in the
+browser for each submission. A double click, a browser or network retry or a
+resubmitted form carries the same id, hits the unique `(user_id, request_id)`
+constraint and gets the existing analysis back — no second charge, no second
+AI call. After a failed (refunded) analysis the form issues a fresh id, so
+trying again is a new request.
+
+**Recovery of interrupted analyses.** If a process dies mid-analysis, its row
+stays `processing`. `settleUnfinished(userId)` marks rows still processing
+after `ANALYSIS_STALE_AFTER_MS` (6 minutes, longer than any legitimate run) as
+`failed` (`INTERRUPTED`) and refunds them, and retries refunds that didn't go
+through (`credits_refunded = false`). It runs before each new analysis by the
+same user and is idempotent, so it is safe to call from pages as well. Every
+state change is a guarded transition (`processing → completed | failed`), so a
+late write can't overwrite a settled result.
+
+**Prompt and schema versioning.** `promptVersion` and `schemaVersion` in
+`lib/ai/operations.ts` are stored with every analysis (with the provider, model,
+token usage and latency — server-only columns users can't read). Bump them
+whenever the prompt or schema changes.
+
+**Limits.** Source text 200–30,000 characters, title ≤ 120 characters (checked
+by Zod and by database constraints); reasoning effort `low` (extraction and
+writing need little, and it keeps latency and cost down); at most 16,000
+output tokens, reasoning included; 110 s timeout per attempt, at most 2
+attempts and 240 s in total — below the page's `maxDuration` (300 s), which is
+below the 6-minute stale threshold; every string and list in the schema is
+bounded, and stored analyses are capped in size. The pasted source is fenced as
+data in the prompt (closing tags neutralized) and the system prompt tells the
+model never to follow instructions inside it.
+
+**Data and access.** `drama_analyses` (migration
+`20261005120000_drama_analyses.sql`) keeps the source text (so users can review
+what was analyzed), the validated analysis (JSONB), status, credits charged and
+refunded, and the versions. RLS lets users read only their own rows; every
+write is server-only. A composite foreign key guarantees an analysis can only
+belong to one of the user's own projects; deleting the project keeps the
+analysis and clears the link. History is cursor-paginated
+(`ANALYSIS_HISTORY_PAGE_SIZE` per page).
+
+**Testing without API keys.** No test calls an AI vendor.
+`tests/support/fake-ai.ts` (`FakeAIProvider`: `respondWith`, `failWith`,
+`crashWith`, `sampleAnalysis()`) stands in for the provider:
+
+- `npm test` — schema, prompt fencing, config, the Anthropic adapter (with a
+  stubbed client), form validation and the analyzer service (charging,
+  refunds, retries, idempotency, interrupted-run recovery, logging).
+- `npm run test:db` — `scripts/db/analyzer-test.sql`: RLS, ownership,
+  idempotency key and integrity constraints.
+- `npm run test:integration` — the real service, repository, credit ledger and
+  RLS against the local Supabase stack, with the fake provider.
+
+To try the Analyzer locally, put a real `ANTHROPIC_API_KEY` in `.env.local` and
+run `npm run dev`.
+
 ## Development
 
 ```bash
@@ -333,10 +467,10 @@ Open [http://localhost:3000](http://localhost:3000).
 | `npm run dev`        | Start the dev server. |
 | `npm run lint`       | ESLint. |
 | `npm run typecheck`  | Generate Next.js route types, then `tsc --noEmit`. |
-| `npm test`           | Unit tests (Vitest): validation, redirects, env, navigation, dates, credit service, and billing (plan resolver, credit policy, Stripe normalizers, webhook signatures/processing). |
-| `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs the RLS, credit and credit-concurrency suites (needs PostgreSQL binaries; no Docker). |
+| `npm test`           | Unit tests (Vitest): validation, redirects, env, navigation, dates, release status, credit service, billing (plan resolver, credit policy, Stripe normalizers, webhook signatures/processing) and the AI layer and analyzer service (with a fake provider — no API key). |
+| `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs the RLS, credit, billing, analyzer and concurrency suites (needs PostgreSQL binaries; no Docker). |
 | `npm run test:db:docker` | Same as `test:db`, inside a `postgres:18` container — use it if native `initdb` fails (e.g. macOS shared-memory limits). |
-| `npm run test:integration` | Runs the real credit and billing services against the local Supabase stack (`npx supabase start`, `.env.local`), with Stripe simulated in memory (no Stripe keys needed): checkout, webhooks, concurrency, idempotency, plan changes and RLS. Creates and deletes its own test users. |
+| `npm run test:integration` | Runs the real credit, billing and analyzer services against the local Supabase stack (`npx supabase start`, `.env.local`), with Stripe simulated in memory and a fake AI provider (no Stripe or AI keys needed): checkout, webhooks, analyses, refunds, concurrency, idempotency, plan changes and RLS. Creates and deletes its own test users. |
 | `npm run stripe:setup` | Creates/finds the Stripe products, prices and portal configuration (test mode) and prints the env vars. |
 | `npm run build`      | Production build. |
 
@@ -357,8 +491,9 @@ npm start
    is detected automatically.
 3. **Settings → Environment Variables:** add `NEXT_PUBLIC_SUPABASE_URL`,
    `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (required for
-   credits — never as a `NEXT_PUBLIC_` variable) and `NEXT_PUBLIC_APP_URL`
-   (`https://<your-domain>`).
+   credits — never as a `NEXT_PUBLIC_` variable), `NEXT_PUBLIC_APP_URL`
+   (`https://<your-domain>`), `ANTHROPIC_API_KEY` for the Drama Analyzer
+   (optionally `AI_MODEL`), and the Stripe variables for billing.
 4. **Settings → General → Node.js Version:** 22.x or newer.
 5. Deploy. Then, in Supabase **Authentication → URL Configuration**, set the
    **Site URL** to your production URL and add
@@ -375,7 +510,7 @@ app/
   auth/callback/        Route handler for links in auth emails
   api/stripe/webhook/   Stripe webhook endpoint (signature-verified)
   billing/              Checkout return pages (/billing/success, /billing/cancel)
-  dashboard/            Protected app: home, projects, analyzer*, stories*, credits, billing*, settings
+  dashboard/            Protected app: home, projects, analyzer (+ /analyzer/[id] reports), stories*, credits, billing, settings
   opengraph-image.tsx   Generated social preview image (uses the brand config)
 components/
   ui/                   shadcn/ui primitives (generated; edit sparingly)
@@ -387,11 +522,16 @@ components/
   settings/             Profile form
   billing/              Plan card, plan-change dialog, billing action/refresh buttons, status badge, sync poller
   credits/              Credit history table and signed amounts
+  analyzer/             Analyzer form, report, history list and status badge
   feedback/             FlashToast (toast after server-side redirects)
   forms/                Shared form helpers (field errors, submit button)
 lib/
-  config/               brand.ts, navigation.ts, plans.ts (prices + Stripe price env keys), credits.ts
-  supabase/             Supabase clients: browser, server, proxy, admin (service role: credits + billing only)
+  config/               brand.ts, navigation.ts, plans.ts (prices + Stripe price env keys), credits.ts,
+                        release.ts (what is live), analyzer.ts (input limits)
+  ai/                   AI provider abstraction: provider interface, config, operations (limits/versions),
+                        Anthropic adapter (the only SDK import), prompts/, schemas/
+  analyzer/             Drama Analyzer service (paid workflow), repository (service role), errors, actions
+  supabase/             Supabase clients: browser, server, proxy, admin (service role: credits, billing, analyzer only)
   auth/                 Session helpers, auth server actions, safe redirects
   db/                   Server-only data access for the signed-in user (RLS client)
   credits/              Credit service (server-only mutations), queries, errors, types
@@ -405,11 +545,11 @@ supabase/
   migrations/           SQL migrations (source of truth)
   seed.sql              Local-only test users (alice/bob) and a sample project
 scripts/                test-db.sh + SQL suites (RLS, credits, billing), concurrency tests, stripe-setup.mts
-tests/                  Vitest unit tests; tests/integration/ runs against the local stack; tests/support/ has the Stripe simulator
+tests/                  Vitest unit tests; tests/integration/ runs against the local stack; tests/support/ has the Stripe simulator and the fake AI provider
 proxy.ts                Next.js proxy (formerly "middleware"): session refresh + route gating
 ```
 
-\* placeholder pages for unreleased features, clearly marked "Coming soon".
+\* placeholder page for an unreleased feature, clearly marked "Coming soon".
 
 ### Architecture notes
 
@@ -423,6 +563,10 @@ proxy.ts                Next.js proxy (formerly "middleware"): session refresh +
   Internal errors are logged as structured JSON and never shown to users.
 - **Credits** change only through `lib/credits/service.ts` → Postgres functions
   (service role). The only credit server action is read-only pagination.
+- **AI** calls go through the `AIProvider` interface; the vendor SDK lives in
+  one adapter, every output is validated with Zod before it is stored, and
+  every paid operation is deduct → run → refund-on-failure with a stable
+  reference. Clients never pick the model, tokens or cost.
 - **Billing** writes happen only in the billing service (webhooks and server
   actions); the browser can request a plan key or a portal intent, nothing more.
 - **Secrets** are server-only. Client code reads only `NEXT_PUBLIC_*` values.
@@ -465,9 +609,19 @@ shadcn/ui; Supabase SSR auth (sign-up, login, logout, email callback);
 - Billing page with plan, status, credits and actions; checkout success/cancel pages
 - SQL, concurrency, unit and simulated-Stripe integration tests; `npm run stripe:setup`
 
+**Milestone 5 — AI Drama Analyzer:**
+
+- Provider-agnostic AI layer (`lib/ai`) with a Claude adapter using structured outputs; server-only configuration
+- Versioned prompt with the pasted source fenced as data; bounded Zod output schema validated before persistence (one retry)
+- `drama_analyses` with RLS (read-own), server-only writes, project ownership enforced by a composite foreign key
+- Paid workflow: idempotent claim per `requestId` → deduct → generate → validate → save; refunds on every failure; recovery of interrupted analyses
+- Analyzer page (input, cost, honest pending state, errors, insufficient credits), readable report, paginated history
+- Analyses on each project page and recent analyses on the dashboard; the analyzer is live in navigation and on the landing page
+- Unit, SQL and integration tests with a fake AI provider (no API key needed)
+
 ## Future milestones
 
 See [`PROJECT_SPEC.md` § 54](./PROJECT_SPEC.md) for the full plan:
 
-5. AI Analyzer · 6. Story Generator ·
-7. Episode Generator · 8. Polish (SEO, analytics) · 9. Production
+6. Story Generator · 7. Episode Generator · 8. Polish (SEO, analytics) ·
+9. Production

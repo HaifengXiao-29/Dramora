@@ -31,19 +31,20 @@ function isOrAre(tools: string[]): string {
 }
 
 /**
- * Where the tools stand, from lib/config/release.ts. Today: "The Drama
- * Analyzer is in development, and the Story generator and the Episode
- * generator are planned after it." Projects (the Idea stage) is covered by the
- * answer's first sentence; a tool with stages at several statuses is named once,
- * at its most advanced one.
+ * Where the tools stand, from lib/config/release.ts, e.g. "The Drama Analyzer
+ * is live too. The Story generator and the Episode generator are planned."
+ * Projects (the Idea stage) is left out — callers mention it themselves; a
+ * tool with stages at several statuses is named once, at its most advanced
+ * one. Pass `afterProjects: false` when the sentence doesn't follow a mention
+ * of projects (drops the "too").
  */
-function toolStatusSentences(): string {
+function toolStatusSentences({ afterProjects = true }: { afterProjects?: boolean } = {}): string {
   const live = toolsByStatus("live").filter((tool) => tool !== STAGES.idea.tool);
   const building = toolsByStatus("in_development").filter((tool) => !live.includes(tool));
   const planned = toolsByStatus("planned").filter((tool) => !live.includes(tool) && !building.includes(tool));
 
   const sentences: string[] = [];
-  if (live.length > 0) sentences.push(`${capitalize(listTools(live))} ${isOrAre(live)} live too.`);
+  if (live.length > 0) sentences.push(`${capitalize(listTools(live))} ${isOrAre(live)} live${afterProjects ? " too" : ""}.`);
   if (building.length > 0) {
     const pronoun = building.length > 1 ? "them" : "it";
     const after = planned.length > 0 ? `, and ${listTools(planned)} ${isOrAre(planned)} planned after ${pronoun}` : "";
@@ -91,7 +92,7 @@ function buildFaqs(billingLive: boolean): QuestionAndAnswer[] {
       question: "How do credits work?",
       answer:
         `Each AI tool has a fixed credit cost, shown before you run it. ${describeCreditCosts()} ` +
-        "Projects don't use credits. Every credit added or used appears in your credit history, and your balance can never go below zero." +
+        "If a run fails, its credits are refunded automatically. Projects don't use credits. Every credit added or used appears in your credit history, and your balance can never go below zero." +
         noToolSpendsYet,
     },
     {
@@ -101,7 +102,7 @@ function buildFaqs(billingLive: boolean): QuestionAndAnswer[] {
     },
     {
       question: "Does it generate video or voices?",
-      answer: `Not today. ${brand.productName} is built for the story work, not video. ${toolStatusSentences()} Video generation, AI voices and auto-posting aren't part of the product.`,
+      answer: `Not today. ${brand.productName} is built for the story work, not video. ${toolStatusSentences({ afterProjects: false })} Video generation, AI voices and auto-posting aren't part of the product.`,
     },
     {
       question: "Can the Analyzer read a TikTok or YouTube link?",

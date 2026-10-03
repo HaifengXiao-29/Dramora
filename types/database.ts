@@ -62,6 +62,25 @@ export type Database = {
                   Relationships: [
                     
                   ]
+                },"drama_analyses": {
+                  Row: {
+                    "analysis": Json | null,"completed_at": string | null,"created_at": string,"credits_charged": number,"credits_refunded": boolean,"error_code": string | null,"genre": string | null,"id": string,"input_tokens": number | null,"latency_ms": number | null,"model": string | null,"output_tokens": number | null,"project_id": string | null,"prompt_version": string,"provider": string | null,"request_id": string,"schema_version": string,"source_chars": number | null,"source_kind": string,"source_preview": string | null,"source_text": string,"status": string,"title": string,"updated_at": string,"user_id": string
+                  }
+                  Insert: {
+                    "analysis"?: Json | null,"completed_at"?: string | null,"created_at"?: string,"credits_charged"?: number,"credits_refunded"?: boolean,"error_code"?: string | null,"genre"?: string | null,"id"?: string,"input_tokens"?: number | null,"latency_ms"?: number | null,"model"?: string | null,"output_tokens"?: number | null,"project_id"?: string | null,"prompt_version": string,"provider"?: string | null,"request_id": string,"schema_version": string,"source_chars"?: never,"source_kind"?: string,"source_preview"?: never,"source_text": string,"status"?: string,"title": string,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "analysis"?: Json | null,"completed_at"?: string | null,"created_at"?: string,"credits_charged"?: number,"credits_refunded"?: boolean,"error_code"?: string | null,"genre"?: string | null,"id"?: string,"input_tokens"?: number | null,"latency_ms"?: number | null,"model"?: string | null,"output_tokens"?: number | null,"project_id"?: string | null,"prompt_version"?: string,"provider"?: string | null,"request_id"?: string,"schema_version"?: string,"source_chars"?: never,"source_kind"?: string,"source_preview"?: never,"source_text"?: string,"status"?: string,"title"?: string,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "drama_analyses_project_owner_fk"
+      columns: ["project_id","user_id"]
+isOneToOne: false
+      referencedRelation: "projects"
+      referencedColumns: ["id","user_id"]
+    }
+                  ]
                 },"profiles": {
                   Row: {
                     "avatar_url": string | null,"created_at": string,"display_name": string | null,"email": string | null,"id": string,"updated_at": string

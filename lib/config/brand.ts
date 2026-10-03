@@ -15,5 +15,5 @@ export const brand = {
   headlineLines,
   seoTitle: "Production workspace for short drama",
   seoDescription:
-    "A workspace for creators, writers and studios making serialized short drama. Projects are live today; analysis, story and episode tools roll out in stages.",
+    "A workspace for creators, writers and studios making serialized short drama. Projects and the Drama Analyzer are live today; story and episode tools roll out in stages.",
 } as const;

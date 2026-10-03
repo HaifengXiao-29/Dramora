@@ -1,21 +1,46 @@
 import { BookOpen, ScanSearch } from "lucide-react";
 import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { AnalysisHistory } from "@/components/analyzer/analysis-history";
 import { ActionCard } from "@/components/dashboard/action-card";
 import { ComingSoon } from "@/components/dashboard/coming-soon";
+import { EmptyState } from "@/components/dashboard/empty-state";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { projectFormDefaults } from "@/components/projects/project-card";
 import { DeleteProjectDialog } from "@/components/projects/delete-project-dialog";
 import { EditProjectDialog } from "@/components/projects/edit-project-dialog";
 import { ProjectStatusBadge } from "@/components/projects/project-status-badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { requireUser } from "@/lib/auth/session";
+import { CREDIT_COSTS, formatCredits } from "@/lib/config/credits";
+import { listAnalyses, type AnalysisPage } from "@/lib/db/analyses";
 import { getProject, type Project } from "@/lib/db/projects";
 import { formatDateTime, formatRelativeDate } from "@/lib/format";
+import { logger } from "@/lib/logger";
 import { deleteProjectAction, updateProjectAction } from "@/lib/projects/actions";
 import { genreLabel, statusLabel } from "@/lib/projects/constants";
+
+const TABS = ["overview", "analyses", "story", "episodes"] as const;
+type Tab = (typeof TABS)[number];
+
+const ANALYZE_COST = `${formatCredits(CREDIT_COSTS.ANALYZE_DRAMA)} credits per analysis`;
+
+/** The analyzer, with this project preselected. */
+const analyzeHref = (projectId: string) => `/dashboard/analyzer?project=${encodeURIComponent(projectId)}`;
+
+/** This project's newest analyses (one bounded page), or null if they can't be loaded. */
+async function loadProjectAnalyses(projectId: string): Promise<AnalysisPage | null> {
+  try {
+    return await listAnalyses({ projectId });
+  } catch (error) {
+    logger.error("projects.analyses_failed", { projectId, error });
+    return null;
+  }
+}
 
 export async function generateMetadata(
   props: PageProps<"/dashboard/projects/[id]">,
@@ -27,7 +52,7 @@ export async function generateMetadata(
 
 export default async function ProjectPage(props: PageProps<"/dashboard/projects/[id]">) {
   await requireUser();
-  const { id } = await props.params;
+  const [{ id }, { tab }] = await Promise.all([props.params, props.searchParams]);
   // Memoized: generateMetadata above shares this query.
   const project = await getProject(id);
 
@@ -35,7 +60,11 @@ export default async function ProjectPage(props: PageProps<"/dashboard/projects/
     notFound();
   }
 
+  // Only after the project is known to be the user's (and the id valid).
+  const analyses = await loadProjectAnalyses(project.id);
   const genre = genreLabel(project.genre);
+  // ?tab=analyses opens a tab directly (e.g. links back from an analysis).
+  const initialTab: Tab = TABS.find((value) => value === tab) ?? "overview";
 
   return (
     <div className="space-y-8">
@@ -66,10 +95,10 @@ export default async function ProjectPage(props: PageProps<"/dashboard/projects/
         }
       />
 
-      <Tabs defaultValue="overview">
+      <Tabs defaultValue={initialTab}>
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="analysis">Analysis</TabsTrigger>
+          <TabsTrigger value="analyses">Analyses</TabsTrigger>
           <TabsTrigger value="story">Story</TabsTrigger>
           <TabsTrigger value="episodes">Episodes</TabsTrigger>
         </TabsList>
@@ -77,16 +106,8 @@ export default async function ProjectPage(props: PageProps<"/dashboard/projects/
         <TabsContent value="overview" className="mt-6">
           <ProjectOverview project={project} />
         </TabsContent>
-        <TabsContent value="analysis" className="mt-6">
-          <ComingSoon
-            title="Analysis"
-            description="Analyze reference dramas and keep the results with this project."
-            plannedItems={[
-              "Hook, conflict and story-structure breakdowns",
-              "Twists, cliffhangers and emotional beats",
-              "Reusable storytelling patterns",
-            ]}
-          />
+        <TabsContent value="analyses" className="mt-6">
+          <ProjectAnalyses project={project} page={analyses} />
         </TabsContent>
         <TabsContent value="story" className="mt-6">
           <ComingSoon
@@ -147,11 +168,10 @@ function ProjectOverview({ project }: { project: Project }) {
           </h2>
           <div className="grid gap-4 sm:grid-cols-2">
             <ActionCard
-              href="/dashboard/analyzer"
+              href={analyzeHref(project.id)}
               title="Analyze Drama"
-              description="Study a reference drama's hooks, twists and pacing."
+              description={`Study a reference drama's hooks, twists and pacing. ${ANALYZE_COST}.`}
               icon={ScanSearch}
-              comingSoon
             />
             <ActionCard
               href="/dashboard/stories"
@@ -180,5 +200,62 @@ function ProjectOverview({ project }: { project: Project }) {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+/**
+ * The project's analyses, newest first: the first page server-rendered, then
+ * "Load more" (filtered to this project), each linking to its report.
+ */
+function ProjectAnalyses({ project, page }: { project: Project; page: AnalysisPage | null }) {
+  const analyzeLink = (
+    <Button asChild>
+      <Link href={analyzeHref(project.id)}>
+        <ScanSearch aria-hidden="true" />
+        Analyze a drama for this project
+      </Link>
+    </Button>
+  );
+
+  return (
+    <section aria-labelledby="project-analyses-heading">
+      <Card className="shadow-xs">
+        <CardHeader>
+          <CardTitle>
+            <h2 id="project-analyses-heading">Analyses</h2>
+          </CardTitle>
+          <CardDescription>Reference dramas analyzed for this project, newest first.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {page === null ? (
+            <>
+              <p className="text-sm text-muted-foreground" role="alert">
+                We couldn&apos;t load this project&apos;s analyses. Please refresh to try again.
+              </p>
+              {analyzeLink}
+            </>
+          ) : page.items.length === 0 ? (
+            <EmptyState
+              icon={ScanSearch}
+              title="No analyses yet"
+              description={`Paste the script, transcript or synopsis of a drama you're studying and keep its analysis with this project. ${ANALYZE_COST}.`}
+              action={analyzeLink}
+            />
+          ) : (
+            <>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-sm text-muted-foreground">{ANALYZE_COST}, shown before you run it.</p>
+                {analyzeLink}
+              </div>
+              <AnalysisHistory
+                initialPage={page}
+                projectNames={{ [project.id]: project.name }}
+                projectId={project.id}
+              />
+            </>
+          )}
+        </CardContent>
+      </Card>
+    </section>
   );
 }

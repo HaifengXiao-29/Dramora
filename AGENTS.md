@@ -13,9 +13,9 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - Product spec and milestone plan: `PROJECT_SPEC.md`. Implement one milestone at a time.
 - Node 24 (`.nvmrc`); Supabase libraries need Node >= 22.
 - Next.js 16: request interception lives in `proxy.ts` (not `middleware.ts`); `cookies()`, `params` and `searchParams` are async.
-- Query tables only through `lib/db/*` (server-only, user's RLS client), `lib/credits/*` or `lib/billing/*` (the only users of the service-role client). Take ownership from the session, never from input. RLS is the final authority.
-- Validate every server action input with Zod (`lib/validation/*`). Show users only messages from `lib/errors.ts` or `lib/credits/errors.ts`.
-- Schema changes go in a new file under `supabase/migrations/`, then `npm run db:types:local` (types/database.ts is generated — never hand-edit). Add RLS tests to `scripts/db/rls-test.sql` (credits: `scripts/db/credits-test.sql`).
+- Query tables only through `lib/db/*` (server-only, user's RLS client), `lib/credits/*`, `lib/billing/*` or `lib/analyzer/repository.ts` (the only users of the service-role client). Take ownership from the session, never from input. RLS is the final authority.
+- Validate every server action input with Zod (`lib/validation/*`). Show users only messages from `lib/errors.ts`, `lib/credits/errors.ts` or `lib/analyzer/errors.ts`.
+- Schema changes go in a new file under `supabase/migrations/`, then `npm run db:types:local` (types/database.ts is generated — never hand-edit). Add RLS tests to `scripts/db/rls-test.sql` (credits: `scripts/db/credits-test.sql`; analyses: `scripts/db/analyzer-test.sql`).
 - Next.js memoizes identical GET fetches within one render: a Supabase read after a write in the same request must opt out (`.abortSignal(new AbortController().signal)`), see `lib/db/credits.ts`.
 - Product name/copy only via `lib/config/brand.ts`; navigation only via `lib/config/navigation.ts`; plans via `lib/config/plans.ts`.
 - User feedback: `toast` from `sonner` for in-place actions; `withNotice()` + FlashToast after redirects. Never build buttons for unreleased features that appear to work — disable them or link to the placeholder page.
@@ -26,6 +26,11 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - Stripe calls go through `BillingGateway` (`lib/billing/stripe.ts` is the only `stripe` import). Never expose `STRIPE_SECRET_KEY`/`STRIPE_WEBHOOK_SECRET` (server-only modules) and never let users write billing tables.
 - Plan changes happen in the billing service (upgrade now via pending update, downgrade at period end via subscription schedule), never in the Billing Portal: never enable portal plan switching or immediate/prorated cancellation — refunded downgrades would let users farm upgrade credits. Upgrade credits must stay prorated like the charge.
 - Every user-triggered operation that calls Stripe must start its per-user operation first (`begin()` / `runExclusive()` in the billing service); operations that change Stripe state run under the lease lock and decide only on a fresh Stripe read with no pending update.
+- AI: application code depends only on the `AIProvider` interface (`lib/ai/provider.ts`, obtained via `getAIProvider()`); the provider SDK (`@anthropic-ai/sdk`) is imported only in `lib/ai/anthropic.ts`, and `ANTHROPIC_API_KEY`/AI config is read only in `lib/ai/config.ts` (server-only).
+- AI output is untrusted: validate it with its Zod schema (`lib/ai/schemas/*`) before persisting or rendering it; malformed output is never stored as a success. Bound every string/list in the schema.
+- Prompts live in `lib/ai/prompts/*` (never in UI or route code) and fence user-supplied text as data. Prompt and schema versions live in `lib/ai/operations.ts` — bump them whenever a prompt or schema changes; they are stored with every result.
+- AI model, token limits, timeouts, retries and costs come only from server config (`lib/ai/config.ts`, `lib/ai/operations.ts`, `lib/config/credits.ts`). Never let a client pick the model, provider, tokens, cost, amount or user id.
+- Every paid AI operation: claim the request idempotently (client `requestId`, unique per user) → deduct via the credit service with a stable reference (e.g. `analysis:{id}`) → generate → validate → save; on any failure first record it with a guarded `processing → failed` transition, then refund with the same reference (never refund a run that completed). Retries and the time budget belong to the service (adapters make no retries; the budget stays below the route's `maxDuration`). Interrupted runs must be recoverable (see `settleUnfinished()` in `lib/analyzer/service.ts`). Tests use `tests/support/fake-ai.ts`, never a real API key.
 - Before finishing: `npm run lint`, `npm run typecheck`, `npm test`, `npm run test:db`, `npm run build` (and `npm run test:integration` when the local stack is running).
 
 # Autonomous Milestone Execution

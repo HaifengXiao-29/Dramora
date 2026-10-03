@@ -38,14 +38,18 @@ function withStatuses(overrides: Partial<Record<StageId, StageStatus>>, fn: () =
   }
 }
 
+/** The release as of Milestone 5: Projects and the Drama Analyzer are live. */
 const TODAY: Partial<Record<StageId, StageStatus>> = {
   idea: "live",
-  analyze: "in_development",
+  analyze: "live",
   story: "planned",
   episodes: "planned",
   scenes: "planned",
   production: "planned",
 };
+
+/** Before the Analyzer shipped (Milestones 2–4): only the free Projects stage was live. */
+const PRE_ANALYZER: Partial<Record<StageId, StageStatus>> = { ...TODAY, analyze: "in_development" };
 
 describe("release status drift", () => {
   it("keeps the dashboard's coming-soon flags in sync with the stages", () => {
@@ -57,6 +61,14 @@ describe("release status drift", () => {
     if (stage("analyze").status === "live") return;
     const others = PIPELINE_ORDER.filter((id) => id !== "analyze" && stage(id).status === "in_development");
     expect(others).toEqual([]);
+  });
+
+  it("matches today's release: Projects and the Drama Analyzer are live", () => {
+    expect(PIPELINE_ORDER.map((id) => [id, stage(id).status])).toEqual(
+      PIPELINE_ORDER.map((id) => [id, TODAY[id]]),
+    );
+    expect(navItem("/dashboard/analyzer").comingSoon).toBeFalsy();
+    expect(navItem("/dashboard/stories").comingSoon).toBe(true);
   });
 
   it("lists every stage once, in pipeline order", () => {
@@ -104,6 +116,11 @@ describe("formatStageCost", () => {
     });
   });
 
+  it("states the live Analyzer's real cost and the rest as expected", () => {
+    expect(formatStageCost("analyze")).toBe(`${CREDIT_COSTS.ANALYZE_DRAMA} credits per analysis`);
+    expect(formatStageCost("story")).toBe(`Expected: ${CREDIT_COSTS.GENERATE_STORY} credits per story`);
+  });
+
   it("formats every stage from its config", () => {
     for (const id of PIPELINE_ORDER) {
       const { creditCost, costUnit, status } = stage(id);
@@ -120,23 +137,34 @@ describe("formatStageCost", () => {
 
 describe("isAnyCreditToolLive", () => {
   it("ignores free live stages", () => {
-    withStatuses(TODAY, () => expect(isAnyCreditToolLive()).toBe(false));
+    withStatuses(PRE_ANALYZER, () => expect(isAnyCreditToolLive()).toBe(false));
   });
 
   it("turns true when a paid stage ships", () => {
-    withStatuses({ ...TODAY, analyze: "live" }, () => expect(isAnyCreditToolLive()).toBe(true));
+    withStatuses({ ...PRE_ANALYZER, analyze: "live" }, () => expect(isAnyCreditToolLive()).toBe(true));
+  });
+
+  it("is true now that the Drama Analyzer is live", () => {
+    expect(isAnyCreditToolLive()).toBe(true);
   });
 });
 
 describe("toolsByStatus", () => {
   it("names each tool once, in pipeline order", () => {
     withStatuses(TODAY, () => {
-      expect(toolsByStatus("live")).toEqual([STAGES.idea.tool]);
-      expect(toolsByStatus("in_development")).toEqual([STAGES.analyze.tool]);
+      expect(toolsByStatus("live")).toEqual([STAGES.idea.tool, STAGES.analyze.tool]);
+      expect(toolsByStatus("in_development")).toEqual([]);
       // Story + Episodes share one tool, as do Scenes + Production.
       expect(STAGES.episodes.tool).toBe(STAGES.story.tool);
       expect(STAGES.production.tool).toBe(STAGES.scenes.tool);
       expect(toolsByStatus("planned")).toEqual([STAGES.story.tool, STAGES.scenes.tool]);
+    });
+  });
+
+  it("listed the Analyzer as in development before it shipped", () => {
+    withStatuses(PRE_ANALYZER, () => {
+      expect(toolsByStatus("live")).toEqual([STAGES.idea.tool]);
+      expect(toolsByStatus("in_development")).toEqual([STAGES.analyze.tool]);
     });
   });
 
@@ -155,10 +183,20 @@ describe("toolsByStatus", () => {
 
 describe("describeCreditCosts", () => {
   it("states unshipped costs as expected, from config", () => {
-    withStatuses(TODAY, () => {
+    withStatuses(PRE_ANALYZER, () => {
       const text = describeCreditCosts();
       expect(text).toContain(`Expected costs: ${CREDIT_COSTS.ANALYZE_DRAMA} per analysis`);
       expect(text).toContain("may change before each tool launches");
+    });
+  });
+
+  it("states today's costs: the Analyzer as a fact, the rest as expected", () => {
+    withStatuses(TODAY, () => {
+      expect(describeCreditCosts()).toBe(
+        `The Drama Analyzer costs ${CREDIT_COSTS.ANALYZE_DRAMA} credits per analysis. ` +
+          `Expected costs: ${CREDIT_COSTS.GENERATE_STORY} per story, ${CREDIT_COSTS.GENERATE_EPISODE_OUTLINE} per 10-episode outline ` +
+          `and ${CREDIT_COSTS.GENERATE_EPISODE_SCRIPT} per episode script — they may change before each tool launches.`,
+      );
     });
   });
 

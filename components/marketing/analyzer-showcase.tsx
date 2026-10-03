@@ -1,59 +1,73 @@
 import { Container } from "@/components/layout/container";
-import { ConceptFrame } from "@/components/marketing/kit/concept-frame";
+import { LiveFrame } from "@/components/marketing/kit/live-frame";
 import { SlugRow } from "@/components/marketing/kit/slug-row";
 import { StatusChip } from "@/components/marketing/kit/status-chip";
 import { REFERENCE_DRAMA } from "@/components/marketing/sample-production";
-import { STAGES, STAGE_STATUS_LABEL, formatStageCost, isLive, statusVerb } from "@/lib/config/release";
+import { ANALYZER_LIMITS, sourceKindLabel } from "@/lib/config/analyzer";
+import { formatCredits } from "@/lib/config/credits";
+import { STAGES, formatStageCost, statusVerb } from "@/lib/config/release";
+import { genreLabel } from "@/lib/projects/constants";
 import { cn } from "@/lib/utils";
 
 const ANALYZE = STAGES.analyze;
 const ANALYSIS = REFERENCE_DRAMA.analysis;
 
+/**
+ * This section draws the real Analyzer in a LiveFrame, so it may only render
+ * while the stage is live: if the status ever changes, typecheck fails here
+ * until the showcase goes back to a ConceptFrame.
+ */
+const STATUS = ANALYZE.status satisfies "live";
+
+/** Overview of the fictional sample report (data in sample-production.ts). */
+const OVERVIEW = {
+  sourceKind: sourceKindLabel(REFERENCE_DRAMA.analysis.overview.sourceKind),
+  genre: genreLabel(REFERENCE_DRAMA.analysis.overview.genre),
+  premise: REFERENCE_DRAMA.analysis.overview.premise,
+};
+
 const SPEC = [
-  { term: "Input", detail: "Pasted text only — no links, scraping or video uploads." },
-  { term: "Output", detail: "Hook · Structure · Characters · Conflict · Pacing · Retention · Weak spots" },
-  { term: "Cost", detail: formatStageCost("analyze") },
+  {
+    term: "Input",
+    detail: `Pasted text, ${ANALYZER_LIMITS.sourceMin.toLocaleString("en-US")}–${ANALYZER_LIMITS.sourceMax.toLocaleString("en-US")} characters — no links, scraping or video uploads.`,
+  },
+  {
+    term: "Output",
+    detail:
+      "Overview · Structure · Characters · Retention · Pacing · Short-drama elements · Emotional beats · Patterns · Weak spots",
+  },
+  { term: "Cost", detail: `${formatStageCost("analyze")}, shown before you run it. Refunded if an analysis fails.` },
 ];
 
-/** Below xl the paper shows a 6-line excerpt: it drops the first line no margin note marks. */
-const EXCERPT_SKIP = REFERENCE_DRAMA.transcript.findIndex((line) => line.bracket === null);
-
-/** Transcript lines with the speaker split out and where each margin bracket opens and closes. */
-const TRANSCRIPT = REFERENCE_DRAMA.transcript.map((line, index, lines) => {
-  const dialogue = /^([A-Z][A-Z .'-]*): (.+)$/.exec(line.text);
-  return {
-    time: line.time,
-    bracket: line.bracket,
-    speaker: dialogue ? dialogue[1] : null,
-    text: dialogue ? dialogue[2] : line.text,
-    opens: line.bracket !== null && lines[index - 1]?.bracket !== line.bracket,
-    closes: line.bracket !== null && lines[index + 1]?.bracket !== line.bracket,
-    inExcerpt: index !== EXCERPT_SKIP,
-    /** Phones show only the marked lines (hook, twist, cliffhanger). */
-    marked: line.bracket !== null,
-  };
-});
+/*
+ * Inside the light "app" island, secondary text is the app foreground at 70%
+ * (as in live-today.tsx) to keep mockup text above the page's contrast floor.
+ */
+const ISLAND_LABEL = "text-[11px] leading-4 font-medium tracking-[0.06em] text-app-foreground/70 uppercase";
+const ISLAND_SECONDARY = "text-app-foreground/70";
+const ISLAND_PILL = "inline-flex h-6 items-center rounded-full bg-app-muted px-2.5 text-xs font-medium whitespace-nowrap";
 
 /**
- * SC. 04 — the Drama Analyzer: a pasted transcript of a fictional reference
- * drama on script paper, marked up in the margin, beside the analysis it is
- * designed to produce. A concept preview whose status, tool name, verb and
- * cost come from lib/config/release.ts.
+ * SC. 04 — the Drama Analyzer, live: a simplified rendering of the real
+ * analysis report for a fictional reference drama, in a LiveFrame. Status,
+ * tool name, verb and cost come from lib/config/release.ts; input limits from
+ * lib/config/analyzer.ts.
  */
 export function AnalyzerShowcase() {
   return (
     <section id="analyzer" aria-labelledby="analyzer-heading" className="scroll-mt-20 border-t py-16 md:py-24 lg:py-28">
       <Container className="grid gap-y-10 md:gap-y-12 lg:grid-cols-12 lg:gap-x-8">
         <div className="min-w-0 lg:col-span-4">
-          <SlugRow name={ANALYZE.name} aside={<StatusChip status={ANALYZE.status} />} />
+          <SlugRow name={ANALYZE.name} aside={<StatusChip status={STATUS} />} />
           <h2 id="analyzer-heading" className="mt-6 type-display-l">
             Study why a short drama holds attention.
           </h2>
           <p className="mt-6 max-w-[56ch] text-base leading-[1.6] text-muted-foreground">
-            {`Paste the script, transcript or synopsis of a short drama you're studying — or your own draft. The ${ANALYZE.tool} ${statusVerb(ANALYZE.status)} break it into hook, premise, characters, conflict, structure, twists, cliffhangers, emotional beats, pacing and likely retention mechanisms.`}
+            {`Paste the script, transcript or synopsis of a short drama you're studying — or your own draft. The ${ANALYZE.tool} ${statusVerb(STATUS)} break it into hook, premise, characters, conflict, structure, twists, cliffhangers, emotional beats, pacing and likely retention mechanisms.`}
           </p>
           <p className="mt-4 max-w-[56ch] text-base leading-[1.6] text-muted-foreground">
-            {`It ${isLive("analyze") ? "reports" : "is designed to report"} interpretation, not scores — “a likely retention mechanism is…”, never a virality number.`}
+            It reports interpretation, not scores — “a likely retention mechanism is…”, never a virality number. Each
+            analysis is saved to your history, and to a project if you choose one.
           </p>
           <dl className="mt-6 border-b sm:mt-8">
             {SPEC.map((row) => (
@@ -68,152 +82,83 @@ export function AnalyzerShowcase() {
           </dl>
         </div>
 
-        <ConceptFrame
-          status={ANALYZE.status}
-          meta="Source · Analysis"
-          caption={`Design concept — the ${ANALYZE.tool} is ${STAGE_STATUS_LABEL[ANALYZE.status].toLowerCase()}. The sample drama and analysis are fictional.`}
-          className="lg:col-span-8"
-        >
-          <div className="grid xl:grid-cols-[5fr_7fr]">
-            <div className="min-w-0 p-3 sm:p-5 xl:p-4">
-              <SourcePaper />
-            </div>
-            <Readout />
-          </div>
-        </ConceptFrame>
+        <div className="min-w-0 lg:col-span-8">
+          <LiveFrame
+            label="Simplified view"
+            caption={`Simplified rendering of the live ${ANALYZE.tool} report. The sample drama and its analysis are fictional.`}
+          >
+            <Report />
+          </LiveFrame>
+        </div>
       </Container>
     </section>
   );
 }
 
 /**
- * The pasted transcript on script paper: timecodes in the left column,
- * paper-muted brackets in the right margin marking the hook, twist and
- * cliffhanger (label above each bracket; the bracket lines are decorative).
+ * The analysis report, simplified: its header (title, source, genre, cost,
+ * status), then the overview and opening hook, the story structure (from sm),
+ * retention and emotional beats. The sections it leaves out are named in the
+ * last line.
  */
-function SourcePaper() {
+function Report() {
   return (
-    <div className="min-w-0 rounded-sm bg-paper px-4 py-5 text-paper-foreground type-script sm:px-6 sm:py-6 xl:h-full xl:px-4 xl:py-5">
-      <p className="border-b border-paper-line pb-3 text-paper-muted">
-        <span className="font-medium">SOURCE</span> · pasted transcript ·{" "}
-        <span className="text-paper-foreground">{REFERENCE_DRAMA.title}</span>
-      </p>
-      <ol className="mt-2">
-        {TRANSCRIPT.map((line) => {
-          const row = line.opens ? "row-start-2" : "row-start-1";
-          return (
-            <li
-              key={line.time}
-              className={cn(
-                "grid grid-cols-[2.25rem_minmax(0,1fr)_0.375rem] gap-x-2 sm:grid-cols-[2.5rem_minmax(0,1fr)_0.375rem] sm:gap-x-3 xl:grid-cols-[2.25rem_minmax(0,1fr)_0.375rem] xl:gap-x-2",
-                !line.inExcerpt && "hidden xl:grid",
-                line.inExcerpt && !line.marked && "max-sm:hidden",
-              )}
-            >
-              {line.opens ? (
-                <p className="col-span-2 col-start-1 row-start-1 pt-1 text-right text-paper-muted type-chip">
-                  {line.bracket}
-                </p>
-              ) : null}
-              <span className={cn("col-start-1 py-1 text-paper-muted tabular-nums", row)}>{line.time}</span>
-              <p className={cn("col-start-2 min-w-0 py-1", row)}>
-                {line.speaker ? (
-                  <>
-                    <span className="font-medium">{line.speaker}:</span> {line.text}
-                  </>
-                ) : (
-                  line.text
-                )}
-              </p>
-              {line.bracket ? (
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "col-start-3 row-start-1 border-r border-paper-muted",
-                    line.opens && "row-span-2 mt-3 border-t",
-                    line.closes && "mb-2 border-b",
-                  )}
-                />
-              ) : null}
-            </li>
-          );
-        })}
-      </ol>
-    </div>
-  );
-}
+    <div className="min-w-0">
+      <div className="flex items-start justify-between gap-3 border-b border-app-border p-3 sm:p-4">
+        <div className="min-w-0">
+          <p className="text-sm font-semibold">{REFERENCE_DRAMA.title}</p>
+          <p className={cn("mt-0.5 text-xs leading-[1.5]", ISLAND_SECONDARY)}>
+            {OVERVIEW.sourceKind} · {OVERVIEW.genre} · {formatCredits(ANALYZE.creditCost)} credits
+          </p>
+        </div>
+        <span className={ISLAND_PILL}>Completed</span>
+      </div>
 
-/**
- * The analysis readout. One column beside the paper from xl; two columns
- * below it (hook, structure and weak spot full width); on phones only hook,
- * retention and emotional beats, with the rest named in one line.
- */
-function Readout() {
-  return (
-    <div className="min-w-0 px-3 pt-1 pb-4 sm:px-5 sm:pb-6 xl:border-l xl:p-6 xl:pt-4">
-      <dl className="grid gap-y-5 md:grid-cols-2 md:gap-x-8 xl:grid-cols-1">
-        <ReadoutItem label="Hook" className="md:col-span-2 xl:col-span-1">
+      <dl className="grid md:grid-cols-2">
+        <ReportItem label="Overview">{OVERVIEW.premise}</ReportItem>
+
+        <ReportItem label="Opening hook" className="md:border-l">
           {ANALYSIS.hook}
-        </ReadoutItem>
+        </ReportItem>
 
-        <ReadoutItem label="Structure" className="hidden md:col-span-2 md:block xl:col-span-1">
-          <ol className="relative grid grid-cols-6 pt-1 before:absolute before:inset-x-[8.333%] before:top-2 before:border-t before:border-line-strong">
+        <ReportItem label="Story structure" className="max-sm:hidden md:col-span-2">
+          <ol className="relative grid grid-cols-6 pt-1 before:absolute before:inset-x-[8.333%] before:top-2 before:border-t before:border-app-border">
             {ANALYSIS.structure.map((marker) => (
               <li key={marker} className="relative flex min-w-0 flex-col items-center px-0.5 text-center">
-                <span aria-hidden="true" className="h-2 w-px bg-muted-foreground" />
-                <span className="mt-2 text-balance text-muted-foreground type-meta">{marker}</span>
+                <span aria-hidden="true" className="h-2 w-px bg-app-foreground/40" />
+                <span className={cn("mt-2 text-xs leading-[1.35] text-balance", ISLAND_SECONDARY)}>{marker}</span>
               </li>
             ))}
           </ol>
-        </ReadoutItem>
+        </ReportItem>
 
-        <ReadoutItem label="Characters" className="hidden md:block">
-          <ul className="space-y-1">
-            {ANALYSIS.characters.map((entry) => {
-              const [name, ...description] = entry.split(" — ");
-              return (
-                <li key={entry}>
-                  <span className="font-medium">{name}</span>
-                  <span className="text-muted-foreground"> — {description.join(" — ")}</span>
-                </li>
-              );
-            })}
-          </ul>
-        </ReadoutItem>
+        <ReportItem label="Retention">{ANALYSIS.retention}</ReportItem>
 
-        <ReadoutItem label="Pacing" className="hidden md:block">
-          {ANALYSIS.pacing}
-        </ReadoutItem>
-
-        <ReadoutItem label="Retention">{ANALYSIS.retention}</ReadoutItem>
-
-        <ReadoutItem label="Emotional beats">
+        <ReportItem label="Emotional beats" className="md:border-l">
           <ol className="flex flex-wrap items-center gap-y-2">
             {ANALYSIS.emotionalBeats.map((beat, index) => (
               <li key={beat} className="flex items-center">
-                <span className="inline-flex h-6 items-center rounded-sm border px-2 text-foreground type-meta">
-                  {beat}
-                </span>
+                <span className={ISLAND_PILL}>{beat}</span>
                 {index < ANALYSIS.emotionalBeats.length - 1 ? (
-                  <span aria-hidden="true" className="px-1.5 text-faint type-meta">
+                  <span aria-hidden="true" className={cn("px-1.5 text-xs", ISLAND_SECONDARY)}>
                     →
                   </span>
                 ) : null}
               </li>
             ))}
           </ol>
-        </ReadoutItem>
-
-        <ReadoutItem label="Weak spot" className="hidden md:col-span-2 md:block xl:col-span-1">
-          {ANALYSIS.weakSpot}
-        </ReadoutItem>
+        </ReportItem>
       </dl>
-      <p className="mt-5 text-faint type-meta md:hidden">+ Structure · Characters · Pacing · Weak spots</p>
+
+      <p className={cn("border-t border-app-border px-3 py-2.5 text-xs leading-[1.5] sm:px-4", ISLAND_SECONDARY)}>
+        + <span className="sm:hidden">Story structure · </span>Characters · Pacing · Short-drama elements · Reusable
+        patterns · Weak spots
+      </p>
     </div>
   );
 }
 
-function ReadoutItem({
+function ReportItem({
   label,
   className,
   children,
@@ -223,9 +168,9 @@ function ReadoutItem({
   children: React.ReactNode;
 }) {
   return (
-    <div className={cn("min-w-0 border-t pt-3", className)}>
-      <dt className="text-faint type-label">{label}</dt>
-      <dd className="mt-2 text-sm leading-[1.5] text-foreground">{children}</dd>
+    <div className={cn("min-w-0 border-t border-app-border p-3 first:border-t-0 sm:p-4 md:[&:nth-child(2)]:border-t-0", className)}>
+      <dt className={ISLAND_LABEL}>{label}</dt>
+      <dd className="mt-1.5 text-sm leading-[1.5]">{children}</dd>
     </div>
   );
 }

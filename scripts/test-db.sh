@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Applies all migrations to a throwaway local PostgreSQL cluster and runs the
-# database test suites (RLS, credits, billing, and their concurrency tests). Requires PostgreSQL client/server binaries (initdb, pg_ctl,
+# database test suites (RLS, credits, billing, analyzer, and the concurrency
+# tests). Requires PostgreSQL client/server binaries (initdb, pg_ctl,
 # psql) on PATH — e.g. `brew install postgresql@17`. No Docker required.
 #
 # Usage: npm run test:db
@@ -65,6 +66,7 @@ run_suite() {
 run_suite "Running RLS tests" "$ROOT/scripts/db/rls-test.sql"
 run_suite "Running credit tests" "$ROOT/scripts/db/credits-test.sql"
 run_suite "Running billing tests" "$ROOT/scripts/db/billing-test.sql"
+run_suite "Running analyzer tests" "$ROOT/scripts/db/analyzer-test.sql"
 
 echo "Running credit concurrency tests"
 PSQL_ARGS="${PSQL[*]}" bash "$ROOT/scripts/db/credits-concurrency.sh"

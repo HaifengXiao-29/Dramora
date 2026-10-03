@@ -59,7 +59,7 @@ export default async function CreditsPage() {
               </>
             }
             icon={Coins}
-            footer="Credits are used for AI analysis and generation as those features launch."
+            footer="Credits pay for AI tools such as the Drama Analyzer. Failed runs are refunded automatically."
           />
           <StatCard
             label="Total received"

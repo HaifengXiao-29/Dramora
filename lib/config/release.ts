@@ -57,7 +57,7 @@ export const STAGES = {
     number: "02",
     name: "Analyze",
     tool: "Drama Analyzer",
-    status: "in_development",
+    status: "live",
     creditCost: CREDIT_COSTS.ANALYZE_DRAMA,
     costUnit: "per analysis",
     title: "Study a drama that works",
@@ -144,9 +144,9 @@ export function joinWithAnd(items: string[]): string {
 
 /**
  * How credit costs stand, for the FAQ: live tools' costs as facts, unshipped
- * ones as expectations. e.g. "Expected costs: 10 per analysis, 15 per story,
- * 20 per 10-episode outline and 10 per episode script — they may change
- * before each tool launches."
+ * ones as expectations. e.g. "The Drama Analyzer costs 10 credits per
+ * analysis. Expected costs: 15 per story, 20 per 10-episode outline and 10 per
+ * episode script — they may change before each tool launches."
  */
 export function describeCreditCosts(): string {
   const paid = PIPELINE_ORDER.map((id) => STAGES[id] as Stage).filter(

@@ -17,7 +17,7 @@ const MICROCOPY = `${getPlan("free").name} plan · ${formatCredits(FREE_SIGNUP_C
  * primary action, the six-stage pipeline strip (inside the first viewport on
  * phones and desktop) and the concept board. Fully static.
  */
-/** e.g. "Live today: Projects · In development: Drama Analyzer" (from lib/config/release.ts). */
+/** e.g. "Live today: Projects, Drama Analyzer" (from lib/config/release.ts). */
 const LIVE_TODAY = [
   `Live today: ${toolsByStatus("live").join(", ")}`,
   toolsByStatus("in_development").length > 0 ? `In development: ${toolsByStatus("in_development").join(", ")}` : null,

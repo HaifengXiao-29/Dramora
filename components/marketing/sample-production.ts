@@ -143,6 +143,12 @@ export const REFERENCE_DRAMA = {
     { time: "1:18", text: "THEO: Hello, Nora.", bracket: "CLIFFHANGER" },
   ],
   analysis: {
+    overview: {
+      sourceKind: "transcript",
+      genre: "romance",
+      premise:
+        "A courier signs a stranger's marriage contract to clear her father's debt — then finds her ex-fiancé waiting in the car.",
+    },
     hook: "The opening appears to rely on a forced deal in the first line: she is cornered before we learn her name.",
     structure: ["Setup", "Inciting incident", "Rising action", "Turning point", "Climax", "Ending"],
     characters: [

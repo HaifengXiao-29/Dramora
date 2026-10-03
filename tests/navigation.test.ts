@@ -26,6 +26,10 @@ describe("getBreadcrumbs", () => {
       [{ label: "Projects", href: "/dashboard/projects" }, { label: "New project" }],
     ],
     [
+      "/dashboard/analyzer/3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b",
+      [{ label: "Analyzer", href: "/dashboard/analyzer" }, { label: "Analysis" }],
+    ],
+    [
       "/dashboard/projects/3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b",
       [{ label: "Projects", href: "/dashboard/projects" }, { label: "Project details" }],
     ],

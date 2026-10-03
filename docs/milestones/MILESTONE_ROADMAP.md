@@ -98,6 +98,9 @@ is documented in README.md ("Billing (Stripe)").
 
 ## M5 — AI Drama Analyzer
 
+Status: COMPLETE — verified with a fake AI provider; the first real Claude run
+needs `ANTHROPIC_API_KEY` (see README.md, "AI Drama Analyzer").
+
 Specification:
 
 `docs/milestones/M5-ai-analyzer.md`
