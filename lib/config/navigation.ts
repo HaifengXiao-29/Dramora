@@ -47,6 +47,14 @@ export type Breadcrumb = { label: string; href?: string };
  * The last crumb is the current page and has no href.
  */
 export function getBreadcrumbs(pathname: string): Breadcrumb[] {
+  // Checkout return pages live outside /dashboard but belong to Billing.
+  if (pathname.startsWith("/billing/")) {
+    return [
+      { label: "Billing", href: "/dashboard/billing" },
+      { label: pathname.startsWith("/billing/success") ? "Checkout complete" : "Checkout canceled" },
+    ];
+  }
+
   const section = [...DASHBOARD_NAV]
     .reverse()
     .find((item) => isNavItemActive(pathname, item));

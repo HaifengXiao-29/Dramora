@@ -6,10 +6,10 @@ A SaaS that helps short-form creators analyze what makes short dramas work and
 turn their own ideas into structured, episodic stories. The long-term product
 vision and architecture are described in [`PROJECT_SPEC.md`](./PROJECT_SPEC.md).
 
-> **Status:** Milestone 3 — Credits. Authentication, the application shell,
-> projects, profile settings and the credit system (balance, ledger, history)
-> work today. AI features and paid billing are planned for later milestones and
-> are clearly marked "Coming soon" in the app.
+> **Status:** Milestone 4 — Stripe billing. Authentication, the application
+> shell, projects, profile settings, credits and Stripe subscriptions (Checkout,
+> Billing Portal, webhooks, monthly credit grants) work today. AI features are
+> planned for later milestones and are clearly marked "Coming soon" in the app.
 
 ### Branding
 
@@ -62,7 +62,11 @@ Then fill in `.env.local` (see below) and apply the database migration.
 | `NEXT_PUBLIC_SUPABASE_URL`      | Yes      | Yes                | Your Supabase project URL, e.g. `https://abcd1234.supabase.co`. |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Yes      | Yes                | The project's public client key — the legacy **anon** key or the newer **publishable** key (`sb_publishable_…`). Safe to expose: all data access is enforced by Row Level Security. |
 | `SUPABASE_SERVICE_ROLE_KEY`     | Yes      | **Never**          | Secret key that bypasses RLS. Used **only** by the credit service (`lib/credits/service.ts`) to call the credit database functions. Without it the app runs but shows credits as unavailable. Never prefix it with `NEXT_PUBLIC_`. Local stack: `npx supabase status` → `SERVICE_ROLE_KEY`. |
-| `NEXT_PUBLIC_APP_URL`           | Prod     | Yes                | Public base URL of the app, used to build links in auth emails. Defaults to `http://localhost:3000`. **Must be set in production.** |
+| `NEXT_PUBLIC_APP_URL`           | Prod     | Yes                | Public base URL of the app, used to build links in auth emails and Stripe return URLs. Defaults to `http://localhost:3000`. **Must be set in production.** |
+| `STRIPE_SECRET_KEY`             | Billing  | **Never**          | Stripe secret key (`sk_test_…` in development). Without it, paid plans show as unavailable. |
+| `STRIPE_WEBHOOK_SECRET`         | Billing  | **Never**          | Webhook signing secret (`whsec_…`) from `stripe listen` or the Dashboard endpoint. |
+| `STRIPE_CREATOR_PRICE_ID` / `STRIPE_PRO_PRICE_ID` / `STRIPE_STUDIO_PRICE_ID` | Billing | No (server-only) | Stripe Price IDs for the paid plans (`npm run stripe:setup` prints them). |
+| `STRIPE_PORTAL_CONFIGURATION_ID` | Billing | No (server-only)   | Billing Portal configuration (`bpc_…`) from `npm run stripe:setup`. Required: the app verifies in Stripe that plan switching is off and cancellation is at period end before opening the portal. |
 
 If the Supabase variables are missing, the app still runs: public pages work,
 the dashboard redirects to `/login`, and the auth pages explain what to
@@ -190,6 +194,131 @@ tests, e.g. two simultaneous 80-credit deductions on 100 credits → exactly one
 succeeds, balance 20), `npm test` (service validation and error mapping) and
 `npm run test:integration` (real stack over HTTP).
 
+## Billing (Stripe)
+
+Paid plans are Stripe subscriptions. Stripe is authoritative for customers,
+subscriptions, prices, periods and payment state; the app keeps a synchronized
+copy (`subscriptions`) so pages never call Stripe on load, and grants credits
+through the existing credit service.
+
+```text
+Stripe ─▶ /api/stripe/webhook ─▶ billing service ─▶ subscriptions (synced copy)
+                                              └──▶ credit service ─▶ credit ledger
+Browser ─▶ server action (plan key only) ─▶ billing service ─▶ Stripe Checkout / subscription
+                                                              updates & schedules / Billing Portal
+```
+
+**Tables** (`supabase/migrations/20261004120000_billing.sql`, server-only writes):
+`stripe_customers` (one customer per user, unique both ways), `subscriptions`
+(synced snapshots; kept after cancellation; users can read their own plan and
+status but not Stripe ids), `stripe_webhook_events` (durable event log with
+a processing claim) and `billing_rate_limits` (per-user cooldowns for actions
+that call Stripe).
+
+**Plans.** `lib/config/plans.ts` defines each paid plan and the env var holding
+its Stripe Price ID; credits come from `lib/config/credits.ts`. The browser only
+ever sends a plan key (`creator`, `pro`, `studio`). `lib/billing/plans.ts` is
+the single resolver between plan keys, Price IDs and credits. Before Checkout,
+the server also checks in Stripe that the price is active, monthly, USD, the
+plan's exact amount and in the right mode (test/live).
+
+### Behavior
+
+| Situation | What happens |
+| --- | --- |
+| **Monthly credits** | Granted only from `invoice.paid` for `subscription_create` / `subscription_cycle` invoices: the plan's monthly allowance, reference `stripe:invoice:{id}:credits`. Checkout and subscription events never grant, so the first period is granted exactly once. |
+| **Upgrade** (e.g. Creator → Pro) | Applies immediately. Stripe invoices the prorated difference right away, and the change only takes effect once that invoice is paid (if the card needs authentication or fails, the user is sent to Stripe's invoice page; nothing changes until it's paid). The paid `subscription_update` invoice grants the extra allowance **prorated like the charge**: `floor((new − previous monthly credits) × charge ÷ new monthly price)`, reference `stripe:invoice:{id}:upgrade-credits`. An upgrade the day before renewal therefore costs and grants almost nothing. |
+| **Downgrade** (e.g. Pro → Creator) | Scheduled for the end of the period with a Stripe subscription schedule (no proration, no refund). Shown as "Changes to Creator on …"; "Keep Pro" undoes it, and upgrading or canceling replaces it. No credits are removed; the next period bills and grants Creator. |
+| **Cancellation** | In the app, after a confirmation dialog: at period end, no refund ("Your subscription will cancel on …"), removing any scheduled downgrade. "Keep subscription" undoes it. When Stripe ends the subscription it becomes `canceled`; the record and all credits are kept. |
+| **Payment failure** | The subscription follows Stripe's status (`past_due`, `unpaid`, …); billing shows a warning with "Update payment method". No credits are granted for unpaid invoices and none are removed. |
+| **Checkout success page** | Never grants anything. It syncs the user's own checkout session (state only) and waits for the webhook. |
+| **Unknown price** | No credits. The event is recorded as `failed` with a diagnostic and Stripe retries it; once configuration is fixed, the retry applies exactly once. |
+
+**Why plan changes don't use the Billing Portal.** The portal can only schedule
+a downgrade for period end between prices of the *same product*, and allows
+only one monthly price per product — so with one product per plan, portal
+downgrades would apply immediately and refund unused time to the customer's
+balance, which could then pay for the next upgrade and earn upgrade credits
+again. Plan changes are therefore done by the billing service (upgrade:
+`subscriptions.update` with `proration_behavior=always_invoice` and
+`payment_behavior=pending_if_incomplete`; downgrade: a subscription schedule).
+Cancellation is done in the app too (so a scheduled downgrade is never dropped
+behind the user's back). The portal (configuration from `npm run stripe:setup`)
+handles payment methods, billing details and invoices; plan switching is
+disabled there, cancellation (if enabled) must be at period end, and the app
+checks those settings in Stripe before opening it. Before deciding a plan
+change or cancellation, the app voids any unpaid pending upgrade invoice and
+re-reads the subscription, so the decision is never made on a price that can
+still change. Staff changes made directly in the Stripe Dashboard are trusted
+and bypass these rules.
+
+**Rate limits and locks.** Every user-triggered operation that calls Stripe
+(checkout, portal, plan changes, cancel/resume, success-page sync, "Refresh
+status") first starts a per-user operation atomically in the database
+(`billing_rate_limits`): a cooldown, so a user can't exhaust the account-wide
+Stripe rate limit, and — for operations that change Stripe state (checkout and
+subscription changes) — a lease lock held until the operation finishes, so two
+of them never interleave (e.g. one payable Checkout Session at a time). A
+locked operation must make its first Stripe write within 60 s of a 180 s lease.
+For defense in depth, also enable **Settings → Checkout → "Limit customers to
+one subscription"** in Stripe.
+
+### Webhook idempotency
+
+Stripe may deliver an event more than once, even concurrently. Each event is
+**claimed** in `stripe_webhook_events` (unique event id + row lock + a 5-minute
+lease): the first delivery processes it; concurrent duplicates get `409` (so
+Stripe retries later instead of being told "done"); later duplicates get `200`.
+An event is marked `processed` only after every effect succeeded; failures are
+recorded and retried. Every effect is itself idempotent — subscriptions are
+upserted by Stripe id from a fresh fetch (so delivery order doesn't matter, and
+an older snapshot never overwrites a newer one), and credit grants use
+deterministic references in the credit ledger.
+
+**Recovery:** "Refresh status" on the billing page re-syncs the user's
+subscriptions from Stripe and re-applies grants for their latest paid invoices
+(at most once every 30 seconds per user; can never double-grant).
+
+**Changing a plan's price** creates a new Stripe price; existing subscribers on
+the old price are then unrecognized (no credits, "couldn't match your
+subscription to a plan"). Migrate them to the new price in Stripe first — this
+milestone supports one price per plan.
+
+### Test-mode setup
+
+1. Create a Stripe account and switch the Dashboard to **test mode**.
+2. **Developers → API keys:** put the secret key (`sk_test_…`) in `.env.local` as `STRIPE_SECRET_KEY`.
+3. Create the products, monthly prices and portal configuration:
+   ```bash
+   npm run stripe:setup
+   ```
+   Copy the printed `STRIPE_*_PRICE_ID` and `STRIPE_PORTAL_CONFIGURATION_ID` lines into `.env.local`.
+4. Forward webhooks to your dev server with the [Stripe CLI](https://docs.stripe.com/stripe-cli):
+   ```bash
+   stripe login
+   ```
+   ```bash
+   stripe listen --forward-to localhost:3000/api/stripe/webhook
+   ```
+   Put the `whsec_…` secret it prints in `.env.local` as `STRIPE_WEBHOOK_SECRET`, then restart `npm run dev`.
+5. On **Billing**, choose a plan and pay with test card `4242 4242 4242 4242` (any future date, any CVC).
+   Use `4000 0000 0000 0341` to test a failed renewal payment, `4000 0025 0000 3155` to test an upgrade
+   that needs authentication, and [test clocks](https://docs.stripe.com/billing/testing/test-clocks) to
+   advance to the next billing period (e.g. to see a scheduled downgrade take effect).
+
+> `stripe trigger invoice.paid` creates its own prices, which this app doesn't
+> know — such events are correctly recorded as failed and grant nothing. Test
+> credit grants with real test-mode checkouts and renewals instead.
+
+**Production:** add an endpoint `https://<your-domain>/api/stripe/webhook` in
+Stripe (Developers → Webhooks) with the events `checkout.session.completed`,
+`customer.subscription.created`, `customer.subscription.updated`,
+`customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed` and
+`subscription_schedule.created` / `.updated` / `.released` / `.canceled` /
+`.completed` / `.aborted` (scheduled downgrades);
+use its signing secret as `STRIPE_WEBHOOK_SECRET`. Run `npm run stripe:setup`
+with the live key (`--live`) and set the live price/portal ids in Vercel.
+
 ## Development
 
 ```bash
@@ -204,10 +333,11 @@ Open [http://localhost:3000](http://localhost:3000).
 | `npm run dev`        | Start the dev server. |
 | `npm run lint`       | ESLint. |
 | `npm run typecheck`  | Generate Next.js route types, then `tsc --noEmit`. |
-| `npm test`           | Unit tests (Vitest): validation, redirect safety, env handling, navigation, date formatting, credit service (validation, error mapping, logging, pagination). |
+| `npm test`           | Unit tests (Vitest): validation, redirects, env, navigation, dates, credit service, and billing (plan resolver, credit policy, Stripe normalizers, webhook signatures/processing). |
 | `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs the RLS, credit and credit-concurrency suites (needs PostgreSQL binaries; no Docker). |
 | `npm run test:db:docker` | Same as `test:db`, inside a `postgres:18` container — use it if native `initdb` fails (e.g. macOS shared-memory limits). |
-| `npm run test:integration` | Runs the real credit service against the local Supabase stack (`npx supabase start`, `.env.local`): concurrency, idempotency and RLS over HTTP. Creates and deletes its own test users. |
+| `npm run test:integration` | Runs the real credit and billing services against the local Supabase stack (`npx supabase start`, `.env.local`), with Stripe simulated in memory (no Stripe keys needed): checkout, webhooks, concurrency, idempotency, plan changes and RLS. Creates and deletes its own test users. |
+| `npm run stripe:setup` | Creates/finds the Stripe products, prices and portal configuration (test mode) and prints the env vars. |
 | `npm run build`      | Production build. |
 
 > `npx tsc --noEmit` on its own needs route types generated first — run
@@ -243,6 +373,8 @@ app/
   (marketing)/          Public landing page (+ header/footer layout)
   (auth)/login, signup  Auth pages
   auth/callback/        Route handler for links in auth emails
+  api/stripe/webhook/   Stripe webhook endpoint (signature-verified)
+  billing/              Checkout return pages (/billing/success, /billing/cancel)
   dashboard/            Protected app: home, projects, analyzer*, stories*, credits, billing*, settings
   opengraph-image.tsx   Generated social preview image (uses the brand config)
 components/
@@ -253,16 +385,17 @@ components/
                         stat/action cards, empty, coming-soon and feature-preview states
   projects/             Project form, card, edit/delete dialogs, status badge
   settings/             Profile form
-  billing/              Plan card (pricing section + billing page)
+  billing/              Plan card, plan-change dialog, billing action/refresh buttons, status badge, sync poller
   credits/              Credit history table and signed amounts
   feedback/             FlashToast (toast after server-side redirects)
   forms/                Shared form helpers (field errors, submit button)
 lib/
-  config/               brand.ts, navigation.ts, plans.ts, credits.ts (amounts & formatting)
-  supabase/             Supabase clients: browser, server, proxy, admin (service role, credits only)
+  config/               brand.ts, navigation.ts, plans.ts (prices + Stripe price env keys), credits.ts
+  supabase/             Supabase clients: browser, server, proxy, admin (service role: credits + billing only)
   auth/                 Session helpers, auth server actions, safe redirects
   db/                   Server-only data access for the signed-in user (RLS client)
   credits/              Credit service (server-only mutations), queries, errors, types
+  billing/              Stripe billing: plan resolver, gateway (stripe.ts), credit policy, service, webhooks, actions
   projects/, profile/   Server actions and domain constants
   validation/           Zod schemas
   env.ts, errors.ts, logger.ts, forms.ts, format.ts, notices.ts
@@ -271,8 +404,8 @@ supabase/
   config.toml           Supabase CLI / local stack config
   migrations/           SQL migrations (source of truth)
   seed.sql              Local-only test users (alice/bob) and a sample project
-scripts/                test-db.sh + SQL suites (RLS, credits) and the credit concurrency test
-tests/                  Vitest unit tests; tests/integration/ runs against the local stack
+scripts/                test-db.sh + SQL suites (RLS, credits, billing), concurrency tests, stripe-setup.mts
+tests/                  Vitest unit tests; tests/integration/ runs against the local stack; tests/support/ has the Stripe simulator
 proxy.ts                Next.js proxy (formerly "middleware"): session refresh + route gating
 ```
 
@@ -290,6 +423,8 @@ proxy.ts                Next.js proxy (formerly "middleware"): session refresh +
   Internal errors are logged as structured JSON and never shown to users.
 - **Credits** change only through `lib/credits/service.ts` → Postgres functions
   (service role). The only credit server action is read-only pagination.
+- **Billing** writes happen only in the billing service (webhooks and server
+  actions); the browser can request a plan key or a portal intent, nothing more.
 - **Secrets** are server-only. Client code reads only `NEXT_PUBLIC_*` values.
 - **Feedback** uses one toast system (sonner). Actions that redirect (create,
   delete) pass a fixed notice code (`?notice=project-created`) that
@@ -320,9 +455,19 @@ shadcn/ui; Supabase SSR auth (sign-up, login, logout, email callback);
 - Dashboard credit balance, `/dashboard/credits` history with cursor pagination, plan allowances on billing/pricing
 - SQL, concurrency, unit and integration test suites
 
+**Milestone 4 — Stripe billing:**
+
+- `stripe_customers`, `subscriptions`, `stripe_webhook_events` (RLS, server-only writes, claim protocol)
+- Plan resolver with server-side price validation; Checkout, plan changes and Billing Portal via server actions
+- Signature-verified, idempotent webhook processing with re-fetch synchronization and recovery
+- Monthly and prorated upgrade credit grants through the credit service; scheduled downgrades, cancellation and payment-failure handling
+- Per-user rate limits for every user-triggered Stripe call
+- Billing page with plan, status, credits and actions; checkout success/cancel pages
+- SQL, concurrency, unit and simulated-Stripe integration tests; `npm run stripe:setup`
+
 ## Future milestones
 
 See [`PROJECT_SPEC.md` § 54](./PROJECT_SPEC.md) for the full plan:
 
-4. Stripe · 5. AI Analyzer · 6. Story Generator ·
+5. AI Analyzer · 6. Story Generator ·
 7. Episode Generator · 8. Polish (SEO, analytics) · 9. Production

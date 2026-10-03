@@ -9,7 +9,8 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireUser } from "@/lib/auth/session";
 import { formatCredits, formatPlanAllowance } from "@/lib/config/credits";
-import { CURRENT_PLAN_ID, PLANS } from "@/lib/config/plans";
+import { getPlan } from "@/lib/config/plans";
+import { getBillingState } from "@/lib/db/billing";
 import { CREDIT_ERROR_MESSAGES } from "@/lib/credits/errors";
 import { getCreditSummary, listCreditTransactions } from "@/lib/db/credits";
 import { logger } from "@/lib/logger";
@@ -33,7 +34,9 @@ export default async function CreditsPage() {
   // below already includes the welcome grant.
   const summary = await getCreditSummary();
   const firstPage = await loadFirstPage();
-  const plan = PLANS.find((p) => p.id === CURRENT_PLAN_ID);
+  const { effectivePlanId, available, unknownPlan } = await getBillingState();
+  const planAvailable = available && !unknownPlan;
+  const plan = getPlan(effectivePlanId);
 
   return (
     <div className="space-y-8">
@@ -64,7 +67,7 @@ export default async function CreditsPage() {
             icon={Gift}
             footer={
               <>
-                {plan?.name ?? "Free"} plan: {formatPlanAllowance(CURRENT_PLAN_ID)}.{" "}
+                {planAvailable ? <>{plan.name} plan: {formatPlanAllowance(effectivePlanId)}. </> : null}
                 <Link href="/dashboard/billing" className="font-medium text-foreground underline-offset-4 hover:underline">
                   View plans
                 </Link>

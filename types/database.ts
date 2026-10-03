@@ -23,7 +23,20 @@ export type Database = {
           }
         },"public": {
           Tables: {
-            "credit_balances": {
+            "billing_rate_limits": {
+                  Row: {
+                    "action": string,"last_at": string,"locked_until": string | null,"user_id": string
+                  }
+                  Insert: {
+                    "action": string,"last_at"?: string,"locked_until"?: string | null,"user_id": string
+                  }
+                  Update: {
+                    "action"?: string,"last_at"?: string,"locked_until"?: string | null,"user_id"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"credit_balances": {
                   Row: {
                     "balance": number,"created_at": string,"id": string,"lifetime_credits": number,"updated_at": string,"user_id": string
                   }
@@ -75,16 +88,70 @@ export type Database = {
                   Relationships: [
                     
                   ]
+                },"stripe_customers": {
+                  Row: {
+                    "created_at": string,"id": string,"stripe_customer_id": string,"updated_at": string,"user_id": string
+                  }
+                  Insert: {
+                    "created_at"?: string,"id"?: string,"stripe_customer_id": string,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "created_at"?: string,"id"?: string,"stripe_customer_id"?: string,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"stripe_webhook_events": {
+                  Row: {
+                    "attempts": number,"created_at": string,"error_message": string | null,"event_type": string,"id": string,"locked_at": string | null,"processed_at": string | null,"status": string,"stripe_event_id": string,"updated_at": string
+                  }
+                  Insert: {
+                    "attempts"?: number,"created_at"?: string,"error_message"?: string | null,"event_type": string,"id"?: string,"locked_at"?: string | null,"processed_at"?: string | null,"status"?: string,"stripe_event_id": string,"updated_at"?: string
+                  }
+                  Update: {
+                    "attempts"?: number,"created_at"?: string,"error_message"?: string | null,"event_type"?: string,"id"?: string,"locked_at"?: string | null,"processed_at"?: string | null,"status"?: string,"stripe_event_id"?: string,"updated_at"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"subscriptions": {
+                  Row: {
+                    "cancel_at": string | null,"cancel_at_period_end": boolean,"canceled_at": string | null,"created_at": string,"current_period_end": string | null,"current_period_start": string | null,"ended_at": string | null,"id": string,"plan_key": string | null,"scheduled_change_at": string | null,"scheduled_plan_key": string | null,"status": string,"stripe_customer_id": string,"stripe_price_id": string | null,"stripe_subscription_id": string,"stripe_subscription_item_id": string | null,"stripe_synced_at": string,"updated_at": string,"user_id": string
+                  }
+                  Insert: {
+                    "cancel_at"?: string | null,"cancel_at_period_end"?: boolean,"canceled_at"?: string | null,"created_at"?: string,"current_period_end"?: string | null,"current_period_start"?: string | null,"ended_at"?: string | null,"id"?: string,"plan_key"?: string | null,"scheduled_change_at"?: string | null,"scheduled_plan_key"?: string | null,"status": string,"stripe_customer_id": string,"stripe_price_id"?: string | null,"stripe_subscription_id": string,"stripe_subscription_item_id"?: string | null,"stripe_synced_at": string,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "cancel_at"?: string | null,"cancel_at_period_end"?: boolean,"canceled_at"?: string | null,"created_at"?: string,"current_period_end"?: string | null,"current_period_start"?: string | null,"ended_at"?: string | null,"id"?: string,"plan_key"?: string | null,"scheduled_change_at"?: string | null,"scheduled_plan_key"?: string | null,"status"?: string,"stripe_customer_id"?: string,"stripe_price_id"?: string | null,"stripe_subscription_id"?: string,"stripe_subscription_item_id"?: string | null,"stripe_synced_at"?: string,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
                 }
           }
           Views: {
             [_ in never]: never
           }
           Functions: {
-            "deduct_credits":
+            "begin_billing_operation":
+{ Args: { "p_action": string,"p_cooldown_seconds": number,"p_lease_seconds"?: number,"p_user_id": string }; Returns: boolean
+                           },
+"claim_stripe_event":
+{ Args: { "p_event_id": string,"p_event_type": string,"p_lease_seconds"?: number }; Returns: string
+                           },
+"complete_stripe_event":
+{ Args: { "p_event_id": string,"p_note"?: string }; Returns: undefined
+                           },
+"deduct_credits":
 { Args: { "p_amount": number,"p_description"?: string,"p_metadata"?: Json,"p_reference_id": string,"p_type"?: string,"p_user_id": string }; Returns: {
               "amount": number,"applied": boolean,"balance_after": number,"transaction_id": string
             }[]
+                           },
+"end_billing_operation":
+{ Args: { "p_action": string,"p_user_id": string }; Returns: undefined
+                           },
+"fail_stripe_event":
+{ Args: { "p_error": string,"p_event_id": string }; Returns: undefined
                            },
 "grant_credits":
 { Args: { "p_amount": number,"p_description"?: string,"p_metadata"?: Json,"p_reference_id": string,"p_type": string,"p_user_id": string }; Returns: {
@@ -99,6 +166,11 @@ export type Database = {
 "refund_credits":
 { Args: { "p_amount"?: number,"p_description"?: string,"p_metadata"?: Json,"p_reference_id": string,"p_user_id": string }; Returns: {
               "amount": number,"applied": boolean,"balance_after": number,"transaction_id": string
+            }[]
+                           },
+"upsert_subscription":
+{ Args: { "p_cancel_at"?: string,"p_cancel_at_period_end": boolean,"p_canceled_at"?: string,"p_current_period_end"?: string,"p_current_period_start"?: string,"p_ended_at"?: string,"p_plan_key"?: string,"p_scheduled_change_at"?: string,"p_scheduled_plan_key"?: string,"p_status": string,"p_stripe_customer_id": string,"p_stripe_price_id"?: string,"p_stripe_subscription_id": string,"p_stripe_subscription_item_id"?: string,"p_stripe_synced_at": string,"p_user_id": string }; Returns: {
+              "plan_key": string,"status": string,"written": boolean
             }[]
                            }
           }

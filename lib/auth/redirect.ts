@@ -9,7 +9,7 @@ export const ROUTES = {
 } as const;
 
 /** Path prefixes that require an authenticated user. */
-export const PROTECTED_PREFIXES = ["/dashboard"] as const;
+export const PROTECTED_PREFIXES = ["/dashboard", "/billing"] as const;
 
 /** Pages that signed-in users should not see. */
 export const AUTH_PAGES = [ROUTES.login, ROUTES.signup] as const;

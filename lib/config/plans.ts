@@ -1,21 +1,30 @@
 /**
- * Plan catalogue for display (pricing section and billing page).
+ * Plan catalogue — the single source of truth for plan names, prices and
+ * which environment variable holds each plan's Stripe Price ID.
  *
  * Prices follow PROJECT_SPEC.md §28. Credit allowances live in
- * lib/config/credits.ts (PLAN_CREDIT_ALLOWANCES). Stripe (Milestone 4) will
- * extend this configuration with price ids.
+ * lib/config/credits.ts (PLAN_CREDIT_ALLOWANCES). The browser only ever sends
+ * a plan key; the server maps it to a price (lib/billing/plans.ts).
+ *
+ * Keep this file free of imports: scripts/stripe-setup.mts imports it directly.
  */
 
 export type PlanId = "free" | "creator" | "pro" | "studio";
+export type PaidPlanId = Exclude<PlanId, "free">;
 
 export type Plan = {
   id: PlanId;
   name: string;
+  /** Whole US dollars per month; must match the Stripe Price exactly. */
   monthlyPriceUsd: number;
   description: string;
   features: string[];
   highlighted?: boolean;
+  /** Env var holding the Stripe Price ID (paid plans only). */
+  stripePriceEnvKey?: string;
 };
+
+export const BILLING_CURRENCY = "usd";
 
 export const PLANS: Plan[] = [
   {
@@ -32,6 +41,7 @@ export const PLANS: Plan[] = [
     description: "For individual creators publishing regularly.",
     features: ["All features", "Credits renew every month"],
     highlighted: true,
+    stripePriceEnvKey: "STRIPE_CREATOR_PRICE_ID",
   },
   {
     id: "pro",
@@ -39,6 +49,7 @@ export const PLANS: Plan[] = [
     monthlyPriceUsd: 49,
     description: "For serious creators running several series.",
     features: ["All features", "Credits renew every month"],
+    stripePriceEnvKey: "STRIPE_PRO_PRICE_ID",
   },
   {
     id: "studio",
@@ -46,10 +57,29 @@ export const PLANS: Plan[] = [
     monthlyPriceUsd: 99,
     description: "For small studios and content teams.",
     features: ["All features", "Credits renew every month"],
+    stripePriceEnvKey: "STRIPE_STUDIO_PRICE_ID",
   },
 ];
 
-export const CURRENT_PLAN_ID: PlanId = "free";
+export const PAID_PLAN_IDS = ["creator", "pro", "studio"] as const satisfies readonly PaidPlanId[];
+
+/** Plan a user is on when they have no active subscription. */
+export const DEFAULT_PLAN_ID: PlanId = "free";
+
+export function getPlan(id: PlanId): Plan {
+  const plan = PLANS.find((p) => p.id === id);
+  if (!plan) throw new Error(`Unknown plan: ${id}`);
+  return plan;
+}
+
+export function isPaidPlanId(value: string): value is PaidPlanId {
+  return (PAID_PLAN_IDS as readonly string[]).includes(value);
+}
+
+/** Position in the upgrade ladder (free < creator < pro < studio). */
+export function planRank(id: PlanId): number {
+  return PLANS.findIndex((p) => p.id === id);
+}
 
 export function formatPlanPrice(plan: Plan): string {
   return plan.monthlyPriceUsd === 0 ? "$0" : `$${plan.monthlyPriceUsd}`;

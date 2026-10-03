@@ -13,7 +13,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - Product spec and milestone plan: `PROJECT_SPEC.md`. Implement one milestone at a time.
 - Node 24 (`.nvmrc`); Supabase libraries need Node >= 22.
 - Next.js 16: request interception lives in `proxy.ts` (not `middleware.ts`); `cookies()`, `params` and `searchParams` are async.
-- Query tables only through `lib/db/*` (server-only, user's RLS client) or `lib/credits/*` (credit service; the only user of the service-role client). Take ownership from the session, never from input. RLS is the final authority.
+- Query tables only through `lib/db/*` (server-only, user's RLS client), `lib/credits/*` or `lib/billing/*` (the only users of the service-role client). Take ownership from the session, never from input. RLS is the final authority.
 - Validate every server action input with Zod (`lib/validation/*`). Show users only messages from `lib/errors.ts` or `lib/credits/errors.ts`.
 - Schema changes go in a new file under `supabase/migrations/`, then `npm run db:types:local` (types/database.ts is generated — never hand-edit). Add RLS tests to `scripts/db/rls-test.sql` (credits: `scripts/db/credits-test.sql`).
 - Next.js memoizes identical GET fetches within one render: a Supabase read after a write in the same request must opt out (`.abortSignal(new AbortController().signal)`), see `lib/db/credits.ts`.
@@ -21,6 +21,11 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - User feedback: `toast` from `sonner` for in-place actions; `withNotice()` + FlashToast after redirects. Never build buttons for unreleased features that appear to work — disable them or link to the placeholder page.
 - Credits: mutate only via `lib/credits/service.ts` (server-only) → the credit DB functions. Never update `credit_balances` or insert/delete `credit_transactions` directly (triggers reject it), and never expose a client path that grants credits or lets a user choose an amount or user id.
 - Every credit change is a ledger entry; deductions are atomic in the database; balances can never go negative. Pass a stable `referenceId` (job id, Stripe event id, admin action id) for anything retryable. Credit amounts and costs come from `lib/config/credits.ts`.
+- Stripe: the browser sends only a plan key or portal intent. Never accept price IDs, amounts, credit amounts, currencies or Stripe customer IDs from clients; map plan ↔ price ↔ credits only through `lib/billing/plans.ts`. Never trust Stripe metadata for credits.
+- Stripe webhooks are authoritative. Never grant credits from Checkout success pages or redirects. Webhook processing must stay idempotent (event claim + idempotent effects); grant credits only via the credit service with deterministic references (`lib/billing/credit-policy.ts`).
+- Stripe calls go through `BillingGateway` (`lib/billing/stripe.ts` is the only `stripe` import). Never expose `STRIPE_SECRET_KEY`/`STRIPE_WEBHOOK_SECRET` (server-only modules) and never let users write billing tables.
+- Plan changes happen in the billing service (upgrade now via pending update, downgrade at period end via subscription schedule), never in the Billing Portal: never enable portal plan switching or immediate/prorated cancellation — refunded downgrades would let users farm upgrade credits. Upgrade credits must stay prorated like the charge.
+- Every user-triggered operation that calls Stripe must start its per-user operation first (`begin()` / `runExclusive()` in the billing service); operations that change Stripe state run under the lease lock and decide only on a fresh Stripe read with no pending update.
 - Before finishing: `npm run lint`, `npm run typecheck`, `npm test`, `npm run test:db`, `npm run build` (and `npm run test:integration` when the local stack is running).
 
 # Autonomous Milestone Execution

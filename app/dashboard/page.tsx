@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireUser } from "@/lib/auth/session";
 import { formatCredits } from "@/lib/config/credits";
-import { CURRENT_PLAN_ID, PLANS } from "@/lib/config/plans";
+import { getPlan } from "@/lib/config/plans";
+import { getBillingState } from "@/lib/db/billing";
 import { getCreditSummary } from "@/lib/db/credits";
 import { getCurrentProfile } from "@/lib/db/profiles";
 import { countProjects, getProjects } from "@/lib/db/projects";
@@ -20,15 +21,16 @@ const RECENT_LIMIT = 5;
 
 export default async function DashboardPage() {
   const { user } = await requireUser();
-  const [profile, projectCount, recent, credits] = await Promise.all([
+  const [profile, projectCount, recent, credits, billing] = await Promise.all([
     getCurrentProfile(),
     countProjects(),
     getProjects({ limit: RECENT_LIMIT }),
     getCreditSummary(),
+    getBillingState(),
   ]);
 
   const name = profile?.displayName || user.email?.split("@")[0];
-  const plan = PLANS.find((p) => p.id === CURRENT_PLAN_ID);
+  const plan = getPlan(billing.effectivePlanId);
 
   return (
     <div className="space-y-10">
@@ -71,7 +73,7 @@ export default async function DashboardPage() {
           />
           <StatCard
             label="Plan"
-            value={plan?.name ?? "Free"}
+            value={!billing.available ? "Unavailable" : billing.unknownPlan ? "Unrecognized plan" : plan.name}
             icon={Sparkles}
             footer={
               <Link href="/dashboard/billing" className="font-medium text-foreground underline-offset-4 hover:underline">

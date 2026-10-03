@@ -1,0 +1,169 @@
+import "server-only";
+
+import type { BillingEvent, BillingGateway } from "@/lib/billing/gateway";
+import type { BillingRepository } from "@/lib/billing/repository";
+import type { BillingService, SyncResult } from "@/lib/billing/service";
+import { logger } from "@/lib/logger";
+
+/**
+ * Stripe webhook processing.
+ *
+ *   verify signature (raw body)
+ *     → claim the event in the database (unique event id + lease)
+ *     → run business effects (each idempotent: subscription upsert by id,
+ *       credit grants by deterministic reference)
+ *     → mark processed — only after every effect succeeded
+ *
+ * Responses: 200 processed / duplicate / ignored; 400 bad signature; 409 the
+ * same event is being processed by another delivery (Stripe retries later);
+ * 500 processing failed (recorded as failed; Stripe retries); 503 not configured.
+ */
+
+export const HANDLED_EVENT_TYPES = [
+  "checkout.session.completed",
+  "customer.subscription.created",
+  "customer.subscription.updated",
+  "customer.subscription.deleted",
+  "invoice.paid",
+  "invoice.payment_failed",
+  // A scheduled downgrade lives on a subscription schedule; changing the
+  // schedule doesn't touch the subscription, so these keep the local
+  // "Changes to … on …" state in sync.
+  "subscription_schedule.created",
+  "subscription_schedule.updated",
+  "subscription_schedule.released",
+  "subscription_schedule.canceled",
+  "subscription_schedule.completed",
+  "subscription_schedule.aborted",
+] as const;
+
+export type WebhookResult = {
+  httpStatus: 200 | 400 | 409 | 500 | 503;
+  body: { received: boolean; result?: string };
+};
+
+export type WebhookDeps = {
+  gateway: BillingGateway;
+  repo: BillingRepository;
+  service: BillingService;
+};
+
+/** A short, safe description for logs and the event record (no payloads). */
+export function describeError(error: unknown): string {
+  if (error instanceof Error) {
+    const withType = error as Error & { type?: string; code?: string };
+    const prefix = [error.name, withType.type, withType.code].filter(Boolean).join("/");
+    return `${prefix}: ${error.message}`.slice(0, 500);
+  }
+  return String(error).slice(0, 500);
+}
+
+function syncNote(result: SyncResult): string {
+  return result.outcome === "synced"
+    ? `synced: ${result.status}${result.planKey ? ` (${result.planKey})` : ""}`
+    : `ignored: ${result.reason}`;
+}
+
+async function dispatch(event: BillingEvent, service: BillingService): Promise<string> {
+  switch (event.type) {
+    case "checkout.session.completed": {
+      const checkout = event.checkout;
+      if (!checkout || checkout.mode !== "subscription") return "ignored: not a subscription checkout";
+      if (!checkout.subscriptionId) return "ignored: checkout without subscription";
+      // Establishes the subscription locally; credits come from invoice.paid.
+      return syncNote(await service.syncSubscription(checkout.subscriptionId));
+    }
+    case "customer.subscription.created":
+    case "customer.subscription.updated":
+    case "customer.subscription.deleted": {
+      if (!event.objectId) throw new Error(`${event.type} without object id`);
+      return syncNote(await service.syncSubscription(event.objectId));
+    }
+    case "invoice.paid": {
+      if (!event.objectId) throw new Error("invoice.paid without object id");
+      return service.handleInvoicePaid(event.objectId);
+    }
+    case "invoice.payment_failed": {
+      if (!event.objectId) throw new Error("invoice.payment_failed without object id");
+      return service.handleInvoicePaymentFailed(event.objectId);
+    }
+    case "subscription_schedule.created":
+    case "subscription_schedule.updated":
+    case "subscription_schedule.released":
+    case "subscription_schedule.canceled":
+    case "subscription_schedule.completed":
+    case "subscription_schedule.aborted": {
+      if (!event.scheduleSubscriptionId) return "ignored: schedule without subscription";
+      return syncNote(await service.syncSubscription(event.scheduleSubscriptionId));
+    }
+    default:
+      return `ignored: unhandled event type ${event.type}`;
+  }
+}
+
+/** Processes one verified event exactly once (effects are idempotent on retry). */
+export async function processStripeEvent(
+  event: BillingEvent,
+  deps: Pick<WebhookDeps, "repo" | "service">,
+): Promise<WebhookResult> {
+  let claim;
+  try {
+    claim = await deps.repo.claimEvent(event.id, event.type);
+  } catch (error) {
+    logger.error("billing.webhook_claim_failed", { eventId: event.id, type: event.type, error });
+    return { httpStatus: 500, body: { received: false } };
+  }
+
+  if (claim === "already_processed") {
+    logger.info("billing.webhook_duplicate", { eventId: event.id, type: event.type });
+    return { httpStatus: 200, body: { received: true, result: "duplicate" } };
+  }
+  if (claim === "in_progress") {
+    logger.info("billing.webhook_in_progress", { eventId: event.id, type: event.type });
+    return { httpStatus: 409, body: { received: false, result: "in_progress" } };
+  }
+
+  const startedAt = performance.now();
+  try {
+    const note = await dispatch(event, deps.service);
+    await deps.repo.completeEvent(event.id, note);
+    logger.info("billing.webhook_processed", {
+      eventId: event.id,
+      type: event.type,
+      note,
+      latencyMs: Math.round(performance.now() - startedAt),
+    });
+    return { httpStatus: 200, body: { received: true, result: "processed" } };
+  } catch (error) {
+    const message = describeError(error);
+    await deps.repo.failEvent(event.id, message).catch((failError: unknown) => {
+      logger.error("billing.webhook_fail_record_failed", { eventId: event.id, error: failError });
+    });
+    logger.error("billing.webhook_failed", { eventId: event.id, type: event.type, error: message });
+    return { httpStatus: 500, body: { received: false } };
+  }
+}
+
+/** Verifies the signature over the raw body, then processes the event. */
+export async function handleStripeWebhook(
+  rawBody: string,
+  signature: string | null,
+  deps: WebhookDeps,
+): Promise<WebhookResult> {
+  if (!signature) return { httpStatus: 400, body: { received: false } };
+
+  let event: BillingEvent;
+  try {
+    event = deps.gateway.constructEvent(rawBody, signature);
+  } catch (error) {
+    if (error instanceof Error && error.name === "StripeNotConfiguredError") {
+      logger.error("billing.webhook_not_configured", { error: error.message });
+      return { httpStatus: 503, body: { received: false } };
+    }
+    // Never log the payload or the secret — only that verification failed.
+    logger.warn("billing.webhook_invalid_signature", { error: describeError(error) });
+    return { httpStatus: 400, body: { received: false } };
+  }
+
+  return processStripeEvent(event, deps);
+}
