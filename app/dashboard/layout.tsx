@@ -3,9 +3,14 @@ import type { Metadata } from "next";
 import { DashboardShell } from "@/components/dashboard/dashboard-shell";
 import { requireUser } from "@/lib/auth/session";
 import { getCurrentProfile } from "@/lib/db/profiles";
+import { siteConfig } from "@/lib/site";
 
 export const metadata: Metadata = {
-  title: "Dashboard",
+  // An object (not a string) keeps the "· Dramora" suffix on nested pages.
+  title: {
+    default: `Dashboard · ${siteConfig.name}`,
+    template: `%s · ${siteConfig.name}`,
+  },
   robots: { index: false, follow: false },
 };
 
