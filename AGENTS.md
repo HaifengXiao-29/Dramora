@@ -22,3 +22,117 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - Credits: mutate only via `lib/credits/service.ts` (server-only) → the credit DB functions. Never update `credit_balances` or insert/delete `credit_transactions` directly (triggers reject it), and never expose a client path that grants credits or lets a user choose an amount or user id.
 - Every credit change is a ledger entry; deductions are atomic in the database; balances can never go negative. Pass a stable `referenceId` (job id, Stripe event id, admin action id) for anything retryable. Credit amounts and costs come from `lib/config/credits.ts`.
 - Before finishing: `npm run lint`, `npm run typecheck`, `npm test`, `npm run test:db`, `npm run build` (and `npm run test:integration` when the local stack is running).
+
+# Autonomous Milestone Execution
+
+Claude Code is the implementation agent for this project.
+
+The user is the Product Owner.
+
+`PROJECT_SPEC.md` and the milestone specifications are the source of truth for product requirements. Existing code and database state are the source of truth for what has already been implemented.
+
+## Milestone execution
+
+Implement milestones sequentially.
+
+Before starting a milestone:
+
+1. Inspect the current repository state.
+2. Inspect git status and current branch.
+3. Read the relevant section of `PROJECT_SPEC.md`.
+4. Read the current milestone specification.
+5. Inspect existing implementations before creating new abstractions.
+
+A future milestone may be read for architectural context, but do not implement future milestone functionality prematurely.
+
+## Completion gate
+
+A milestone is complete only after:
+
+* implementation is complete
+* relevant unit tests pass
+* relevant integration/database tests pass
+* RLS/security checks pass where applicable
+* adversarial review has been performed
+* confirmed security issues have been fixed
+* `npm run lint` passes
+* `npm run typecheck` passes
+* `npm test` passes
+* `npm run test:db` passes
+* `npm run build` passes
+* the git diff has been reviewed
+* no secrets or temporary files are committed
+
+When applicable, also run:
+
+`npm run test:integration`
+
+Do not weaken or delete tests simply to make them pass.
+
+## Autonomous progression
+
+When a milestone passes all completion gates:
+
+1. Update the milestone status in the project documentation if applicable.
+2. Create a focused git commit.
+3. Push to `origin/dev`.
+4. Read the next milestone specification.
+5. Inspect the current implementation.
+6. Begin the next milestone.
+
+Do not stop merely because a milestone has completed.
+
+Continue autonomously until:
+
+* all authorized milestones are complete, or
+* a defined Stop Condition is reached.
+
+## Stop conditions
+
+Stop and report to the Product Owner if:
+
+* a major product requirement is ambiguous
+* a destructive database migration is required
+* production credentials are required but unavailable
+* an external service would cause unexpected paid usage
+* a security issue cannot be safely resolved
+* two requirements materially conflict
+* a major architectural rewrite is required
+* an irreversible decision about user data or billing is required
+
+For ordinary implementation details, use reasonable engineering judgment and continue.
+
+## Safety and architecture
+
+Do not remove existing functionality to simplify a milestone.
+
+Do not introduce a competing architecture when an existing project abstraction already provides the required capability.
+
+Do not invent major product features outside the current milestone.
+
+Never bypass the existing authentication, RLS, credits, billing, validation, or server/client boundaries.
+
+Before introducing a new abstraction, search the repository for an existing equivalent.
+
+## Git
+
+Never modify `main` directly.
+
+Work on the development branch and push completed milestones to:
+
+`origin/dev`
+
+Do not rewrite unrelated history.
+
+## Final report
+
+At the end of each milestone, report:
+
+* implemented functionality
+* important files changed
+* database/migration changes
+* tests executed
+* security findings and fixes
+* known limitations
+* git commit
+* next milestone

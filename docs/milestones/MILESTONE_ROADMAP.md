@@ -1,0 +1,399 @@
+# ShortDrama AI — Milestone Roadmap
+
+## Purpose
+
+This document defines the overall implementation sequence for ShortDrama AI.
+
+Detailed requirements are defined in the individual milestone specifications under:
+
+`docs/milestones/`
+
+The roadmap provides architectural context and execution order. It should not duplicate the detailed requirements of each milestone.
+
+---
+
+# Milestone Sequence
+
+## M1 — Foundation
+
+Status: COMPLETE
+
+Core application foundation:
+
+* Next.js application
+* TypeScript
+* Tailwind / shadcn/ui
+* Supabase
+* Authentication
+* Projects
+* Database / RLS
+* Basic application architecture
+
+---
+
+## M2 — SaaS Shell
+
+Status: COMPLETE
+
+Core SaaS application experience:
+
+* dashboard
+* navigation
+* settings
+* project management
+* responsive layout
+* centralized branding
+* application states
+* initial SEO infrastructure
+
+---
+
+## M3 — Credits
+
+Status: COMPLETE
+
+Credit infrastructure:
+
+* credit balances
+* immutable credit ledger
+* credit service
+* atomic deductions
+* grants
+* refunds
+* idempotency
+* RLS
+* credit UI
+* concurrency protection
+
+Credits are authoritative for all AI usage.
+
+---
+
+## M4 — Stripe Billing
+
+Status: IN PROGRESS / VERIFY ACTUAL REPOSITORY STATE
+
+Billing infrastructure:
+
+* Stripe customers
+* subscriptions
+* checkout
+* billing portal
+* webhooks
+* subscription synchronization
+* recurring credit grants
+* payment failure handling
+* cancellation
+* billing security
+* webhook idempotency
+
+Stripe is authoritative for external billing state.
+
+The existing Credit Service remains authoritative for credit mutations.
+
+See:
+
+`docs/milestones/M4-stripe-billing.md`
+
+if the M4 specification exists.
+
+---
+
+## M5 — AI Drama Analyzer
+
+Specification:
+
+`docs/milestones/M5-ai-analyzer.md`
+
+Purpose:
+
+Build the first core AI capability.
+
+Users can submit short-drama text/script/transcript and receive structured analysis covering:
+
+* story structure
+* characters
+* conflict
+* pacing
+* retention mechanisms
+* hooks
+* reversals
+* cliffhangers
+
+Establish the reusable server-side AI architecture.
+
+---
+
+## M6 — Story Generator
+
+Specification:
+
+`docs/milestones/M6-story-generator.md`
+
+Purpose:
+
+Transform a concept or analysis into a structured short-drama story.
+
+Core outputs:
+
+* story premise
+* characters
+* story arc
+* episode outline
+* hooks
+* cliffhangers
+
+Introduce reusable story/version structures.
+
+---
+
+## M7 — Episode Generator
+
+Specification:
+
+`docs/milestones/M7-episode-generator.md`
+
+Purpose:
+
+Transform structured story/episode outlines into production-ready episode scripts and production data.
+
+Core capabilities:
+
+* scene generation
+* dialogue
+* action
+* visual direction
+* episode hooks
+* generation jobs
+* regeneration
+* provider abstraction where external AI media providers are used
+
+Do not unnecessarily lock the product to a specific video/audio provider.
+
+---
+
+## M8 — Product Polish / SEO / Analytics
+
+Specification:
+
+`docs/milestones/M8-polish-seo-analytics.md`
+
+Purpose:
+
+Turn the functional product into a measurable and polished SaaS.
+
+Areas:
+
+* onboarding
+* UX consistency
+* analytics
+* SEO
+* accessibility
+* responsive QA
+* performance
+* error monitoring
+
+Do not introduce major new product capabilities.
+
+---
+
+## M9 — Production Hardening
+
+Specification:
+
+`docs/milestones/M9-production.md`
+
+Purpose:
+
+Prepare the application for production deployment.
+
+Areas:
+
+* production environment
+* Supabase
+* migrations
+* RLS audit
+* authentication audit
+* Stripe production readiness
+* AI provider readiness
+* rate limiting
+* abuse prevention
+* observability
+* deployment configuration
+* recovery documentation
+
+Production deployment itself requires explicit Product Owner authorization.
+
+---
+
+## M10 — Launch / Growth Infrastructure
+
+Specification:
+
+`docs/milestones/M10-launch-growth.md`
+
+Purpose:
+
+Prepare the product for public launch.
+
+Areas:
+
+* public user journey
+* landing page
+* pricing presentation
+* analytics funnel
+* SEO launch readiness
+* sharing infrastructure
+* feedback
+* operational visibility
+* final security review
+* launch checklist
+
+This milestone prepares launch infrastructure but does not assume or guarantee business outcomes.
+
+---
+
+# Dependency Graph
+
+The intended dependency chain is:
+
+M1
+↓
+M2
+↓
+M3
+↓
+M4
+↓
+M5
+↓
+M6
+↓
+M7
+↓
+M8
+↓
+M9
+↓
+M10
+
+Later milestones may read future specifications for architectural context, but should not implement future milestone functionality prematurely.
+
+---
+
+# Milestone Completion Rule
+
+A milestone is considered complete only after:
+
+1. Required functionality is implemented.
+2. Existing functionality remains intact.
+3. Relevant tests pass.
+4. Security/RLS review passes where applicable.
+5. Lint passes.
+6. Typecheck passes.
+7. Production build passes.
+8. Git diff has been reviewed.
+9. Changes are committed.
+10. Changes are pushed to `origin/dev`.
+
+The next milestone may begin only after these conditions are satisfied.
+
+---
+
+# Product Architecture Principles
+
+The following principles apply throughout the roadmap:
+
+### Authentication
+
+Authenticated user identity comes from the server-side session.
+
+Never trust a client-provided user ID.
+
+### Database
+
+User-owned data must be protected by RLS.
+
+Use existing database access conventions.
+
+### Credits
+
+All credit mutations go through:
+
+`lib/credits/service.ts`
+
+AI features must never directly modify credit tables.
+
+### Billing
+
+Stripe is authoritative for external billing state.
+
+Stripe webhook processing is authoritative for subscription/payment events.
+
+Billing logic must not directly mutate credits.
+
+Credit grants must use the existing Credit Service.
+
+### AI
+
+AI providers are server-side integrations.
+
+Clients must not choose arbitrary:
+
+* models
+* token limits
+* costs
+* provider credentials
+
+AI output must be validated before persistence.
+
+### Idempotency
+
+Retryable operations must have stable references.
+
+This includes:
+
+* credit operations
+* Stripe webhooks
+* AI generation jobs
+* long-running production operations
+
+### Security
+
+Never expose:
+
+* service-role keys
+* Stripe secret keys
+* webhook secrets
+* AI provider secrets
+
+to the browser.
+
+---
+
+# Scope Discipline
+
+Each milestone should implement the smallest production-safe scope necessary to satisfy its specification.
+
+Do not implement future milestone functionality early merely because it is technically possible.
+
+Do not add unrelated dependencies or infrastructure without a clear requirement.
+
+When a future requirement affects architecture, it may be considered during design, but implementation should remain within the current milestone.
+
+---
+
+# Current Execution
+
+Claude Code should determine the actual current milestone by inspecting:
+
+* repository state
+* git history
+* existing implementation
+* tests
+* database migrations
+* milestone status
+
+Do not assume that a milestone is complete solely because this roadmap says `COMPLETE`.
+
+The repository is the source of truth for implementation state.
