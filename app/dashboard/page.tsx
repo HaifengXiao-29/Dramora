@@ -9,7 +9,9 @@ import { ProjectStatusBadge } from "@/components/projects/project-status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireUser } from "@/lib/auth/session";
+import { formatCredits } from "@/lib/config/credits";
 import { CURRENT_PLAN_ID, PLANS } from "@/lib/config/plans";
+import { getCreditSummary } from "@/lib/db/credits";
 import { getCurrentProfile } from "@/lib/db/profiles";
 import { countProjects, getProjects } from "@/lib/db/projects";
 import { formatRelativeDate } from "@/lib/format";
@@ -18,10 +20,11 @@ const RECENT_LIMIT = 5;
 
 export default async function DashboardPage() {
   const { user } = await requireUser();
-  const [profile, projectCount, recent] = await Promise.all([
+  const [profile, projectCount, recent, credits] = await Promise.all([
     getCurrentProfile(),
     countProjects(),
     getProjects({ limit: RECENT_LIMIT }),
+    getCreditSummary(),
   ]);
 
   const name = profile?.displayName || user.email?.split("@")[0];
@@ -49,9 +52,22 @@ export default async function DashboardPage() {
           />
           <StatCard
             label="Credits"
-            value="Coming soon"
+            value={
+              credits.status === "ready" ? (
+                <>
+                  {formatCredits(credits.balance)}{" "}
+                  <span className="text-sm font-normal text-muted-foreground">available</span>
+                </>
+              ) : (
+                "Unavailable"
+              )
+            }
             icon={Coins}
-            footer="Credits for AI analysis and generation arrive in an upcoming release."
+            footer={
+              <Link href="/dashboard/credits" className="font-medium text-foreground underline-offset-4 hover:underline">
+                View usage →
+              </Link>
+            }
           />
           <StatCard
             label="Plan"

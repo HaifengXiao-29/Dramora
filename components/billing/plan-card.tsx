@@ -1,6 +1,7 @@
 import { Check } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
+import { formatPlanAllowance } from "@/lib/config/credits";
 import { formatPlanPrice, type Plan } from "@/lib/config/plans";
 import { cn } from "@/lib/utils";
 
@@ -29,6 +30,10 @@ export function PlanCard({ plan, badge, footer }: PlanCardProps) {
         <span className="text-sm text-muted-foreground"> / month</span>
       </p>
       <p className="mt-2 text-sm text-muted-foreground">{plan.description}</p>
+      <p className="mt-4 rounded-lg bg-muted/60 px-3 py-2 text-sm">
+        <span className="block text-xs text-muted-foreground">Plan allowance</span>
+        <span className="font-medium">{formatPlanAllowance(plan.id)}</span>
+      </p>
       <ul className="mt-5 flex-1 space-y-2 text-sm">
         {plan.features.map((feature) => (
           <li key={feature} className="flex items-start gap-2">

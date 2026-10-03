@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { ROUTES, safeRedirectPath } from "@/lib/auth/redirect";
+import { initializeCredits } from "@/lib/credits/service";
 import { getAppUrl, isSupabaseConfigured } from "@/lib/env";
 import { ERROR_MESSAGES } from "@/lib/errors";
 import {
@@ -101,6 +102,16 @@ export async function signup(
   if (error) {
     logger.warn("auth.signup_failed", { code: error.code, status: error.status });
     return { status: "error", message: authErrorMessage(error), values: { email } };
+  }
+
+  // Grant the signup credits now. Best-effort: if this fails, the dashboard
+  // initializes them on first visit (the operation is idempotent). An empty
+  // `identities` list is Supabase's placeholder for an already-registered
+  // email (enumeration protection) — there is no new user to initialize.
+  if (data.user && data.user.identities?.length !== 0) {
+    await initializeCredits(data.user.id).catch((creditError: unknown) => {
+      logger.warn("auth.signup_credit_init_failed", { error: creditError });
+    });
   }
 
   // Email confirmation disabled: the user is signed in immediately.

@@ -1,9 +1,9 @@
 /**
  * Plan catalogue for display (pricing section and billing page).
  *
- * Prices follow PROJECT_SPEC.md §28. Credit allowances are deliberately not
- * listed: they are defined with the credit system (Milestone 3) and Stripe
- * (Milestone 4), which will extend this configuration with Stripe price ids.
+ * Prices follow PROJECT_SPEC.md §28. Credit allowances live in
+ * lib/config/credits.ts (PLAN_CREDIT_ALLOWANCES). Stripe (Milestone 4) will
+ * extend this configuration with price ids.
  */
 
 export type PlanId = "free" | "creator" | "pro" | "studio";
@@ -23,14 +23,14 @@ export const PLANS: Plan[] = [
     name: "Free",
     monthlyPriceUsd: 0,
     description: "Explore the workspace and organize your ideas.",
-    features: ["Project workspace", "Starter monthly credits"],
+    features: ["Project workspace", "Welcome credits to try AI features"],
   },
   {
     id: "creator",
     name: "Creator",
     monthlyPriceUsd: 19,
     description: "For individual creators publishing regularly.",
-    features: ["All features", "More monthly credits"],
+    features: ["All features", "Credits renew every month"],
     highlighted: true,
   },
   {
@@ -38,14 +38,14 @@ export const PLANS: Plan[] = [
     name: "Pro",
     monthlyPriceUsd: 49,
     description: "For serious creators running several series.",
-    features: ["All features", "Larger monthly credit allowance"],
+    features: ["All features", "Credits renew every month"],
   },
   {
     id: "studio",
     name: "Studio",
     monthlyPriceUsd: 99,
     description: "For small studios and content teams.",
-    features: ["All features", "Largest monthly credit allowance"],
+    features: ["All features", "Credits renew every month"],
   },
 ];
 

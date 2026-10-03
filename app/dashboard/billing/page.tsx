@@ -1,5 +1,6 @@
 import { Coins, Info, Sparkles } from "lucide-react";
 import type { Metadata } from "next";
+import Link from "next/link";
 
 import { PlanCard } from "@/components/billing/plan-card";
 import { PageHeader } from "@/components/dashboard/page-header";
@@ -7,7 +8,9 @@ import { StatCard } from "@/components/dashboard/stat-card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { requireUser } from "@/lib/auth/session";
+import { formatCredits, formatPlanAllowance } from "@/lib/config/credits";
 import { CURRENT_PLAN_ID, PLANS } from "@/lib/config/plans";
+import { getCreditSummary } from "@/lib/db/credits";
 
 export const metadata: Metadata = {
   title: "Billing",
@@ -15,33 +18,47 @@ export const metadata: Metadata = {
 
 export default async function BillingPage() {
   await requireUser();
+  const credits = await getCreditSummary();
   const currentPlan = PLANS.find((plan) => plan.id === CURRENT_PLAN_ID);
 
   return (
     <div className="space-y-8">
-      <PageHeader title="Billing" description="Your plan, usage and subscription." />
+      <PageHeader title="Billing" description="Your plan, credits and subscription." />
 
       <Alert>
         <Info />
-        <AlertTitle>Billing is coming soon</AlertTitle>
+        <AlertTitle>Paid plans are coming soon</AlertTitle>
         <AlertDescription>
-          Paid plans and credits are not available yet. Every account is on the Free plan, and
-          nothing will be charged.
+          Subscriptions and credit purchases are not available yet. Every account is on the Free
+          plan, and nothing will be charged.
         </AlertDescription>
       </Alert>
 
       <div className="grid gap-4 sm:grid-cols-2">
         <StatCard
+          label="Current balance"
+          value={
+            credits.status === "ready" ? (
+              <>
+                {formatCredits(credits.balance)}{" "}
+                <span className="text-sm font-normal text-muted-foreground">credits</span>
+              </>
+            ) : (
+              "Unavailable"
+            )
+          }
+          icon={Coins}
+          footer={
+            <Link href="/dashboard/credits" className="font-medium text-foreground underline-offset-4 hover:underline">
+              View credit history →
+            </Link>
+          }
+        />
+        <StatCard
           label="Current plan"
           value={currentPlan?.name ?? "Free"}
           icon={Sparkles}
-          footer="You're on the Free plan during early access."
-        />
-        <StatCard
-          label="Usage"
-          value="Credits coming soon"
-          icon={Coins}
-          footer="Credits will be used for AI analysis and generation."
+          footer={`Plan allowance: ${formatPlanAllowance(CURRENT_PLAN_ID)}.`}
         />
       </div>
 

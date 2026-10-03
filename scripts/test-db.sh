@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Applies all migrations to a throwaway local PostgreSQL cluster and runs the
-# RLS test suite. Requires PostgreSQL client/server binaries (initdb, pg_ctl,
+# database test suites (RLS, credits, credit concurrency). Requires PostgreSQL client/server binaries (initdb, pg_ctl,
 # psql) on PATH — e.g. `brew install postgresql@17`. No Docker required.
 #
 # Usage: npm run test:db
@@ -57,6 +57,15 @@ for migration in "$ROOT"/supabase/migrations/*.sql; do
   "${PSQL[@]}" -f "$migration" >/dev/null
 done
 
-echo "Running RLS tests"
-"${PSQL[@]}" -f "$ROOT/scripts/db/rls-test.sql" 2>&1 | sed -e 's/^psql:[^ ]* NOTICE:  /  /'
+run_suite() {
+  echo "$1"
+  "${PSQL[@]}" -f "$2" 2>&1 | sed -e 's/^psql:[^ ]* NOTICE:  /  /'
+}
+
+run_suite "Running RLS tests" "$ROOT/scripts/db/rls-test.sql"
+run_suite "Running credit tests" "$ROOT/scripts/db/credits-test.sql"
+
+echo "Running credit concurrency tests"
+PSQL_ARGS="${PSQL[*]}" bash "$ROOT/scripts/db/credits-concurrency.sh"
+
 echo "All database tests passed."

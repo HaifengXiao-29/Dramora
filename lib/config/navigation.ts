@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  Coins,
   CreditCard,
   FolderKanban,
   LayoutDashboard,
@@ -28,6 +29,7 @@ export const DASHBOARD_NAV: NavItem[] = [
   { href: "/dashboard/projects", label: "Projects", icon: FolderKanban },
   { href: "/dashboard/analyzer", label: "Analyzer", icon: ScanSearch, comingSoon: true },
   { href: "/dashboard/stories", label: "Stories", icon: BookOpen, comingSoon: true },
+  { href: "/dashboard/credits", label: "Credits", icon: Coins },
   { href: "/dashboard/billing", label: "Billing", icon: CreditCard },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];

@@ -6,10 +6,10 @@ A SaaS that helps short-form creators analyze what makes short dramas work and
 turn their own ideas into structured, episodic stories. The long-term product
 vision and architecture are described in [`PROJECT_SPEC.md`](./PROJECT_SPEC.md).
 
-> **Status:** Milestone 2 — SaaS Shell. Authentication, the application shell,
-> project management and profile settings work today. AI features, credits and
-> billing are planned for later milestones and are clearly marked "Coming soon"
-> in the app.
+> **Status:** Milestone 3 — Credits. Authentication, the application shell,
+> projects, profile settings and the credit system (balance, ledger, history)
+> work today. AI features and paid billing are planned for later milestones and
+> are clearly marked "Coming soon" in the app.
 
 ### Branding
 
@@ -61,7 +61,7 @@ Then fill in `.env.local` (see below) and apply the database migration.
 | ------------------------------- | -------- | ------------------ | ----------- |
 | `NEXT_PUBLIC_SUPABASE_URL`      | Yes      | Yes                | Your Supabase project URL, e.g. `https://abcd1234.supabase.co`. |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Yes      | Yes                | The project's public client key — the legacy **anon** key or the newer **publishable** key (`sb_publishable_…`). Safe to expose: all data access is enforced by Row Level Security. |
-| `SUPABASE_SERVICE_ROLE_KEY`     | No (M1)  | **Never**          | Secret key that bypasses RLS. Not used in Milestone 1; reserved for trusted server jobs (e.g. Stripe webhooks) later. Never prefix it with `NEXT_PUBLIC_`. |
+| `SUPABASE_SERVICE_ROLE_KEY`     | Yes      | **Never**          | Secret key that bypasses RLS. Used **only** by the credit service (`lib/credits/service.ts`) to call the credit database functions. Without it the app runs but shows credits as unavailable. Never prefix it with `NEXT_PUBLIC_`. Local stack: `npx supabase status` → `SERVICE_ROLE_KEY`. |
 | `NEXT_PUBLIC_APP_URL`           | Prod     | Yes                | Public base URL of the app, used to build links in auth emails. Defaults to `http://localhost:3000`. **Must be set in production.** |
 
 If the Supabase variables are missing, the app still runs: public pages work,
@@ -71,8 +71,9 @@ configure (in development) instead of crashing.
 ## Supabase setup
 
 1. Create a project at [supabase.com/dashboard](https://supabase.com/dashboard).
-2. **Project Settings → API** (or the **Connect** dialog): copy the **Project URL**
-   and the **anon / publishable** key into `.env.local`.
+2. **Project Settings → API** (or the **Connect** dialog): copy the **Project URL**,
+   the **anon / publishable** key and the **service_role / secret** key into
+   `.env.local` (`SUPABASE_SERVICE_ROLE_KEY` is required for credits).
 3. **Authentication → URL Configuration**:
    - **Site URL:** `http://localhost:3000` (your production URL once deployed).
    - **Redirect URLs:** add `http://localhost:3000/auth/callback` and, later,
@@ -97,14 +98,14 @@ configure (in development) instead of crashing.
 The schema lives in [`supabase/migrations/`](./supabase/migrations) and is the
 source of truth — don't create tables by hand in the dashboard.
 
-The first migration creates:
+The migrations create:
 
-- `profiles` — one row per auth user, created automatically by a database
-  trigger on sign-up (same transaction, no race conditions).
-- `projects` — a user's short-drama productions (`status` defaults to `draft`).
-- Row Level Security on both tables: users can only read and modify their own
-  rows. The `anon` role has no access; ownership and email columns cannot be
-  changed by users.
+- `20261002213000_foundation.sql` — `profiles` (one row per auth user, created
+  by a sign-up trigger) and `projects`, both with Row Level Security: users
+  can only read and modify their own rows; `anon` has no access.
+- `20261003120000_credits.sql` — `credit_balances` and the append-only
+  `credit_transactions` ledger, integrity triggers, RLS (read-own only) and the
+  credit functions (callable by `service_role` only). See **Credit system**.
 
 **Option A — Supabase CLI (recommended).** The CLI is installed as a dev
 dependency:
@@ -115,10 +116,11 @@ npx supabase link --project-ref <your-project-ref>
 npm run db:push            # applies supabase/migrations to the linked project
 ```
 
-**Option B — SQL editor.** Open **SQL Editor** in the Supabase dashboard, paste
-the contents of `supabase/migrations/20261002213000_foundation.sql`, and run it.
-(Use this only for a fresh project; prefer the CLI so migration history is
-tracked.)
+**Option B — SQL editor.** Open **SQL Editor** in the Supabase dashboard and run
+**every** file in `supabase/migrations/`, one at a time, in filename (timestamp)
+order — currently `20261002213000_foundation.sql`, then
+`20261003120000_credits.sql`. (Use this only for a fresh project; prefer the CLI
+so migration history is tracked.)
 
 **Adding migrations later:**
 
@@ -126,11 +128,67 @@ tracked.)
 npx supabase migration new <name>   # creates supabase/migrations/<timestamp>_<name>.sql
 npm run db:push
 npm run db:types                    # regenerate types/database.ts from the linked project
+npm run db:types:local              # …or from the local stack (types/database.ts is generated — don't hand-edit it)
 ```
 
 **Local Supabase stack (optional, needs Docker):** `npx supabase start` runs
-Postgres, Auth and Studio locally and applies the migrations automatically.
-Use the URL and anon key it prints in `.env.local`.
+Postgres, Auth and Studio locally and applies the migrations (and
+`supabase/seed.sql`) automatically. Put the URL, anon key and service-role key
+it prints (`npx supabase status`) in `.env.local`.
+
+## Credit system
+
+Credits are the unit every AI feature will spend. The system is infrastructure
+only in this milestone: **nothing charges credits yet**.
+
+**Tables** (`supabase/migrations/20261003120000_credits.sql`):
+
+- `credit_balances` — one row per user: `balance` (never negative), `lifetime_credits`.
+- `credit_transactions` — the append-only ledger: signed `amount` (+ added,
+  − used), `balance_after`, `type` (`initial_grant`, `purchase`,
+  `subscription_grant`, `generation`, `refund`, `admin_grant`, `adjustment`),
+  `description`, `reference_id`, `metadata`.
+
+**Guarantees enforced by Postgres**, not by application code:
+
+| Guarantee | How |
+| --- | --- |
+| No negative balance | `CHECK (balance >= 0)` plus an explicit check in the function |
+| Atomic, race-free deductions | the user's balance row is locked (`FOR UPDATE`) for each operation |
+| Every change is in the ledger | triggers reject any balance write or ledger insert outside the credit function — even from `service_role` |
+| Ledger is immutable | triggers block `UPDATE`/`DELETE` (rows go only when the user account is deleted) |
+| Idempotency | unique `(type, reference_id)`; replaying an operation returns the original result with `applied: false` |
+| Users can't change credits | RLS: users may only `SELECT` their own rows; mutation functions are executable by `service_role` only |
+
+**Free credits.** `FREE_SIGNUP_CREDITS` in `lib/config/credits.ts` is granted
+once per user by `initializeCredits()` — at signup and, as a fallback, the
+first time the dashboard sees a user without a balance (e.g. accounts created
+before credits existed). The initial grant's reference is derived from the user
+id, so repeated or concurrent calls can never grant twice.
+
+**Server-side operations** (`lib/credits/service.ts`, server-only):
+
+```ts
+initializeCredits(userId)
+deductCredits({ userId, amount, referenceId, type?, description?, metadata? })
+refundCredits({ userId, referenceId, amount?, description?, metadata? }) // refunds a generation charge
+grantCredits({ userId, amount, type, referenceId, description?, metadata? })
+getBalance(userId)
+getTransactions({ userId, limit?, cursor? })
+```
+
+Rules: call them only from trusted server code; take `userId` from the
+verified session (or a verified webhook) and never let a client choose an
+amount; always pass a stable `referenceId` (e.g. the generation job id) so
+retries are safe. Failures throw `CreditError` with codes such as
+`INSUFFICIENT_CREDITS`, `CREDIT_TRANSACTION_ALREADY_EXISTS`,
+`INVALID_CREDIT_AMOUNT`, `REFUND_NOT_ALLOWED` and `CREDITS_UNAVAILABLE`, each
+with a user-friendly message.
+
+**Tests:** `npm run test:db` (SQL suite + parallel-connection concurrency
+tests, e.g. two simultaneous 80-credit deductions on 100 credits → exactly one
+succeeds, balance 20), `npm test` (service validation and error mapping) and
+`npm run test:integration` (real stack over HTTP).
 
 ## Development
 
@@ -146,8 +204,10 @@ Open [http://localhost:3000](http://localhost:3000).
 | `npm run dev`        | Start the dev server. |
 | `npm run lint`       | ESLint. |
 | `npm run typecheck`  | Generate Next.js route types, then `tsc --noEmit`. |
-| `npm test`           | Unit tests (Vitest): validation, redirect safety, env handling, navigation, date formatting. |
-| `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs the RLS test suite (needs `initdb`/`pg_ctl`/`psql` on `PATH`; no Docker). |
+| `npm test`           | Unit tests (Vitest): validation, redirect safety, env handling, navigation, date formatting, credit service (validation, error mapping, logging, pagination). |
+| `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs the RLS, credit and credit-concurrency suites (needs PostgreSQL binaries; no Docker). |
+| `npm run test:db:docker` | Same as `test:db`, inside a `postgres:18` container — use it if native `initdb` fails (e.g. macOS shared-memory limits). |
+| `npm run test:integration` | Runs the real credit service against the local Supabase stack (`npx supabase start`, `.env.local`): concurrency, idempotency and RLS over HTTP. Creates and deletes its own test users. |
 | `npm run build`      | Production build. |
 
 > `npx tsc --noEmit` on its own needs route types generated first — run
@@ -166,9 +226,9 @@ npm start
 2. In Vercel, **Add New → Project**, import the repository. The Next.js preset
    is detected automatically.
 3. **Settings → Environment Variables:** add `NEXT_PUBLIC_SUPABASE_URL`,
-   `NEXT_PUBLIC_SUPABASE_ANON_KEY` and `NEXT_PUBLIC_APP_URL`
-   (`https://<your-domain>`). Add `SUPABASE_SERVICE_ROLE_KEY` only when a later
-   milestone needs it, and never as a `NEXT_PUBLIC_` variable.
+   `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (required for
+   credits — never as a `NEXT_PUBLIC_` variable) and `NEXT_PUBLIC_APP_URL`
+   (`https://<your-domain>`).
 4. **Settings → General → Node.js Version:** 22.x or newer.
 5. Deploy. Then, in Supabase **Authentication → URL Configuration**, set the
    **Site URL** to your production URL and add
@@ -183,7 +243,7 @@ app/
   (marketing)/          Public landing page (+ header/footer layout)
   (auth)/login, signup  Auth pages
   auth/callback/        Route handler for links in auth emails
-  dashboard/            Protected app: home, projects, analyzer*, stories*, billing*, settings
+  dashboard/            Protected app: home, projects, analyzer*, stories*, credits, billing*, settings
   opengraph-image.tsx   Generated social preview image (uses the brand config)
 components/
   ui/                   shadcn/ui primitives (generated; edit sparingly)
@@ -194,13 +254,15 @@ components/
   projects/             Project form, card, edit/delete dialogs, status badge
   settings/             Profile form
   billing/              Plan card (pricing section + billing page)
+  credits/              Credit history table and signed amounts
   feedback/             FlashToast (toast after server-side redirects)
   forms/                Shared form helpers (field errors, submit button)
 lib/
-  config/               brand.ts, navigation.ts (single nav config), plans.ts (display pricing)
-  supabase/             Supabase clients: browser, server, proxy (session refresh)
+  config/               brand.ts, navigation.ts, plans.ts, credits.ts (amounts & formatting)
+  supabase/             Supabase clients: browser, server, proxy, admin (service role, credits only)
   auth/                 Session helpers, auth server actions, safe redirects
-  db/                   Server-only data access (the only place that queries tables)
+  db/                   Server-only data access for the signed-in user (RLS client)
+  credits/              Credit service (server-only mutations), queries, errors, types
   projects/, profile/   Server actions and domain constants
   validation/           Zod schemas
   env.ts, errors.ts, logger.ts, forms.ts, format.ts, notices.ts
@@ -209,8 +271,8 @@ supabase/
   config.toml           Supabase CLI / local stack config
   migrations/           SQL migrations (source of truth)
   seed.sql              Local-only test users (alice/bob) and a sample project
-scripts/                test-db.sh + SQL fixtures for RLS tests
-tests/                  Vitest unit tests
+scripts/                test-db.sh + SQL suites (RLS, credits) and the credit concurrency test
+tests/                  Vitest unit tests; tests/integration/ runs against the local stack
 proxy.ts                Next.js proxy (formerly "middleware"): session refresh + route gating
 ```
 
@@ -221,10 +283,13 @@ proxy.ts                Next.js proxy (formerly "middleware"): session refresh +
 - **Authorization is enforced three times:** the proxy redirects signed-out
   users away from `/dashboard`; pages and the data layer verify the session
   (`getClaims()` validates the JWT); and PostgreSQL RLS is the final authority.
-- **Data access** goes through `lib/db/*` only. Ownership (`user_id`) always
-  comes from the verified session, never from form input.
+- **Data access** goes through `lib/db/*` (the signed-in user's RLS client) or,
+  for credits, `lib/credits/*`. Ownership (`user_id`) always comes from the
+  verified session, never from form input.
 - **Server actions** validate input with Zod and return user-safe messages.
   Internal errors are logged as structured JSON and never shown to users.
+- **Credits** change only through `lib/credits/service.ts` → Postgres functions
+  (service role). The only credit server action is read-only pagination.
 - **Secrets** are server-only. Client code reads only `NEXT_PUBLIC_*` values.
 - **Feedback** uses one toast system (sonner). Actions that redirect (create,
   delete) pass a fixed notice code (`?notice=project-created`) that
@@ -247,9 +312,17 @@ shadcn/ui; Supabase SSR auth (sign-up, login, logout, email callback);
 - Analyzer, Stories and Billing placeholders that describe the future feature without pretending to work
 - Toast notifications, relative dates ("Updated 2 hours ago"), loading/empty/error/not-found states
 
+**Milestone 3 — Credits:**
+
+- `credit_balances` + append-only `credit_transactions` with RLS, integrity triggers and idempotency
+- Atomic database functions for initialization, deduction, refunds and grants (service role only)
+- Credit service with Zod validation and domain errors; signup and lazy credit initialization
+- Dashboard credit balance, `/dashboard/credits` history with cursor pagination, plan allowances on billing/pricing
+- SQL, concurrency, unit and integration test suites
+
 ## Future milestones
 
 See [`PROJECT_SPEC.md` § 54](./PROJECT_SPEC.md) for the full plan:
 
-3. Credits · 4. Stripe · 5. AI Analyzer · 6. Story Generator ·
+4. Stripe · 5. AI Analyzer · 6. Story Generator ·
 7. Episode Generator · 8. Polish (SEO, analytics) · 9. Production

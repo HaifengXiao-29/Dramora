@@ -2,6 +2,7 @@ import { ChevronDown } from "lucide-react";
 
 import { Container } from "@/components/layout/container";
 import { brand } from "@/lib/config/brand";
+import { FREE_SIGNUP_CREDITS, formatCredits } from "@/lib/config/credits";
 
 const FAQS = [
   {
@@ -12,7 +13,7 @@ const FAQS = [
   {
     question: "Is it free to start?",
     answer:
-      "Yes. Every account starts on the Free plan. Paid plans with larger monthly credit allowances are coming soon, and nothing is charged today.",
+      `Yes. Every account starts on the Free plan with ${formatCredits(FREE_SIGNUP_CREDITS)} welcome credits. Paid plans with monthly credit allowances are coming soon, and nothing is charged today.`,
   },
   {
     question: "Will this make my drama go viral?",

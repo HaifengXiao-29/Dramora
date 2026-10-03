@@ -15,7 +15,10 @@
     "test:watch": "vitest",
     "test:db": "bash scripts/test-db.sh",
     "db:push": "supabase db push",
-    "db:types": "supabase gen types typescript --linked > types/database.ts"
+    "db:types": "supabase gen types typescript --linked > types/database.ts",
+    "test:integration": "vitest run --config vitest.integration.config.mts",
+    "db:types:local": "supabase gen types typescript --local > types/database.ts",
+    "test:db:docker": "docker run --rm -u postgres -e PG_BIN=/usr/lib/postgresql/18/bin -v \"$PWD\":/repo:ro -w /repo postgres:18 bash scripts/test-db.sh"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
