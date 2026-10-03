@@ -1,6 +1,7 @@
 import { Clapperboard } from "lucide-react";
 import Link from "next/link";
 
+import { FrameMark } from "@/components/brand/frame-mark";
 import { cn } from "@/lib/utils";
 import { brand } from "@/lib/config/brand";
 
@@ -8,9 +9,11 @@ type LogoProps = {
   href?: string;
   className?: string;
   onClick?: () => void;
+  /** "tile" (app) or "frame" (marketing site). */
+  mark?: "tile" | "frame";
 };
 
-export function Logo({ href = "/", className, onClick }: LogoProps) {
+export function Logo({ href = "/", className, onClick, mark = "tile" }: LogoProps) {
   return (
     <Link
       href={href}
@@ -20,13 +23,17 @@ export function Logo({ href = "/", className, onClick }: LogoProps) {
         className,
       )}
     >
-      <span
-        aria-hidden="true"
-        className="flex size-7 items-center justify-center rounded-md bg-brand text-brand-foreground"
-      >
-        <Clapperboard className="size-4" />
-      </span>
-      <span>{brand.productName}</span>
+      {mark === "frame" ? (
+        <FrameMark className="size-[22px] text-brand" />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="flex size-7 items-center justify-center rounded-md bg-brand text-brand-foreground"
+        >
+          <Clapperboard className="size-4" />
+        </span>
+      )}
+      <span className="whitespace-nowrap">{brand.productName}</span>
     </Link>
   );
 }

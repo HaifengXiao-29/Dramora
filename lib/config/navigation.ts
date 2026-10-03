@@ -72,3 +72,30 @@ export function getBreadcrumbs(pathname: string): Breadcrumb[] {
 
   return [{ label: section.label, href: section.href }, { label: child }];
 }
+
+// ------------------------------------------------------------- marketing site
+
+export type MarketingLink = { href: string; label: string };
+
+/** Header links on the public site, in page order. */
+export const MARKETING_NAV: MarketingLink[] = [
+  { href: "/#how-it-works", label: "How it works" },
+  { href: "/#product", label: "Product" },
+  { href: "/#pricing", label: "Pricing" },
+];
+
+/** The mobile menu adds the FAQ. */
+export const MARKETING_MENU: MarketingLink[] = [...MARKETING_NAV, { href: "/#faq", label: "FAQ" }];
+
+export const MARKETING_FOOTER_NAV: MarketingLink[] = [
+  { href: "/#how-it-works", label: "How it works" },
+  { href: "/#product", label: "Product" },
+  { href: "/#pricing", label: "Pricing" },
+  { href: "/#faq", label: "FAQ" },
+];
+
+export const MARKETING_AUTH = {
+  // Same verb as the sign-in page.
+  login: { href: "/login", label: "Sign in" },
+  signup: { href: "/signup", label: "Get started" },
+} as const satisfies Record<string, MarketingLink>;

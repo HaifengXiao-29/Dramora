@@ -6,6 +6,10 @@ import { PAYMENT_PROBLEM_STATUSES, type SubscriptionSummary } from "@/lib/billin
 import { getPlan } from "@/lib/config/plans";
 import { formatDate } from "@/lib/format";
 
+/** How plan changes and cancellations work — shown on Billing and the public pricing. */
+export const BILLING_POLICY_COPY =
+  "Upgrades start right away: you pay the prorated difference and get the extra credits for the rest of the period. Downgrades and cancellations take effect at the end of the billing period, and credits you already have are never removed.";
+
 /** One line describing what happens next, e.g. "Renews on Oct 31, 2026". */
 export function describeSubscription(subscription: SubscriptionSummary): string {
   const { status } = subscription;

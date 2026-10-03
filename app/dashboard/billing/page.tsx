@@ -22,7 +22,7 @@ import {
   startCheckout,
 } from "@/lib/billing/actions";
 import { isBillingConfigured } from "@/lib/billing/config";
-import { describeSubscription, isCanceling } from "@/lib/billing/display";
+import { BILLING_POLICY_COPY, describeSubscription, isCanceling } from "@/lib/billing/display";
 import { purchasablePlanKeys } from "@/lib/billing/plans";
 import {
   BLOCKING_STATUSES,
@@ -284,11 +284,7 @@ export default async function BillingPage() {
           <h2 id="plans-heading" className="text-base font-semibold">
             Plans
           </h2>
-          <p className="text-sm text-muted-foreground">
-            Upgrades start right away: you pay the prorated difference and get the extra credits for the rest of the
-            period. Downgrades and cancellations take effect at the end of the billing period, and credits you
-            already have are never removed.
-          </p>
+          <p className="text-sm text-muted-foreground">{BILLING_POLICY_COPY}</p>
         </div>
         <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {PLANS.map((plan) => {

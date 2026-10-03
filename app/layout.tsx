@@ -4,6 +4,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import { Toaster } from "@/components/ui/sonner";
 import { brand } from "@/lib/config/brand";
 import { getAppUrl } from "@/lib/env";
+import { HOME_SEO } from "@/lib/seo";
 
 import "./globals.css";
 
@@ -20,22 +21,22 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   metadataBase: new URL(getAppUrl()),
   title: {
-    default: `${brand.productName} — ${brand.tagline}`,
+    default: HOME_SEO.title,
     template: `%s · ${brand.productName}`,
   },
-  description: brand.description,
+  description: HOME_SEO.description,
   applicationName: brand.productName,
+  // Pages inherit these (and the file-based opengraph-image) unless they set their own.
   openGraph: {
     type: "website",
     siteName: brand.productName,
-    title: `${brand.productName} — ${brand.tagline}`,
-    description: brand.description,
-    url: "/",
+    title: HOME_SEO.title,
+    description: HOME_SEO.description,
   },
   twitter: {
     card: "summary_large_image",
-    title: `${brand.productName} — ${brand.tagline}`,
-    description: brand.description,
+    title: HOME_SEO.title,
+    description: HOME_SEO.description,
   },
 };
 

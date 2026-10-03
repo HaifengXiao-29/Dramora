@@ -10,6 +10,8 @@
   --font-sans: var(--font-sans);
   --font-mono: var(--font-geist-mono);
   --font-heading: var(--font-sans);
+  /* Marketing only (loaded by app/(marketing)/layout.tsx). */
+  --font-display: var(--font-instrument-serif);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -48,6 +50,23 @@
   --radius-2xl: calc(var(--radius) * 1.8);
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
+  /* Marketing ("theme-studio") colors — they resolve only inside .theme-studio. */
+  --color-bar: var(--bar);
+  --color-faint: var(--faint);
+  --color-line-strong: var(--line-strong);
+  --color-line-planned: var(--line-planned);
+  --color-paper: var(--paper);
+  --color-paper-foreground: var(--paper-foreground);
+  --color-paper-muted: var(--paper-muted);
+  --color-paper-line: var(--paper-line);
+  --color-signal: var(--signal);
+  --color-signal-hover: var(--signal-hover);
+  --color-signal-foreground: var(--signal-foreground);
+  --color-app: var(--app);
+  --color-app-foreground: var(--app-foreground);
+  --color-app-muted: var(--app-muted);
+  --color-app-muted-foreground: var(--app-muted-foreground);
+  --color-app-border: var(--app-border);
 }
 
 :root {
@@ -122,6 +141,180 @@
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.556 0 0);
+}
+
+/*
+ * Marketing site theme ("Slugline"): a warm near-black stage, ivory text,
+ * ivory "script paper" for story artifacts and one tungsten-amber signal for
+ * shipped progress and the action to take. Scoped to the marketing layout
+ * wrapper; :root, .dark and the dashboard are untouched. Unlayered and after
+ * .dark, so it wins by source order. Hex mirrors: lib/config/studio-colors.ts.
+ */
+.theme-studio {
+  --background: oklch(0.155 0.008 70);
+  --foreground: oklch(0.945 0.012 85);
+  --card: oklch(0.195 0.009 70);
+  --card-foreground: oklch(0.945 0.012 85);
+  --popover: oklch(0.195 0.009 70);
+  --popover-foreground: oklch(0.945 0.012 85);
+  --muted: oklch(0.195 0.009 70);
+  --muted-foreground: oklch(0.74 0.014 80);
+  --secondary: oklch(0.235 0.010 70);
+  --secondary-foreground: oklch(0.945 0.012 85);
+  --accent: oklch(0.235 0.010 70);
+  --accent-foreground: oklch(0.945 0.012 85);
+  --primary: oklch(0.80 0.145 72);
+  --primary-foreground: oklch(0.20 0.03 60);
+  --brand: oklch(0.80 0.145 72);
+  --brand-foreground: oklch(0.20 0.03 60);
+  --border: oklch(0.32 0.012 72);
+  --input: oklch(0.42 0.012 72);
+  --ring: oklch(0.945 0.012 85);
+  --destructive: oklch(0.704 0.191 22.216);
+  --radius: 0.25rem;
+  --bar: oklch(0.115 0.006 70);
+  --faint: oklch(0.64 0.012 78);
+  --line-strong: oklch(0.42 0.012 72);
+  --line-planned: oklch(0.53 0.010 70);
+  --paper: oklch(0.955 0.016 88);
+  --paper-foreground: oklch(0.23 0.012 70);
+  --paper-muted: oklch(0.47 0.014 70);
+  --paper-line: oklch(0.86 0.016 85);
+  --signal: oklch(0.80 0.145 72);
+  --signal-hover: oklch(0.85 0.13 76);
+  --signal-foreground: oklch(0.20 0.03 60);
+  /* The light "live" island uses the app's real light values. */
+  --app: oklch(1 0 0);
+  --app-foreground: oklch(0.145 0 0);
+  --app-muted: oklch(0.97 0 0);
+  --app-muted-foreground: oklch(0.556 0 0);
+  --app-border: oklch(0.922 0 0);
+}
+
+.theme-studio :focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+html:has(.theme-studio),
+html:has(.theme-studio) body {
+  background-color: oklch(0.155 0.008 70);
+  color-scheme: dark;
+}
+
+/* Marketing type scale (utilities, not --text-* tokens, so cn() never merges them away). */
+@utility type-display-xl {
+  font-family: var(--font-instrument-serif), Georgia, serif;
+  font-weight: 400;
+  font-size: clamp(2.75rem, 1.5rem + 5vw, 6rem);
+  line-height: 0.94;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+@utility type-display-l {
+  font-family: var(--font-instrument-serif), Georgia, serif;
+  font-weight: 400;
+  font-size: clamp(2.25rem, 1.4rem + 3.2vw, 4.25rem);
+  line-height: 1;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+  max-inline-size: 22ch;
+}
+@utility type-display-m {
+  font-family: var(--font-instrument-serif), Georgia, serif;
+  font-weight: 400;
+  font-size: clamp(1.75rem, 1.2rem + 1.6vw, 2.75rem);
+  line-height: 1.05;
+}
+@utility type-lead {
+  font-size: 1.0625rem;
+  line-height: 1.55;
+  color: var(--muted-foreground);
+  max-inline-size: 56ch;
+  @media (width >= 48rem) {
+    font-size: 1.125rem;
+  }
+}
+@utility type-label {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-weight: 500;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+@utility type-meta {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-weight: 400;
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+}
+@utility type-chip {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-weight: 500;
+  font-size: 0.6875rem;
+  line-height: 1rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+@utility type-script {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-weight: 400;
+  font-size: 0.75rem;
+  line-height: 1.6;
+  @media (width >= 48rem) {
+    font-size: 0.8125rem;
+  }
+}
+
+/*
+ * Marketing motion: scroll-linked and CSS-only. The default render is the
+ * final state (nothing starts hidden), so browsers without
+ * animation-timeline and reduced-motion users see everything.
+ */
+@keyframes studio-draw-x {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+@keyframes studio-draw-y {
+  from { transform: scaleY(0); }
+  to { transform: scaleY(1); }
+}
+@keyframes studio-node {
+  from { transform: scale(0.6); }
+  to { transform: scale(1); }
+}
+@keyframes studio-frame-in {
+  from { opacity: 0.6; translate: 0 16px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) {
+    .studio-leadin {
+      transform-origin: left center;
+      animation: studio-draw-x linear both;
+      animation-timeline: view();
+      animation-range: entry 20% cover 40%;
+    }
+    @media (width < 80rem) {
+      .studio-leadin {
+        transform-origin: center top;
+        animation-name: studio-draw-y;
+      }
+    }
+    .studio-node-live {
+      animation: studio-node cubic-bezier(0.2, 0.7, 0.2, 1) both;
+      animation-timeline: view();
+      animation-range: cover 30% cover 42%;
+    }
+    .studio-frame {
+      animation: studio-frame-in cubic-bezier(0.2, 0.7, 0.2, 1) both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 60%;
+    }
+  }
 }
 
 @layer base {

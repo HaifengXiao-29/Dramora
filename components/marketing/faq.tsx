@@ -1,58 +1,149 @@
 import { ChevronDown } from "lucide-react";
 
 import { Container } from "@/components/layout/container";
+import { SlugRow } from "@/components/marketing/kit/slug-row";
 import { brand } from "@/lib/config/brand";
 import { FREE_SIGNUP_CREDITS, formatCredits } from "@/lib/config/credits";
+import { DEFAULT_PLAN_ID, getPlan } from "@/lib/config/plans";
+import {
+  PIPELINE_ORDER,
+  STAGES,
+  describeCreditCosts,
+  isAnyCreditToolLive,
+  joinWithAnd,
+  toolsByStatus,
+  type Stage,
+} from "@/lib/config/release";
 
-const FAQS = [
-  {
-    question: `What can I do with ${brand.productName} today?`,
-    answer:
-      "You can create an account and organize your short-drama productions as projects. The drama analyzer, story generator and episode scripts are in development and will be released in stages.",
-  },
-  {
-    question: "Is it free to start?",
-    answer:
-      `Yes. Every account starts on the Free plan with ${formatCredits(FREE_SIGNUP_CREDITS)} welcome credits. Paid plans with monthly credit allowances are coming soon, and nothing is charged today.`,
-  },
-  {
-    question: "Will this make my drama go viral?",
-    answer:
-      "No tool can promise that. The goal is to help you understand storytelling structure — hooks, conflict, twists and cliffhangers — and apply it to your own ideas. Results depend on your content and audience.",
-  },
-  {
-    question: "Which platforms is it designed for?",
-    answer:
-      "Vertical, serialized short-form video — the kind of short dramas published on TikTok, YouTube Shorts and Instagram Reels.",
-  },
-  {
-    question: "Do I need screenwriting experience?",
-    answer:
-      "No. The workflow is designed to give structure to creators at any level, while keeping you in control of the story.",
-  },
-];
+type QuestionAndAnswer = { question: string; answer: string };
 
-export function Faq() {
+/** "the A", "the A and the B", "the A, the B and the C". */
+function listTools(tools: string[]): string {
+  return joinWithAnd(tools.map((tool) => `the ${tool}`));
+}
+
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function isOrAre(tools: string[]): string {
+  return tools.length > 1 ? "are" : "is";
+}
+
+/**
+ * Where the tools stand, from lib/config/release.ts. Today: "The Drama
+ * Analyzer is in development, and the Story generator and the Episode
+ * generator are planned after it." Projects (the Idea stage) is covered by the
+ * answer's first sentence; a tool with stages at several statuses is named once,
+ * at its most advanced one.
+ */
+function toolStatusSentences(): string {
+  const live = toolsByStatus("live").filter((tool) => tool !== STAGES.idea.tool);
+  const building = toolsByStatus("in_development").filter((tool) => !live.includes(tool));
+  const planned = toolsByStatus("planned").filter((tool) => !live.includes(tool) && !building.includes(tool));
+
+  const sentences: string[] = [];
+  if (live.length > 0) sentences.push(`${capitalize(listTools(live))} ${isOrAre(live)} live too.`);
+  if (building.length > 0) {
+    const pronoun = building.length > 1 ? "them" : "it";
+    const after = planned.length > 0 ? `, and ${listTools(planned)} ${isOrAre(planned)} planned after ${pronoun}` : "";
+    sentences.push(`${capitalize(listTools(building))} ${isOrAre(building)} in development${after}.`);
+  } else if (planned.length > 0) {
+    sentences.push(`${capitalize(listTools(planned))} ${isOrAre(planned)} planned.`);
+  }
+  return sentences.join(" ");
+}
+
+/** The first tool in the pipeline that will spend credits, e.g. "Drama Analyzer". */
+function firstCreditTool(): string | null {
+  const stage = PIPELINE_ORDER.map((id) => STAGES[id] as Stage).find((s) => (s.creditCost ?? 0) > 0);
+  return stage?.tool ?? null;
+}
+
+function buildFaqs(billingLive: boolean): QuestionAndAnswer[] {
+  const freeCredits = formatCredits(FREE_SIGNUP_CREDITS);
+  const creditTool = firstCreditTool();
+  const noToolSpendsYet =
+    !isAnyCreditToolLive() && creditTool ? ` No tool spends credits yet — the ${creditTool} will be the first.` : "";
+  // Widened to Stage so the answer flips to "It's built" when the analyzer ships.
+  const analyzer: Stage = STAGES.analyze;
+  const analyzerBuilt = analyzer.status === "live" ? "It's built" : "It's being built";
+
+  return [
+    {
+      question: `What can I do with ${brand.productName} today?`,
+      answer: [
+        "Create a project for each short-drama series — with a description, a genre and a status — and see every credit added or used in your credit history.",
+        toolStatusSentences(),
+      ]
+        .filter(Boolean)
+        .join(" "),
+    },
+    {
+      question: "Is it free to start?",
+      answer:
+        `Yes. Every account starts on the ${getPlan(DEFAULT_PLAN_ID).name} plan with ${freeCredits} credits on signup, and no card is required.` +
+        (billingLive
+          ? " Paid plans add a monthly credit allowance; you can upgrade from Billing at any time."
+          : " Paid plans aren't open yet, so there's nothing to pay."),
+    },
+    {
+      question: "How do credits work?",
+      answer:
+        `Each AI tool has a fixed credit cost, shown before you run it. ${describeCreditCosts()} ` +
+        "Projects don't use credits. Every credit added or used appears in your credit history, and your balance can never go below zero." +
+        noToolSpendsYet,
+    },
+    {
+      question: "Will this make my drama go viral?",
+      answer:
+        "No tool can promise that. The goal is to help you understand storytelling structure — hooks, conflict, twists and cliffhangers — and apply it to your own ideas. Results depend on your content and audience.",
+    },
+    {
+      question: "Does it generate video or voices?",
+      answer: `Not today. ${brand.productName} is built for the story work, not video. ${toolStatusSentences()} Video generation, AI voices and auto-posting aren't part of the product.`,
+    },
+    {
+      question: "Can the Analyzer read a TikTok or YouTube link?",
+      answer: `No. ${analyzerBuilt} for text: paste a script, transcript or synopsis. It won't download, scrape or watch videos, and there's no integration with TikTok, YouTube Shorts or Instagram Reels — the platforms this vertical, serialized format is made for.`,
+    },
+    {
+      question: "Can my team share a workspace?",
+      answer: "Not today. Accounts are individual, and each series lives in its own project.",
+    },
+  ];
+}
+
+/**
+ * SC. 09 — straight answers about where the product is today. Release status,
+ * credit costs and the free allowance come from config; the billing answer
+ * depends on whether paid plans are open.
+ */
+export function Faq({ billingLive }: { billingLive: boolean }) {
+  const faqs = buildFaqs(billingLive);
+
   return (
-    <section id="faq" aria-labelledby="faq-heading" className="scroll-mt-16 border-b">
-      <Container className="grid gap-10 py-16 sm:py-20 lg:grid-cols-[1fr_2fr]">
-        <div className="space-y-2">
-          <h2 id="faq-heading" className="text-2xl font-semibold tracking-tight sm:text-3xl">
-            Frequently asked questions
+    <section id="faq" aria-labelledby="faq-heading" className="scroll-mt-20 border-t">
+      <Container className="grid gap-y-10 py-16 md:gap-y-12 md:py-20 lg:grid-cols-12 lg:gap-x-8 lg:py-24">
+        <div className="min-w-0 lg:col-span-4">
+          <SlugRow name="Questions" />
+          <h2 id="faq-heading" className="mt-6 type-display-l">
+            Straight answers.
           </h2>
-          <p className="text-muted-foreground">Straight answers about where the product is today.</p>
+          <p className="mt-6 type-lead">Where the product is today, and what it won&apos;t do.</p>
         </div>
-        <div className="divide-y rounded-xl border bg-card">
-          {FAQS.map((faq) => (
-            <details key={faq.question} className="group px-5">
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-4 rounded-sm py-4 font-medium focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
+
+        <div className="min-w-0 lg:col-span-8 lg:col-start-5">
+          {faqs.map((faq) => (
+            <details key={faq.question} className="group border-b">
+              <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-4 rounded-sm py-4 text-[17px] leading-snug font-medium text-foreground sm:text-lg [&::-webkit-details-marker]:hidden">
                 {faq.question}
                 <ChevronDown
-                  className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180 motion-reduce:transition-none"
                   aria-hidden="true"
+                  className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-out group-open:rotate-180 motion-reduce:transition-none"
                 />
               </summary>
-              <p className="pb-4 text-sm leading-relaxed text-muted-foreground">{faq.answer}</p>
+              <p className="max-w-[64ch] pb-6 text-base leading-[1.6] text-muted-foreground">{faq.answer}</p>
             </details>
           ))}
         </div>

@@ -1,64 +1,83 @@
-import { ArrowRight } from "lucide-react";
-import Link from "next/link";
+import { Fragment } from "react";
 
 import { Container } from "@/components/layout/container";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { HeroBoard } from "@/components/marketing/hero-board";
+import { CtaLink } from "@/components/marketing/kit/cta-link";
+import { CompactStageRail } from "@/components/marketing/kit/stage-rail";
 import { brand } from "@/lib/config/brand";
+import { FREE_SIGNUP_CREDITS, formatCredits } from "@/lib/config/credits";
+import { MARKETING_AUTH } from "@/lib/config/navigation";
+import { getPlan } from "@/lib/config/plans";
+import { toolsByStatus } from "@/lib/config/release";
 
-const EXAMPLE_OUTLINE = [
-  { label: "Hook", text: "A bride is handed divorce papers at her own wedding." },
-  { label: "Conflict", text: "Her new husband's family wants her gone by morning." },
-  { label: "Twist", text: "The papers were forged — by someone she trusts." },
-  { label: "Cliffhanger", text: "A stranger arrives claiming to be the real groom." },
-];
+const MICROCOPY = `${getPlan("free").name} plan · ${formatCredits(FREE_SIGNUP_CREDITS)} credits on signup · No card required`;
+
+/**
+ * The title card: scene label and two-line serif headline, the lead, the one
+ * primary action, the six-stage pipeline strip (inside the first viewport on
+ * phones and desktop) and the concept board. Fully static.
+ */
+/** e.g. "Live today: Projects · In development: Drama Analyzer" (from lib/config/release.ts). */
+const LIVE_TODAY = [
+  `Live today: ${toolsByStatus("live").join(", ")}`,
+  toolsByStatus("in_development").length > 0 ? `In development: ${toolsByStatus("in_development").join(", ")}` : null,
+]
+  .filter(Boolean)
+  .join(" · ");
 
 export function Hero() {
   return (
-    <section aria-labelledby="hero-heading" className="border-b">
-      <Container className="grid items-center gap-12 py-16 sm:py-24 lg:grid-cols-[1.1fr_0.9fr]">
-        <div className="space-y-6">
-          <Badge variant="outline">Early access</Badge>
-          <h1
-            id="hero-heading"
-            className="text-4xl font-semibold tracking-tight text-balance sm:text-5xl"
-          >
-            {brand.tagline}
-          </h1>
-          <p className="max-w-xl text-lg text-pretty text-muted-foreground">
-            Understand why a short drama keeps viewers watching — the hook, the
-            conflict, the twists — and turn your own ideas into structured,
-            episodic stories.
+    <section aria-labelledby="hero-heading" className="scroll-mt-20 pt-8 pb-16 md:pt-12 md:pb-20 lg:pt-14 lg:pb-28">
+      <Container>
+        <h1 id="hero-heading">
+          <span className="block text-muted-foreground type-label">
+            <span aria-hidden="true" className="text-faint">
+              FADE IN:{" "}
+            </span>
+            {brand.category}
+            <span className="sr-only">: </span>
+          </span>
+          {brand.headlineLines.map((line, index) => (
+            <Fragment key={line}>
+              {" "}
+              <span className={index === 0 ? "mt-5 block type-display-xl" : "block type-display-xl"}>{line}</span>
+            </Fragment>
+          ))}
+        </h1>
+
+        <div className="mt-5 md:mt-8 md:border-t md:pt-6 lg:grid lg:grid-cols-12 lg:items-start lg:gap-x-8">
+          <p className="type-lead lg:col-span-7 xl:col-span-6">
+            Built for creators, writers, producers and studios — and designed to carry one idea through analysis,
+            story, episode outlines, scene scripts and a production breakdown.
           </p>
-          <div className="flex flex-col gap-3 sm:flex-row">
-            <Button asChild size="lg" className="h-10 px-4">
-              <Link href="/signup">
-                Start Creating
-                <ArrowRight aria-hidden="true" />
-              </Link>
-            </Button>
-            <Button asChild size="lg" variant="outline" className="h-10 px-4">
-              <Link href="#how-it-works">See How It Works</Link>
-            </Button>
+
+          <div className="mt-6 md:mt-8 lg:col-span-5 lg:col-start-8 lg:mt-0 lg:justify-self-end">
+            <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-6 lg:justify-end">
+              <CtaLink
+                href={MARKETING_AUTH.signup.href}
+                variant="primary"
+                size="lg"
+                icon="right"
+                className="w-full sm:w-auto"
+              >
+                {MARKETING_AUTH.signup.label}
+              </CtaLink>
+              <CtaLink href="#how-it-works" variant="quiet" size="lg" icon="down" className="self-center max-sm:h-11">
+                See how it works
+              </CtaLink>
+            </div>
+            <p className="mt-2 text-center text-balance text-faint type-meta sm:mt-3 sm:text-left lg:text-right lg:whitespace-nowrap">
+              {MICROCOPY}
+            </p>
           </div>
         </div>
 
-        <figure className="rounded-xl border bg-card p-5 shadow-sm" aria-label="Illustrative example of an episode outline">
-          <figcaption className="mb-4 flex items-center justify-between text-xs text-muted-foreground">
-            <span className="font-medium text-foreground">Episode 1 outline</span>
-            <span>Illustrative example</span>
-          </figcaption>
-          <ol className="space-y-3">
-            {EXAMPLE_OUTLINE.map((beat) => (
-              <li key={beat.label} className="rounded-lg bg-muted/60 p-3">
-                <p className="text-xs font-medium tracking-wide text-brand uppercase">
-                  {beat.label}
-                </p>
-                <p className="mt-1 text-sm">{beat.text}</p>
-              </li>
-            ))}
-          </ol>
-        </figure>
+        <p className="mt-6 text-muted-foreground type-meta md:mt-10">
+          {LIVE_TODAY}
+        </p>
+        <CompactStageRail className="mt-3 md:mt-4" />
+
+        <HeroBoard className="mt-10 lg:mt-16" />
       </Container>
     </section>
   );

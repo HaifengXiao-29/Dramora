@@ -71,7 +71,7 @@ Credits are authoritative for all AI usage.
 
 ## M4 — Stripe Billing
 
-Status: IN PROGRESS / VERIFY ACTUAL REPOSITORY STATE
+Status: COMPLETE (commit 7ee4159)
 
 Billing infrastructure:
 
@@ -91,11 +91,8 @@ Stripe is authoritative for external billing state.
 
 The existing Credit Service remains authoritative for credit mutations.
 
-See:
-
-`docs/milestones/M4-stripe-billing.md`
-
-if the M4 specification exists.
+The M4 specification was delivered in conversation; the implemented behavior
+is documented in README.md ("Billing (Stripe)").
 
 ---
 
