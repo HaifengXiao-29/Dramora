@@ -226,6 +226,10 @@ describe("generateEpisodeAction", () => {
     ["GENERATION_IN_PROGRESS", false],
     ["STORY_NOT_FOUND", false],
     ["EPISODE_CHANGED", false],
+    ["VERSION_LIMIT", false],
+    ["RUNNING_LIMIT", false],
+    ["FAILURE_LIMIT", false],
+    ["ATTEMPT_LIMIT", false],
   ])("shows the %s message (retryable: %s) and keeps the input", async (code, retryable) => {
     signedIn();
     mocks.generate.mockRejectedValue(new EpisodeError(code));
@@ -329,6 +333,9 @@ describe("saveEpisodeEditAction", () => {
     ["STORY_NOT_FOUND", false],
     ["EPISODE_CHANGED", false],
     ["NOT_READY", false],
+    ["VERSION_LIMIT", false],
+    ["NO_CHANGES", false],
+    ["EDIT_LIMIT", false],
   ])("shows the %s message (retryable: %s) and keeps the text", async (code, retryable) => {
     signedIn();
     mocks.saveEdit.mockRejectedValue(new EpisodeError(code));
@@ -384,6 +391,42 @@ describe("episode analytics", () => {
     expect(mocks.track.mock.calls).toEqual([
       ["episode_generation_failed", { userId: USER, properties: { operation: "episode", reason: "GENERATOR_BUSY" } }],
       ["episode_generation_failed", { userId: USER, properties: { operation: "episode", reason: "INTERNAL" } }],
+    ]);
+  });
+
+  it.each<EpisodeErrorCode>([
+    "GENERATOR_UNAVAILABLE",
+    "STORY_NOT_FOUND",
+    "EPISODE_CHANGED",
+    "OUTLINE_REQUIRED",
+    "EPISODE_NOT_FOUND",
+    "NOT_READY",
+    "TARGET_NOT_FOUND",
+    "GENERATION_IN_PROGRESS",
+    "VERSION_LIMIT",
+    "RUNNING_LIMIT",
+    "FAILURE_LIMIT",
+    "ATTEMPT_LIMIT",
+  ])("records nothing for a %s refusal (nothing claimed, charged or generated), however often it's resubmitted", async (code) => {
+    signedIn();
+    mocks.generate.mockRejectedValue(new EpisodeError(code));
+    for (let i = 0; i < 5; i += 1) {
+      const result = await generateEpisodeAction(
+        idleGenerate,
+        generateForm({ requestId: crypto.randomUUID(), storyId: crypto.randomUUID() }),
+      );
+      expect(result).toMatchObject({ status: "error", message: EPISODE_ERROR_MESSAGES[code] });
+    }
+    expect(mocks.generate).toHaveBeenCalledTimes(5);
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+
+  it.each<EpisodeErrorCode>(["INSUFFICIENT_CREDITS", "GENERATION_FAILED"])("still records a generation refused or failed with %s", async (code) => {
+    signedIn();
+    mocks.generate.mockRejectedValue(new EpisodeError(code));
+    await generateEpisodeAction(idleGenerate, generateForm({ operation: "scene", target: "2", baseVersionId: VERSION_ID }));
+    expect(mocks.track.mock.calls).toEqual([
+      ["episode_generation_failed", { userId: USER, properties: { operation: "scene", reason: code } }],
     ]);
   });
 

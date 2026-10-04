@@ -1,11 +1,21 @@
 /**
  * Creates (or finds) the Stripe products, monthly prices and Billing Portal
  * configuration this app expects, from lib/config/plans.ts. Idempotent: safe
- * to re-run. Prints the env vars to add to .env.local — it writes no files.
+ * to re-run. Prints the env vars to set — test mode: .env.local and Vercel
+ * Preview/Development; live mode: Vercel Production ONLY (never .env.local).
+ * It writes no files.
  *
  *   npm run stripe:setup            (uses STRIPE_SECRET_KEY from .env.local)
+ *   npm run stripe:setup -- --live  (live mode; npm forwards --live only after --)
  *
- * Refuses live keys unless --live is passed.
+ * Refuses live keys (sk_live_ or restricted rk_live_) unless --live is passed.
+ * A key already in the shell environment wins over .env.local, so a live key
+ * never has to be written to a file:
+ *
+ *   read -rs STRIPE_SECRET_KEY && export STRIPE_SECRET_KEY && npm run stripe:setup -- --live; unset STRIPE_SECRET_KEY
+ *
+ * Also checks the account's DEFAULT portal configuration, which the app does
+ * not use but which Dashboard portal links and the no-code login link do.
  *
  * Portal policy (matches lib/billing/credit-policy.ts and is verified at
  * runtime by lib/billing/service.ts before any portal session is created):
@@ -19,6 +29,7 @@
 import Stripe from "stripe";
 
 import { BILLING_CURRENCY, PLANS } from "../lib/config/plans.ts";
+import { defaultPortalProblems, envDestination, stripeKeyMode } from "./stripe-setup-checks.mts";
 
 const API_VERSION = "2026-09-30.endive" as const;
 const PORTAL_TAG = "shortdrama-billing-portal-v2";
@@ -34,8 +45,14 @@ if (!secretKey) {
   console.error("STRIPE_SECRET_KEY is not set (add your Stripe *test* secret key to .env.local).");
   process.exit(1);
 }
-if (secretKey.startsWith("sk_live_") && !process.argv.includes("--live")) {
-  console.error("Refusing to run with a live key. Use a test key, or pass --live deliberately.");
+const mode = stripeKeyMode(secretKey);
+if (!mode) {
+  console.error("STRIPE_SECRET_KEY is not a Stripe secret or restricted key (sk_test_…, sk_live_…, rk_test_…, rk_live_…).");
+  process.exit(1);
+}
+const isLive = mode === "live";
+if (isLive && !process.argv.includes("--live")) {
+  console.error("Refusing to run with a live key. Use a test key, or pass --live deliberately: npm run stripe:setup -- --live");
   process.exit(1);
 }
 
@@ -83,16 +100,42 @@ async function ensurePortal(): Promise<string> {
   return created.id;
 }
 
+/** Warns (and, in live mode, fails the run) when the default portal configuration is unsafe. */
+async function checkDefaultPortal(): Promise<boolean> {
+  const defaults = await stripe.billingPortal.configurations.list({ is_default: true, limit: 1 });
+  const configuration = defaults.data[0];
+  if (!configuration) {
+    console.log("✓ Default Billing Portal: none configured");
+    return true;
+  }
+  const problems = defaultPortalProblems(configuration);
+  if (problems.length === 0) {
+    console.log(`✓ Default Billing Portal (${configuration.id}): no plan switching, cancels at period end, no login link`);
+    return true;
+  }
+  console.warn(`\n! Default Billing Portal (${configuration.id}) is unsafe for this app's credit policy:`);
+  for (const problem of problems) console.warn(`  - ${problem}`);
+  console.warn("  Fix it in Stripe Dashboard → Settings → Billing → Customer portal (this mode).");
+  return false;
+}
+
 async function main() {
-  console.log(`Stripe ${secretKey!.startsWith("sk_live_") ? "LIVE" : "test"} mode\n`);
+  console.log(`Stripe ${isLive ? "LIVE" : "test"} mode\n`);
   const paidPlans = PLANS.filter((plan) => plan.stripePriceEnvKey);
   const prices: Stripe.Price[] = [];
   for (const plan of paidPlans) prices.push(await ensurePrice(plan));
   const portalId = await ensurePortal();
+  const defaultPortalSafe = await checkDefaultPortal();
 
-  console.log("\nAdd these to .env.local (and your Vercel environment):\n");
+  console.log(`\n${envDestination(isLive ? "live" : "test").join("\n")}\n`);
   paidPlans.forEach((plan, i) => console.log(`${plan.stripePriceEnvKey}=${prices[i].id}`));
   console.log(`STRIPE_PORTAL_CONFIGURATION_ID=${portalId}`);
+  console.log(`STRIPE_EXPECTED_MODE=${mode}`);
+
+  if (!defaultPortalSafe && isLive) {
+    console.error("\nLive mode: fix the default Billing Portal configuration before launch.");
+    process.exitCode = 1;
+  }
 }
 
 main().catch((error: unknown) => {

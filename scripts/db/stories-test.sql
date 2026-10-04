@@ -174,6 +174,8 @@ declare
     $q$ episode_count = 21 $q$,
     $q$ episode_count = 1000 $q$,
     $q$ episode_length_seconds = 29 $q$,
+    $q$ episode_length_seconds = 45 $q$,
+    $q$ episode_length_seconds = 600 $q$,
     $q$ episode_length_seconds = 601 $q$
   ];
 begin
@@ -184,13 +186,13 @@ begin
     exception when check_violation then null;
     end;
   end loop;
-  -- Boundaries that are allowed.
+  -- Boundaries that are allowed (episode lengths: only the offered 60/90/120/180 s).
   update public.stories
-  set title = repeat('t', 120), premise = repeat('p', 4000), episode_count = 20, episode_length_seconds = 600
+  set title = repeat('t', 120), premise = repeat('p', 4000), episode_count = 20, episode_length_seconds = 180
   where id = current_setting('test.story2')::uuid;
-  update public.stories set premise = repeat('p', 20), episode_count = 3, episode_length_seconds = 30
+  update public.stories set premise = repeat('p', 20), episode_count = 3, episode_length_seconds = 60
   where id = current_setting('test.story2')::uuid;
-  raise notice 'PASS title, premise, length and episode-count (3-20) checks reject invalid briefs';
+  raise notice 'PASS title, premise, length (offered values) and episode-count (3-20) checks reject invalid briefs';
 end $$;
 
 -- ----------------------------------------------------- Bob creates a story

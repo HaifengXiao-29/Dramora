@@ -538,7 +538,8 @@ begin
   raise notice 'PASS the current version is a completed version of the same episode, unchanged while a change runs';
 end $$;
 
--- An episode keeps at most 100 versions (free edits can't grow storage without bound).
+-- An episode keeps at most 100 versions (free edits can't grow storage without
+-- bound). Failed attempts don't count (scripts/db/hardening-test.sql).
 do $$
 declare
   ep uuid := 'a0000000-0000-4000-8000-0000000e0009';
@@ -551,7 +552,8 @@ begin
     insert into public.episode_versions (episode_id, user_id, request_id, kind, credits_charged, schema_version)
     values (ep, 'a1a1a1a1-0000-4000-8000-000000000001', gen_random_uuid(), 'edit', 0, 'episode-script-v1')
     returning id into v;
-    update public.episode_versions set status = 'failed', error_code = 'SAVE_FAILED', credits_refunded = true where id = v;
+    update public.episode_versions set status = 'completed', content = '{"title": "edit"}', script_text = 'EDIT'
+    where id = v;
   end loop;
   begin
     insert into public.episode_versions (episode_id, user_id, request_id, kind, credits_charged, schema_version)

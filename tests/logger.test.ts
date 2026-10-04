@@ -1,0 +1,298 @@
+import Anthropic from "@anthropic-ai/sdk";
+import Stripe from "stripe";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { logger, redactText, serializeError } from "@/lib/logger";
+
+/** The JSON object the logger printed with the given console method. */
+function printed(method: "info" | "warn" | "error"): Record<string, unknown> {
+  const spy = vi.mocked(console[method]);
+  expect(spy).toHaveBeenCalledTimes(1);
+  const [line] = spy.mock.calls[0];
+  expect(typeof line).toBe("string");
+  return JSON.parse(line as string) as Record<string, unknown>;
+}
+
+beforeEach(() => {
+  vi.spyOn(console, "info").mockImplementation(() => undefined);
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+describe("logger envelope", () => {
+  it("prints one JSON line per call on the console method of its level", () => {
+    logger.info("credits.grant", { userId: "u1", amount: 5 });
+    const line = printed("info");
+    expect(line).toMatchObject({ level: "info", event: "credits.grant", userId: "u1", amount: 5 });
+    expect(Date.parse(line.time as string)).not.toBeNaN();
+
+    logger.warn("analyzer.failed", { errorCode: "TIMEOUT" });
+    expect(printed("warn")).toMatchObject({ level: "warn", event: "analyzer.failed" });
+  });
+
+  it("keeps the event name when the context has an `event` key (renamed to eventName)", () => {
+    logger.error("analytics.sink_failed", { event: "checkout_completed", sink: "database" });
+    const line = printed("error");
+    expect(line.event).toBe("analytics.sink_failed");
+    expect(line.eventName).toBe("checkout_completed");
+    expect(line.sink).toBe("database");
+  });
+
+  it("never lets context replace level or time either", () => {
+    logger.warn("ops.test", { level: "info", time: "yesterday" });
+    const line = printed("warn");
+    expect(line.level).toBe("warn");
+    expect(line.time).not.toBe("yesterday");
+    expect(line).toMatchObject({ contextLevel: "info", contextTime: "yesterday" });
+  });
+
+  it("does not overwrite a caller's eventName when renaming", () => {
+    logger.info("ops.test", { event: "a", eventName: "b" });
+    const line = printed("info");
+    expect(line).toMatchObject({ event: "ops.test", eventName: "b", context_event: "a" });
+  });
+
+  it("treats prototype names as ordinary keys", () => {
+    logger.info("ops.test", { constructor: "x", toString: "y" });
+    expect(printed("info")).toMatchObject({ event: "ops.test", constructor: "x", toString: "y" });
+  });
+
+  it("still prints the event when the context can't be serialized", () => {
+    logger.error("ops.test", { big: BigInt(1) });
+    expect(printed("error")).toMatchObject({ level: "error", event: "ops.test", logError: "unserializable_context" });
+  });
+});
+
+describe("serializeError", () => {
+  it("keeps name, message and code of an Error", () => {
+    const error = Object.assign(new Error("relation does not exist"), { code: "42P01" });
+    expect(serializeError(error)).toEqual({ name: "Error", message: "relation does not exist", code: "42P01" });
+  });
+
+  it("keeps PostgREST diagnostics of plain error objects, bounded", () => {
+    const serialized = serializeError({
+      message: "new row violates check constraint",
+      code: "23514",
+      details: `Failing row contains (${"x".repeat(1000)})`,
+      hint: null,
+    });
+    expect(serialized).toMatchObject({ message: "new row violates check constraint", code: "23514" });
+    expect((serialized.details as string).length).toBe(300);
+    expect(serialized).not.toHaveProperty("hint");
+  });
+
+  it("adds Stripe's HTTP status, error type and request id but never its message, raw payload or headers", () => {
+    // The real SDK error, as the Stripe client throws it for a 400 response.
+    const error = new Stripe.errors.StripeInvalidRequestError({
+      type: "invalid_request_error",
+      message: "Invalid email address: payer@example.com (customer 'Payer Name')",
+      statusCode: 400,
+      requestId: "req_123abc",
+      code: "email_invalid",
+      param: "email",
+      headers: { "request-id": "req_123abc", "stripe-account": "acct_secret" },
+      payment_method: { id: "pm_1", billing_details: { name: "Payer Name", email: "payer@example.com" } },
+    } as unknown as ConstructorParameters<typeof Stripe.errors.StripeInvalidRequestError>[0]);
+    const serialized = serializeError(error);
+    expect(serialized).toEqual({
+      name: "Error",
+      code: "email_invalid",
+      status: 400,
+      type: "StripeInvalidRequestError",
+      rawType: "invalid_request_error",
+      requestId: "req_123abc",
+      param: "email",
+    });
+    const json = JSON.stringify(serialized);
+    for (const leaked of ["acct_secret", "payer@example.com", "Payer Name", "billing_details", "Invalid email"]) {
+      expect(json).not.toContain(leaked);
+    }
+  });
+
+  it("keeps the SDK-written message of a Stripe error without an HTTP response", () => {
+    const error = new Stripe.errors.StripeConnectionError({
+      message: "An error occurred with our connection to Stripe. Request was retried 2 times.",
+    } as ConstructorParameters<typeof Stripe.errors.StripeConnectionError>[0]);
+    expect(serializeError(error)).toMatchObject({
+      message: "An error occurred with our connection to Stripe. Request was retried 2 times.",
+      type: "StripeConnectionError",
+    });
+  });
+
+  it("logs only Anthropic's HTTP status, error type and request id, never the message (it quotes the body)", () => {
+    // The real SDK error: its message is `${status} ${JSON.stringify(body)}`, and the body can repeat the prompt.
+    const body = {
+      type: "error",
+      error: {
+        type: "invalid_request_error",
+        message: "messages.0.content: JANE (to writer@example.com): the secret plot twist",
+      },
+      request_id: "req_011body",
+    };
+    const headers = new Headers({ "request-id": "req_011abc", "x-api-key": "sk-ant-secret" });
+    const error = Anthropic.APIError.generate(400, body, undefined, headers);
+    expect(error).toBeInstanceOf(Anthropic.BadRequestError);
+    expect(error.message).toContain("the secret plot twist"); // what would leak through `message`
+
+    const serialized = serializeError(error);
+    expect(serialized).toEqual({ name: "Error", status: 400, type: "invalid_request_error", requestId: "req_011abc" });
+    const json = JSON.stringify(serialized);
+    for (const leaked of ["plot twist", "JANE", "writer", "messages.0.content", "req_011body", "sk-ant-secret"]) {
+      expect(json).not.toContain(leaked);
+    }
+  });
+
+  it("drops the provider's body from every Anthropic status, from a wrapped cause, and from dev stacks", () => {
+    vi.stubEnv("NODE_ENV", "development");
+    const headers = new Headers({ "request-id": "req_011abc" });
+    for (const status of [401, 403, 404, 409, 422, 429, 500, 529, 418]) {
+      const body = { type: "error", error: { type: "x_error", message: "user text" } };
+      const error = Anthropic.APIError.generate(status, body, undefined, headers);
+      const serialized = serializeError(error);
+      expect(serialized, String(status)).toMatchObject({ status, type: "x_error", requestId: "req_011abc" });
+      expect(serialized, String(status)).not.toHaveProperty("message");
+      expect(JSON.stringify(serialized), String(status)).not.toContain("user text");
+      const stack = serialized.stack as string[];
+      expect(stack.length).toBeGreaterThan(0);
+      for (const line of stack) expect(line, String(status)).toMatch(/^at /);
+    }
+
+    // As lib/ai/anthropic.ts throws it: our own error with the SDK error as its cause.
+    const sdkError = Anthropic.APIError.generate(
+      400,
+      { type: "error", error: { type: "invalid_request_error", message: "prompt: user text" } },
+      undefined,
+      headers,
+    );
+    const wrapped = new Error("The AI provider rejected the request.", { cause: sdkError });
+    const serialized = serializeError(wrapped);
+    expect(serialized).toMatchObject({
+      message: "The AI provider rejected the request.",
+      cause: { status: 400, type: "invalid_request_error", requestId: "req_011abc" },
+    });
+    expect(JSON.stringify(serialized)).not.toContain("user text");
+  });
+
+  it("keeps the SDK-written message of Anthropic connection errors (no HTTP response)", () => {
+    expect(serializeError(new Anthropic.APIConnectionTimeoutError())).toMatchObject({ message: "Request timed out." });
+    expect(serializeError(new Anthropic.APIConnectionError({ message: undefined }))).toMatchObject({
+      message: "Connection error.",
+    });
+  });
+
+  it("also recognizes provider errors by SDK base class name when the shape changes", () => {
+    class APIError extends Error {
+      status = 503;
+    }
+    class OverloadedError extends APIError {}
+    expect(serializeError(new OverloadedError("503 {\"error\":\"user text\"}"))).toEqual({ name: "Error", status: 503 });
+  });
+
+  it("keeps the message of other errors with an HTTP status (e.g. Supabase auth errors)", () => {
+    const authError = Object.assign(new Error("Invalid login credentials"), {
+      name: "AuthApiError",
+      status: 400,
+      code: "invalid_credentials",
+    });
+    expect(serializeError(authError)).toEqual({
+      name: "AuthApiError",
+      message: "Invalid login credentials",
+      code: "invalid_credentials",
+      status: 400,
+    });
+  });
+
+  it("ignores status values that aren't HTTP statuses", () => {
+    expect(serializeError(Object.assign(new Error("x"), { status: "processing" }))).not.toHaveProperty("status");
+    expect(serializeError(Object.assign(new Error("x"), { status: 503 }))).toMatchObject({ status: 503 });
+  });
+
+  it("redacts emails and key-like secrets and truncates messages", () => {
+    const serialized = serializeError(
+      new Error(
+        `user someone@example.com sent Bearer abc.def-ghi with sk_live_51Habc whsec_abc123 sk-ant-api03-xyz ${"y".repeat(500)}`,
+      ),
+    );
+    const message = serialized.message as string;
+    expect(message.length).toBe(300);
+    for (const leaked of ["someone@example.com", "abc.def-ghi", "sk_live_51Habc", "whsec_abc123", "sk-ant-api03-xyz"]) {
+      expect(message).not.toContain(leaked);
+    }
+    expect(message).toContain("[email]");
+    expect(message).toContain("[redacted]");
+  });
+
+  it("serializes the cause chain shallowly", () => {
+    const root = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+    const middle = new Error("fetch failed", { cause: root });
+    const top = new Error("analyzer repository claim failed", { cause: middle });
+    const serialized = serializeError(new Error("outer", { cause: top }));
+    expect(serialized.cause).toMatchObject({ message: "analyzer repository claim failed" });
+    expect((serialized.cause as Record<string, unknown>).cause).toMatchObject({ message: "fetch failed" });
+    // Depth is bounded.
+    expect(((serialized.cause as Record<string, unknown>).cause as Record<string, unknown>).cause).toBeUndefined();
+  });
+
+  it("drops stacks except in development", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    expect(serializeError(new Error("boom"))).not.toHaveProperty("stack");
+
+    vi.stubEnv("NODE_ENV", "development");
+    const stack = serializeError(new Error("boom")).stack as string[];
+    expect(Array.isArray(stack)).toBe(true);
+    expect(stack[0]).toBe("Error: boom");
+    expect(stack.length).toBeLessThanOrEqual(11);
+  });
+
+  it("handles strings, primitives and hostile objects", () => {
+    expect(serializeError("plain failure")).toEqual({ message: "plain failure" });
+    expect(serializeError(42)).toEqual({ message: "42" });
+    expect(serializeError(undefined)).toEqual({ message: "undefined" });
+    const hostile = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("trap");
+        },
+      },
+    );
+    expect(serializeError(hostile)).toEqual({ message: "[unserializable error]" });
+  });
+
+  it("is what the logger prints under `error`", () => {
+    logger.error("credits.refund_failed", { referenceId: "analysis:1", error: { message: "nope", code: "P0001" } });
+    expect(printed("error")).toMatchObject({
+      event: "credits.refund_failed",
+      referenceId: "analysis:1",
+      error: { message: "nope", code: "P0001" },
+    });
+  });
+});
+
+describe("redactText", () => {
+  it("redacts and bounds free text", () => {
+    expect(redactText("mail a@b.co now")).toBe("mail [email] now");
+    expect(redactText("x".repeat(10), 4)).toBe("xxxx");
+    expect(redactText("token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc")).toBe("token [redacted]");
+  });
+
+  it("stays fast on huge input without whitespace (the email pattern would backtrack quadratically)", () => {
+    const hostile = `${"a".repeat(100_000)}@${"b".repeat(100_000)}`;
+    const started = performance.now();
+    const result = redactText(hostile);
+    expect(performance.now() - started).toBeLessThan(1_000); // unbounded, this took minutes
+    expect(result).toBe("a".repeat(300));
+  });
+
+  it("still redacts a secret or email that straddles the cut", () => {
+    const filler = "x".repeat(290);
+    expect(redactText(`${filler} someone@example.com ${"y".repeat(50_000)}`)).toBe(`${filler} [email] y`);
+    const key = `sk_live_${"A".repeat(5_000)}`; // longer than the margin: its start still matches
+    expect(redactText(`${filler} ${key} ${"y".repeat(50_000)}`)).toBe(`${filler} [redacted]`.slice(0, 300));
+  });
+});

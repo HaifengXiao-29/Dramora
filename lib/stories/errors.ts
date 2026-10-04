@@ -1,3 +1,5 @@
+import { AI_QUOTA_MESSAGES } from "@/lib/ai/quota-messages";
+
 /**
  * Story Generator errors and their user-facing messages. Provider and database
  * failures are logged server-side and mapped to these.
@@ -20,6 +22,10 @@ export const STORY_ERROR_MESSAGES = {
   TARGET_NOT_FOUND: "That part of the story has changed. Reload the page and try again.",
   STORY_CHANGED:
     "This story changed since you opened it (maybe in another tab). Reload the page to see the latest version, then try again. You haven't been charged.",
+  /** Stories created per day (RATE_LIMITS.contentCreates; projects are capped in the database instead). */
+  CREATE_LIMIT: "You've created a lot of stories today. Please try again tomorrow (after midnight UTC).",
+  /** Per-user AI limits, refused before anything is claimed or charged. */
+  ...AI_QUOTA_MESSAGES,
 } as const;
 
 export type StoryErrorCode = keyof typeof STORY_ERROR_MESSAGES;

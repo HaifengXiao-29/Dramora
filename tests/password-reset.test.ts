@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   updateUser: vi.fn(),
   cookieGet: vi.fn(),
   cookieSet: vi.fn(),
+  consumeRateLimit: vi.fn<(name: string, subject: string) => Promise<boolean>>(),
   revalidatePath: vi.fn(),
   redirect: vi.fn((url: string) => {
     throw Object.assign(new Error("NEXT_REDIRECT"), { url });
@@ -17,6 +18,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 vi.mock("next/headers", () => ({
   cookies: async () => ({ get: mocks.cookieGet, set: mocks.cookieSet }),
+  headers: async () => new Headers({ "x-forwarded-for": "203.0.113.7" }),
+}));
+vi.mock("@/lib/rate-limit", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/rate-limit")>()),
+  consumeRateLimit: mocks.consumeRateLimit,
 }));
 vi.mock("next/navigation", () => ({ redirect: mocks.redirect }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
@@ -71,6 +77,7 @@ beforeEach(() => {
   mocks.updateUser.mockResolvedValue({ data: { user: { id: USER } }, error: null });
   mocks.getAuthContext.mockResolvedValue(null);
   mocks.cookieGet.mockReturnValue(undefined);
+  mocks.consumeRateLimit.mockResolvedValue(true);
 });
 
 describe("password reset validation", () => {
@@ -145,6 +152,45 @@ describe("requestPasswordReset", () => {
       status: "error",
       message: PASSWORD_RESET_MESSAGES.RATE_LIMITED,
       values: { email: "a@example.com" },
+    });
+  });
+
+  describe("app-level throttle", () => {
+    const exhausted = (...names: string[]) =>
+      mocks.consumeRateLimit.mockImplementation(async (name: string) => !names.includes(name));
+
+    it("is consumed (per client, then per email) before Supabase is asked", async () => {
+      mocks.resetPasswordForEmail.mockImplementation(async () => {
+        expect(mocks.consumeRateLimit.mock.calls.map(([name]) => name)).toEqual(["resetPerClient", "resetPerEmail"]);
+        return { data: {}, error: null };
+      });
+      await requestPasswordReset(idle, form({ email: "a@example.com" }));
+      expect(mocks.resetPasswordForEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it("answers the per-email limit exactly like a sent email, and sends nothing", async () => {
+      const sent = await requestPasswordReset(idle, form({ email: "a@example.com" }));
+      vi.clearAllMocks();
+      exhausted("resetPerEmail");
+      expect(await requestPasswordReset(idle, form({ email: "a@example.com" }))).toEqual(sent);
+      expect(mocks.resetPasswordForEmail).not.toHaveBeenCalled();
+    });
+
+    it("answers the per-client limit with a generic 'too many requests', and sends nothing", async () => {
+      exhausted("resetPerClient");
+      expect(await requestPasswordReset(idle, form({ email: "a@example.com" }))).toEqual({
+        status: "error",
+        message: "Too many requests. Please try again later.",
+        values: { email: "a@example.com" },
+      });
+      expect(mocks.resetPasswordForEmail).not.toHaveBeenCalled();
+      // The same for every address: it can't tell accounts apart.
+      expect(PASSWORD_RESET_MESSAGES.RATE_LIMITED).not.toMatch(/account|exists|email|address/i);
+    });
+
+    it("isn't consumed by an invalid address", async () => {
+      await requestPasswordReset(idle, form({ email: "nope" }));
+      expect(mocks.consumeRateLimit).not.toHaveBeenCalled();
     });
   });
 

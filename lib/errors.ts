@@ -5,12 +5,17 @@
  * server-side and never shown to users — only these messages are.
  */
 
+import { formatRowLimit, USER_ROW_LIMITS } from "@/lib/config/limits";
+
 export const ERROR_MESSAGES = {
   UNAUTHORIZED: "Please sign in to continue.",
   NOT_FOUND: "Project not found.",
   DATABASE: "Something went wrong. Please try again.",
   NOT_CONFIGURED:
     "Authentication is not configured yet. Please try again later.",
+  // Per-user caps the database enforces (lib/config/limits.ts).
+  PROJECT_LIMIT: `You've reached the limit of ${formatRowLimit(USER_ROW_LIMITS.projects)} projects. Delete a project you no longer need to create a new one.`,
+  STORY_LIMIT: `You've reached the limit of ${formatRowLimit(USER_ROW_LIMITS.stories)} stories for your account.`,
 } as const;
 
 export type AppErrorCode = keyof typeof ERROR_MESSAGES;

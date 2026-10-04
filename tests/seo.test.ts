@@ -84,4 +84,19 @@ describe("getSiteUrl", () => {
     vi.stubEnv("VERCEL_ENV", "production");
     expect(() => getSiteUrl()).toThrow(/NEXT_PUBLIC_APP_URL/);
   });
+
+  it.each(["http://[::1]:3000", "http://app.localhost", "http://shortdrama.example.com", "https://10.0.0.1"])(
+    "refuses a non-public or non-https URL (%s) in production",
+    (url) => {
+      vi.stubEnv("NEXT_PUBLIC_APP_URL", url);
+      vi.stubEnv("VERCEL_ENV", "production");
+      expect(() => getSiteUrl()).toThrow(/NEXT_PUBLIC_APP_URL/);
+    },
+  );
+
+  it("accepts a public https URL in production", () => {
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://shortdrama.ai");
+    vi.stubEnv("VERCEL_ENV", "production");
+    expect(getSiteUrl()).toBe("https://shortdrama.ai");
+  });
 });

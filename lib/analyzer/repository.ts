@@ -2,6 +2,8 @@ import "server-only";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+import { repositoryError, type RunFailure } from "@/lib/ai/paid-operation";
+
 import type { SourceKind } from "@/lib/config/analyzer";
 import type { Database, Json } from "@/types/database";
 
@@ -53,17 +55,20 @@ export type AnalyzerRepository = {
     result: { analysis: Json; model: string; inputTokens: number; outputTokens: number; latencyMs: number },
   ): Promise<boolean>;
   /** processing → failed. False if the row was no longer processing. */
-  markFailed(id: string, failure: { errorCode: string; refunded: boolean; latencyMs?: number }): Promise<boolean>;
+  markFailed(id: string, failure: RunFailure): Promise<boolean>;
   markRefunded(id: string): Promise<void>;
   /** Interrupted (processing since before `staleBefore`) or failed-but-unrefunded requests. */
   findUnsettled(userId: string, staleBefore: Date): Promise<AnalysisRequestRow[]>;
+  /** How many of this user's analyses are processing and started at or after `since` (counted up to `cap`). */
+  countProcessing(userId: string, since: Date, cap: number): Promise<number>;
   /** A completed analysis' stored result (unvalidated), or null. For other paid operations (stories). */
   findCompletedAnalysis(userId: string, id: string): Promise<unknown | null>;
 };
 
 export function createAnalyzerRepository(db: SupabaseClient<Database>): AnalyzerRepository {
   function fail(operation: string, error: { message?: string; code?: string }): never {
-    throw new Error(`analyzer repository ${operation} failed: ${error.code ?? ""} ${error.message ?? ""}`.trim());
+    // A ContentRejectedError when the database refused the values themselves (see settleSaveFailure).
+    throw repositoryError(`analyzer repository ${operation} failed: ${error.code ?? ""} ${error.message ?? ""}`.trim(), error.code);
   }
 
   return {
@@ -99,6 +104,8 @@ export function createAnalyzerRepository(db: SupabaseClient<Database>): Analyzer
         .select(ROW)
         .eq("user_id", userId)
         .eq("request_id", requestId)
+        // Read again after this request's own writes (its claim, the quota counters): never memoized.
+        .abortSignal(new AbortController().signal)
         .maybeSingle();
       if (error) fail("findByRequest", error);
       return (data as AnalysisRequestRow | null) ?? null;
@@ -147,6 +154,9 @@ export function createAnalyzerRepository(db: SupabaseClient<Database>): Analyzer
           error_code: failure.errorCode,
           credits_refunded: failure.refunded,
           latency_ms: failure.latencyMs,
+          // What the provider billed for the failed run, when an answer arrived.
+          ...(failure.inputTokens === undefined ? {} : { input_tokens: failure.inputTokens }),
+          ...(failure.outputTokens === undefined ? {} : { output_tokens: failure.outputTokens }),
           completed_at: new Date().toISOString(),
         })
         .eq("id", id)
@@ -186,6 +196,19 @@ export function createAnalyzerRepository(db: SupabaseClient<Database>): Analyzer
         .maybeSingle();
       if (error) fail("findCompletedAnalysis", error);
       return data?.analysis ?? null;
+    },
+
+    async countProcessing(userId, since, cap) {
+      // Bounded: at most `cap` ids (the unsettled index covers user + processing + updated_at).
+      const { data, error } = await db
+        .from("drama_analyses")
+        .select("id")
+        .eq("user_id", userId)
+        .eq("status", "processing")
+        .gte("updated_at", since.toISOString())
+        .limit(cap);
+      if (error) fail("countProcessing", error);
+      return data?.length ?? 0;
     },
   };
 }

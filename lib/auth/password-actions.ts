@@ -12,6 +12,7 @@ import {
 import { RECOVERY_PATHS, clearRecovery, hasRecovery } from "@/lib/auth/recovery";
 import { ROUTES } from "@/lib/auth/redirect";
 import { getAuthContext } from "@/lib/auth/session";
+import { checkResetRequest } from "@/lib/auth/throttle";
 import { getAppUrl, isSupabaseConfigured } from "@/lib/env";
 import { ERROR_MESSAGES } from "@/lib/errors";
 import { getFormString, validationErrorState, type FormState } from "@/lib/forms";
@@ -48,6 +49,22 @@ export async function requestPasswordReset(
   }
   if (!isSupabaseConfigured()) return notConfigured<ForgotPasswordField>({ email });
 
+  // `values` prefills the form again if the user sends another link.
+  const sent: ForgotPasswordState = {
+    status: "success",
+    message: resetEmailSentMessage(parsed.data.email),
+    values: { email: parsed.data.email },
+  };
+
+  // Counted before Supabase is asked (lib/auth/throttle.ts). The per-client
+  // limit doesn't depend on the address, so it may be shown; the per-address
+  // limit is answered exactly like a sent email (no email is sent).
+  const throttle = await checkResetRequest(parsed.data.email);
+  if (throttle === "client_limited") {
+    return { status: "error", message: PASSWORD_RESET_MESSAGES.RATE_LIMITED, values: { email } };
+  }
+  if (throttle === "email_limited") return sent;
+
   const supabase = await createClient();
   const { error } = await supabase.auth.resetPasswordForEmail(parsed.data.email, {
     // A fixed, same-origin target: the callback exchanges the code, then
@@ -61,12 +78,7 @@ export async function requestPasswordReset(
     if (visible) return { status: "error", message: visible, values: { email } };
   }
 
-  // `values` prefills the form again if the user sends another link.
-  return {
-    status: "success",
-    message: resetEmailSentMessage(parsed.data.email),
-    values: { email: parsed.data.email },
-  };
+  return sent;
 }
 
 export async function resetPassword(

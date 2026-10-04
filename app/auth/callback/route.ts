@@ -1,12 +1,16 @@
 import type { EmailOtpType } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
 
+import { signedInUserId } from "@/lib/auth/claims";
 import { RECOVERY_LINK_EXPIRED, RECOVERY_PATHS, markRecovery } from "@/lib/auth/recovery";
-import { ROUTES, safeRedirectPath } from "@/lib/auth/redirect";
+import { ROUTES, safeRedirectPath, sameOriginUrl } from "@/lib/auth/redirect";
+import { deleteSessionCookies } from "@/lib/auth/session-cookies";
 import { isSupabaseConfigured } from "@/lib/env";
 import { logger } from "@/lib/logger";
 import { withNotice } from "@/lib/notices";
 import { createClient } from "@/lib/supabase/server";
+
+type SupabaseClient = Awaited<ReturnType<typeof createClient>>;
 
 /**
  * The only token-hash links this app sends: signup confirmation, verified as
@@ -31,6 +35,34 @@ function isRecoveryExchange(data: object | null): boolean {
 }
 
 /**
+ * Ends the session a confirmation link just created. `scope: "local"`
+ * revokes that one session on the auth server and clears its cookies through
+ * the cookie adapter. If the call fails, auth-js may keep the stored session,
+ * so this browser's session cookies are then deleted directly.
+ */
+async function endConfirmationSession(supabase: SupabaseClient): Promise<void> {
+  let failure: { code?: string } | null;
+  try {
+    ({ error: failure } = await supabase.auth.signOut({ scope: "local" }));
+  } catch {
+    failure = { code: "exception" };
+  }
+  if (failure) {
+    logger.warn("auth.callback_sign_out_failed", { code: failure.code });
+    await deleteSessionCookies();
+  }
+}
+
+/**
+ * Sign-in page after a confirmation: a fixed notice, and the sanitized
+ * `next` for the login form to continue to.
+ */
+function confirmedLoginUrl(next: string, requestUrl: string): URL {
+  const query = new URLSearchParams({ next });
+  return sameOriginUrl(withNotice(`${ROUTES.login}?${query}`, "email-confirmed"), requestUrl, ROUTES.login);
+}
+
+/**
  * Landing route for links in Supabase Auth emails (signup confirmation and
  * password reset).
  *
@@ -46,7 +78,22 @@ function isRecoveryExchange(data: object | null): boolean {
  *   account. So it is accepted only for signup confirmation, never for the
  *   reset page, and never replaces a session this browser already has.
  *
- * `next` is sanitized to a same-origin path.
+ * A confirmation never leaves this browser signed in: only a real password
+ * reset ending on the reset page keeps its session. Every other successful
+ * link (a signup confirmation by code or token hash, or a code that can't
+ * open the reset page) has its new session ended, and confirmations continue
+ * to the sign-in page with a notice and `next`.
+ * Why: Supabase lets anyone register an address that isn't confirmed yet,
+ * and a later signup for that address keeps the first registrant's
+ * password (it only re-sends the confirmation). If confirming signed the
+ * real owner in, they would use — and pay into — an account whose password
+ * someone else set. Requiring a password sign-in after confirmation means
+ * the owner's confirmation can't hand them an attacker-controlled account:
+ * an owner whose password was pre-set gets "Incorrect email or password"
+ * and resets it, which replaces the password and signs out other sessions.
+ *
+ * `next` is sanitized to a same-origin path, and every redirect is checked
+ * to stay on the request's origin.
  */
 export async function GET(request: NextRequest) {
   const { searchParams } = request.nextUrl;
@@ -54,7 +101,8 @@ export async function GET(request: NextRequest) {
   const code = searchParams.get("code");
   const tokenHash = searchParams.get("token_hash");
   const type = searchParams.get("type");
-  const isRecovery = new URL(next, request.url).pathname === RECOVERY_PATHS.reset;
+  const nextUrl = sameOriginUrl(next, request.url);
+  const isRecovery = nextUrl.pathname === RECOVERY_PATHS.reset;
 
   if (isSupabaseConfigured()) {
     const supabase = await createClient();
@@ -62,12 +110,18 @@ export async function GET(request: NextRequest) {
     if (code) {
       const { data, error } = await supabase.auth.exchangeCodeForSession(code);
       if (!error) {
-        if (!isRecovery) return NextResponse.redirect(new URL(next, request.url));
-        if (isRecoveryExchange(data) && data.user) {
+        // The only session this route keeps: a password reset requested in
+        // this browser, on its way to the reset page.
+        if (isRecovery && isRecoveryExchange(data) && data.user) {
           await markRecovery(data.user.id);
-          return NextResponse.redirect(new URL(next, request.url));
+          return NextResponse.redirect(nextUrl);
         }
-        // Signed in by a code that isn't a reset: the reset page won't accept it.
+        await endConfirmationSession(supabase);
+        if (!isRecovery) {
+          logger.info("auth.callback_confirmed", { userId: data.user?.id });
+          return NextResponse.redirect(confirmedLoginUrl(next, request.url));
+        }
+        // A code that isn't a reset: the reset page won't accept it.
         logger.warn("auth.callback_recovery_not_recovery", { userId: data.user?.id });
       } else {
         logger.warn("auth.callback_code_failed", { code: error.code });
@@ -75,16 +129,22 @@ export async function GET(request: NextRequest) {
     } else if (tokenHash && isConfirmationOtpType(type) && !isRecovery) {
       // Checked before the link is used, so a refused link stays unused.
       const { data: current, error: claimsError } = await supabase.auth.getClaims();
-      if (current?.claims?.sub) {
-        logger.info("auth.callback_otp_skipped_signed_in", { userId: current.claims.sub });
+      // An anonymous session isn't an account: confirming may replace it.
+      const currentUserId = signedInUserId(current?.claims);
+      if (currentUserId) {
+        logger.info("auth.callback_otp_skipped_signed_in", { userId: currentUserId });
         return NextResponse.redirect(new URL(withNotice(ROUTES.dashboard, "already-signed-in"), request.url));
       }
       if (claimsError) {
         // Can't tell whether a session would be replaced: don't risk it.
         logger.warn("auth.callback_otp_session_check_failed", { code: claimsError.code });
       } else {
-        const { error } = await supabase.auth.verifyOtp({ type, token_hash: tokenHash });
-        if (!error) return NextResponse.redirect(new URL(next, request.url));
+        const { data, error } = await supabase.auth.verifyOtp({ type, token_hash: tokenHash });
+        if (!error) {
+          await endConfirmationSession(supabase);
+          logger.info("auth.callback_confirmed", { userId: data.user?.id });
+          return NextResponse.redirect(confirmedLoginUrl(next, request.url));
+        }
         logger.warn("auth.callback_otp_failed", { code: error.code });
       }
     } else if (tokenHash) {

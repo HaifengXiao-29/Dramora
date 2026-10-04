@@ -24,9 +24,9 @@ async function currentUser() {
   return context ? { id: context.user.id, email: context.user.email } : null;
 }
 
-function errorState(error: unknown, event: string): BillingActionState {
+function errorState(error: unknown, event: string, userId: string): BillingActionState {
   if (isBillingError(error)) return { status: "error", message: error.message };
-  logger.error(event, { error });
+  logger.error(event, { userId, error });
   return { status: "error", message: BILLING_ERROR_MESSAGES.BILLING_OPERATION_FAILED };
 }
 
@@ -42,7 +42,7 @@ export async function startCheckout(
   try {
     url = await getBillingService().createCheckoutSession(user, getFormString(formData, "plan"));
   } catch (error) {
-    return errorState(error, "billing.checkout_action_failed");
+    return errorState(error, "billing.checkout_action_failed", user.id);
   }
   redirect(url);
 }
@@ -56,7 +56,7 @@ export async function openBillingPortal(): Promise<BillingActionState> {
   try {
     url = await getBillingService().createBillingPortalSession(user);
   } catch (error) {
-    return errorState(error, "billing.portal_action_failed");
+    return errorState(error, "billing.portal_action_failed", user.id);
   }
   redirect(url);
 }
@@ -89,7 +89,7 @@ export async function changePlan(_prev: BillingActionState, formData: FormData):
       message += ` Your scheduled change to ${getPlan(result.replacedScheduledPlan).name} was removed.`;
     }
   } catch (error) {
-    return errorState(error, "billing.plan_change_action_failed");
+    return errorState(error, "billing.plan_change_action_failed", user.id);
   }
   if (paymentUrl) redirect(paymentUrl);
   return { status: "success", message };
@@ -105,7 +105,7 @@ export async function cancelScheduledChange(): Promise<BillingActionState> {
     revalidatePath("/dashboard", "layout");
     return { status: "success", message: "Scheduled change canceled. Your plan stays the same." };
   } catch (error) {
-    return errorState(error, "billing.cancel_scheduled_change_failed");
+    return errorState(error, "billing.cancel_scheduled_change_failed", user.id);
   }
 }
 
@@ -121,7 +121,7 @@ export async function refreshBillingStatus(): Promise<BillingActionState> {
     if (result === "no_account") return { status: "success", message: "No billing account yet." };
     return { status: "success", message: "Billing status refreshed." };
   } catch (error) {
-    return errorState(error, "billing.refresh_action_failed");
+    return errorState(error, "billing.refresh_action_failed", user.id);
   }
 }
 
@@ -140,7 +140,7 @@ export async function cancelSubscription(): Promise<BillingActionState> {
         : "Your subscription will cancel at the end of this billing period.",
     };
   } catch (error) {
-    return errorState(error, "billing.cancel_action_failed");
+    return errorState(error, "billing.cancel_action_failed", user.id);
   }
 }
 
@@ -154,6 +154,6 @@ export async function resumeSubscription(): Promise<BillingActionState> {
     revalidatePath("/dashboard", "layout");
     return { status: "success", message: "Your subscription will continue." };
   } catch (error) {
-    return errorState(error, "billing.resume_action_failed");
+    return errorState(error, "billing.resume_action_failed", user.id);
   }
 }

@@ -3,6 +3,7 @@ import "server-only";
 import { cache } from "react";
 
 import { getAuthContext } from "@/lib/auth/session";
+import { isCurrentStripeMode } from "@/lib/billing/config";
 import {
   BLOCKING_STATUSES,
   ENTITLED_STATUSES,
@@ -16,7 +17,10 @@ import { logger } from "@/lib/logger";
 
 /**
  * The signed-in user's subscription, read from the local synchronized copy
- * through their RLS client — no Stripe call on page loads.
+ * through their RLS client — no Stripe call on page loads. Subscriptions of
+ * the other Stripe mode (e.g. test-mode rows in a database now used with live
+ * keys) are skipped, like the billing service does: they would show a plan
+ * the user can't manage and hide Checkout.
  */
 
 /** Order of preference when a user has several subscription rows. */
@@ -32,7 +36,7 @@ const STATUS_PRIORITY: SubscriptionStatus[] = [
 ];
 
 const COLUMNS =
-  "id, plan_key, status, current_period_start, current_period_end, cancel_at_period_end, cancel_at, canceled_at, ended_at, scheduled_plan_key, scheduled_change_at, created_at" as const;
+  "id, plan_key, status, current_period_start, current_period_end, cancel_at_period_end, cancel_at, canceled_at, ended_at, scheduled_plan_key, scheduled_change_at, created_at, livemode" as const;
 
 function toPlanKey(value: string | null): PaidPlanId | null {
   return value && isPaidPlanId(value) ? value : null;
@@ -68,7 +72,7 @@ export const getBillingState = cache(async (): Promise<BillingState> => {
     return { ...NO_SUBSCRIPTION, available: false };
   }
 
-  const rows = data.filter((row) => isSubscriptionStatus(row.status));
+  const rows = data.filter((row) => isSubscriptionStatus(row.status) && isCurrentStripeMode(row.livemode));
   rows.sort(
     (a, b) =>
       STATUS_PRIORITY.indexOf(a.status as SubscriptionStatus) -

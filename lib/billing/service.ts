@@ -58,6 +58,15 @@ import { createAdminClient } from "@/lib/supabase/admin";
  * operation in the database: a cooldown (Stripe's rate limit is account-wide)
  * and, for operations that change Stripe state, a lease lock held until they
  * finish — so two of them can never interleave and act on stale state.
+ *
+ * Stripe mode: stored customers and subscriptions of the other mode (e.g. test
+ * data in a database now used with live keys) are ignored — they don't block
+ * a checkout or serve the user. A customer mapping of the other mode is
+ * replaced only when that is safe, and fails closed otherwise
+ * (billing.customer_mode_conflict, nothing created in Stripe): a test key
+ * never takes over a live customer (a Preview sharing the production
+ * database must not cut off paying users), and a live key never takes over a
+ * test customer that still has a running subscription.
  */
 
 export type BillingUser = { id: string; email: string | null };
@@ -216,23 +225,65 @@ export function createBillingService(deps: BillingDeps) {
     validatedPortals.set(id, deps.now().getTime() + STRIPE_CONFIG_CHECK_TTL_MS);
   }
 
+  /** Refuses to replace the user's customer mapping of the other Stripe mode. */
+  function customerModeConflict(
+    user: BillingUser,
+    settings: StripeSettings,
+    conflict: { customerId: string | null; reason: string },
+  ): BillingError {
+    logger.error("billing.customer_mode_conflict", {
+      userId: user.id,
+      mode: settings.mode,
+      mappedCustomerId: conflict.customerId,
+      reason: conflict.reason,
+    });
+    return new BillingError("BILLING_NOT_CONFIGURED");
+  }
+
   /**
-   * The user's canonical Stripe customer, creating it if needed. Race-safe:
-   * concurrent calls share a Stripe idempotency key (same customer) and the
-   * unique user_id mapping decides the winner; any stray duplicate is deleted.
+   * The user's canonical Stripe customer in the current mode, creating it if
+   * needed. Race-safe: concurrent calls share a Stripe idempotency key (same
+   * customer) and the unique user_id mapping decides the winner; any stray
+   * duplicate is deleted. A stored customer of the other Stripe mode is
+   * replaced only where the database allows it (a test-mode customer with
+   * nothing running, replaced by a live one); otherwise this fails closed
+   * before anything is created in Stripe.
    */
-  async function getOrCreateStripeCustomer(user: BillingUser): Promise<string> {
-    const existing = await repo.findCustomerIdForUser(user.id);
+  async function getOrCreateStripeCustomer(
+    user: BillingUser,
+    settings: StripeSettings = requireSettings(),
+  ): Promise<string> {
+    const livemode = settings.mode === "live";
+    const existing = await repo.findCustomerIdForUser(user.id, livemode);
     if (existing) return existing;
 
+    // Only a mapping of the other mode (or none) is left: check it may be
+    // replaced before creating a customer that could never be used.
+    const conflict = await repo.findCustomerModeConflict(user.id, livemode);
+    if (conflict) throw customerModeConflict(user, settings, conflict);
+
+    // The customer is created with the current key, so it is in this mode.
     const created = await gateway.createCustomer({
       userId: user.id,
       email: user.email,
       idempotencyKey: `customer-create:${user.id}`,
     });
-    await repo.insertCustomerMapping(user.id, created.id);
+    const saved = await repo.saveCustomer(user.id, created.id, livemode);
+    if (saved.outcome === "conflict") {
+      // The other deployment changed the mapping meanwhile; the database
+      // refused. The new customer stays unused in Stripe (not deleted: a retry
+      // with the same idempotency key would get the deleted customer back).
+      throw customerModeConflict(user, settings, { customerId: saved.previousCustomerId, reason: "save_refused" });
+    }
+    if (saved.outcome === "replaced") {
+      logger.warn("billing.customer_mode_replaced", {
+        userId: user.id,
+        previousCustomerId: saved.previousCustomerId,
+        mode: settings.mode,
+      });
+    }
 
-    const canonical = await repo.findCustomerIdForUser(user.id);
+    const canonical = await repo.findCustomerIdForUser(user.id, livemode);
     if (!canonical) throw new Error("customer mapping missing after insert");
 
     if (canonical !== created.id) {
@@ -244,9 +295,30 @@ export function createBillingService(deps: BillingDeps) {
     return canonical;
   }
 
+  /**
+   * The user a subscription belongs to: the owner of its customer mapping or,
+   * when the customer is no longer mapped (its mapping was replaced), the
+   * stored owner of this already known subscription — so a paying
+   * subscriber's events are never dropped as "unmapped". Null for a
+   * subscription of a customer this app never knew.
+   */
+  async function findSubscriptionOwner(snapshot: SubscriptionSnapshot): Promise<string | null> {
+    const mapped = await repo.findUserIdForCustomer(snapshot.customerId);
+    if (mapped) return mapped;
+    const owner = await repo.findUserIdForSubscription(snapshot.id, snapshot.customerId);
+    if (owner) {
+      logger.warn("billing.unmapped_customer_subscription", {
+        userId: owner,
+        subscriptionId: snapshot.id,
+        customerId: snapshot.customerId,
+      });
+    }
+    return owner;
+  }
+
   /** Writes Stripe's current state for one subscription into the database. */
   async function writeSnapshot(snapshot: SubscriptionSnapshot, fetchedAt: Date): Promise<SyncResult> {
-    const userId = await repo.findUserIdForCustomer(snapshot.customerId);
+    const userId = await findSubscriptionOwner(snapshot);
     if (!userId) return { outcome: "ignored", reason: `unmapped customer ${snapshot.customerId}` };
 
     if (!isSubscriptionStatus(snapshot.status)) {
@@ -273,6 +345,7 @@ export function createBillingService(deps: BillingDeps) {
       scheduledPlanKey: scheduledPlan && scheduledPlan.key !== plan?.key ? scheduledPlan.key : null,
       scheduledChangeAt: scheduledPlan && scheduledPlan.key !== plan?.key ? snapshot.scheduledChange!.at : null,
       syncedAt: fetchedAt,
+      livemode: snapshot.livemode,
     });
 
     logger.info("billing.subscription_synced", {
@@ -282,6 +355,16 @@ export function createBillingService(deps: BillingDeps) {
       plan: plan?.key ?? null,
       written: result.written,
     });
+
+    // Checkout guards prevent a second subscription, but not one created in
+    // the Stripe Dashboard or a payment racing an expiring session. Both would
+    // be billed and credited: support must cancel/refund one.
+    if (result.blockingSubscriptionIds && result.blockingSubscriptionIds.length > 1) {
+      logger.warn("billing.multiple_active_subscriptions", {
+        userId,
+        subscriptionIds: result.blockingSubscriptionIds,
+      });
+    }
 
     // State is saved either way; an unknown price is a configuration problem
     // that must be investigated (the webhook is retried, no credits granted).
@@ -315,7 +398,7 @@ export function createBillingService(deps: BillingDeps) {
     });
     if (sync?.outcome === "ignored") return `ignored: ${sync.reason}`;
 
-    const userId = sync?.userId ?? (await repo.findUserIdForCustomer(subscription.customerId));
+    const userId = sync?.userId ?? (await findSubscriptionOwner(subscription));
     if (!userId) return `ignored: unmapped customer ${subscription.customerId}`;
 
     const decision = decideInvoiceCredits(invoice, resolvePlanByPriceId, subscription.priceId);
@@ -360,7 +443,15 @@ export function createBillingService(deps: BillingDeps) {
     const invoice = await gateway.retrieveInvoice(invoiceId);
     if (!invoice.subscriptionId) return "ignored: not a subscription invoice";
     const sync = await syncSubscription(invoice.subscriptionId);
-    return sync.outcome === "synced" ? `payment failed; status ${sync.status}` : `ignored: ${sync.reason}`;
+    if (sync.outcome !== "synced") return `ignored: ${sync.reason}`;
+    logger.warn("billing.payment_failed", {
+      userId: sync.userId,
+      invoiceId,
+      subscriptionId: invoice.subscriptionId,
+      billingReason: invoice.billingReason,
+      status: sync.status,
+    });
+    return `payment failed; status ${sync.status}`;
   }
 
   /** Server-side checkout: the browser supplies only a plan key. Returns the Checkout URL. */
@@ -376,18 +467,21 @@ export function createBillingService(deps: BillingDeps) {
     }
     await assertPriceMatchesPlan(plan, settings);
 
-    if (await repo.findBlockingSubscription(user.id)) throw new BillingError("ALREADY_SUBSCRIBED");
+    const livemode = settings.mode === "live";
+    if (await repo.findBlockingSubscription(user.id, livemode)) throw new BillingError("ALREADY_SUBSCRIBED");
 
     // One checkout at a time per user, so overlapping requests (two tabs,
     // double submits) can't each create a payable session.
     return runExclusive(user.id, "checkout", async (beforeWrite) => {
       beforeWrite();
-      const customerId = await getOrCreateStripeCustomer(user);
+      const customerId = await getOrCreateStripeCustomer(user, settings);
 
       // Local state may lag: ask Stripe (authoritative) before allowing a
-      // second subscription, and sync whatever it reports.
-      const remote = await gateway.listSubscriptions(customerId);
+      // second subscription, and sync whatever it reports. Timestamped before
+      // the read, so this (possibly slow) list can never overwrite a newer
+      // webhook sync that ran meanwhile.
       const fetchedAt = deps.now();
+      const remote = await gateway.listSubscriptions(customerId);
       for (const snapshot of remote) {
         await writeSnapshot(snapshot, fetchedAt).catch((error: unknown) => {
           logger.warn("billing.checkout_presync_failed", { subscriptionId: snapshot.id, error });
@@ -429,11 +523,13 @@ export function createBillingService(deps: BillingDeps) {
    */
   async function loadOwnSubscription(
     user: BillingUser,
+    settings: StripeSettings,
     options: { clearPendingUpdate?: boolean; beforeWrite?: () => void } = {},
   ): Promise<SubscriptionSnapshot> {
+    const livemode = settings.mode === "live";
     const [local, customerId] = await Promise.all([
-      repo.findBlockingSubscription(user.id),
-      repo.findCustomerIdForUser(user.id),
+      repo.findBlockingSubscription(user.id, livemode),
+      repo.findCustomerIdForUser(user.id, livemode),
     ]);
     if (!local || !customerId) throw new BillingError("NO_SUBSCRIPTION");
 
@@ -493,12 +589,12 @@ export function createBillingService(deps: BillingDeps) {
       logger.error("billing.price_not_configured", { plan: planKey });
       throw new BillingError("PLAN_UNAVAILABLE");
     }
-    const local = await repo.findBlockingSubscription(user.id);
+    const local = await repo.findBlockingSubscription(user.id, settings.mode === "live");
     if (!local) throw new BillingError("NO_SUBSCRIPTION");
     if (local.planKey === target.key) throw new BillingError("INVALID_PLAN");
 
     return runExclusive(user.id, "subscription", async (beforeWrite) => {
-      const subscription = await loadOwnSubscription(user, { clearPendingUpdate: true, beforeWrite });
+      const subscription = await loadOwnSubscription(user, settings, { clearPendingUpdate: true, beforeWrite });
       const current = resolvePlanByPriceId(subscription.priceId);
       const changeable =
         current !== null &&
@@ -539,11 +635,13 @@ export function createBillingService(deps: BillingDeps) {
 
   /** Drops a scheduled downgrade: the user stays on their current plan. */
   async function cancelScheduledChange(user: BillingUser): Promise<void> {
-    requireSettings();
-    if (!(await repo.findBlockingSubscription(user.id))) throw new BillingError("NO_SUBSCRIPTION");
+    const settings = requireSettings();
+    if (!(await repo.findBlockingSubscription(user.id, settings.mode === "live"))) {
+      throw new BillingError("NO_SUBSCRIPTION");
+    }
 
     await runExclusive(user.id, "subscription", async (beforeWrite) => {
-      const subscription = await loadOwnSubscription(user);
+      const subscription = await loadOwnSubscription(user, settings);
       if (!subscription.scheduleId) return;
       beforeWrite();
       await gateway.releaseSchedule(subscription.scheduleId);
@@ -558,11 +656,13 @@ export function createBillingService(deps: BillingDeps) {
    * The user keeps their plan and credits until the period ends.
    */
   async function cancelSubscription(user: BillingUser): Promise<{ endsAt: Date | null }> {
-    requireSettings();
-    if (!(await repo.findBlockingSubscription(user.id))) throw new BillingError("NO_SUBSCRIPTION");
+    const settings = requireSettings();
+    if (!(await repo.findBlockingSubscription(user.id, settings.mode === "live"))) {
+      throw new BillingError("NO_SUBSCRIPTION");
+    }
 
     return runExclusive(user.id, "subscription", async (beforeWrite) => {
-      const subscription = await loadOwnSubscription(user, { clearPendingUpdate: true, beforeWrite });
+      const subscription = await loadOwnSubscription(user, settings, { clearPendingUpdate: true, beforeWrite });
       const cancelable = ["trialing", "active", "past_due", "unpaid"].includes(subscription.status);
       if (!cancelable) throw new BillingError("SUBSCRIPTION_NOT_CHANGEABLE");
       if (subscription.cancelAtPeriodEnd || subscription.cancelAt) {
@@ -580,11 +680,13 @@ export function createBillingService(deps: BillingDeps) {
 
   /** Undoes a scheduled cancellation (made here or in the Billing Portal). */
   async function resumeSubscription(user: BillingUser): Promise<void> {
-    requireSettings();
-    if (!(await repo.findBlockingSubscription(user.id))) throw new BillingError("NO_SUBSCRIPTION");
+    const settings = requireSettings();
+    if (!(await repo.findBlockingSubscription(user.id, settings.mode === "live"))) {
+      throw new BillingError("NO_SUBSCRIPTION");
+    }
 
     await runExclusive(user.id, "subscription", async (beforeWrite) => {
-      const subscription = await loadOwnSubscription(user);
+      const subscription = await loadOwnSubscription(user, settings);
       if (!subscription.cancelAtPeriodEnd && !subscription.cancelAt) return;
       if (!CHANGEABLE_STATUSES.includes(subscription.status as SubscriptionStatus)) {
         throw new BillingError("SUBSCRIPTION_NOT_CHANGEABLE");
@@ -602,7 +704,7 @@ export function createBillingService(deps: BillingDeps) {
   /** Billing Portal (payment methods, billing details, invoices) for the user's own customer. */
   async function createBillingPortalSession(user: BillingUser): Promise<string> {
     const settings = requireSettings();
-    const customerId = await repo.findCustomerIdForUser(user.id);
+    const customerId = await repo.findCustomerIdForUser(user.id, settings.mode === "live");
     if (!customerId) throw new BillingError("NO_BILLING_ACCOUNT");
     if (!(await begin(user.id, "portal"))) throw new BillingError("RATE_LIMITED");
     await assertPortalConfiguration(settings);
@@ -623,11 +725,13 @@ export function createBillingService(deps: BillingDeps) {
    * when nothing was checked.
    */
   async function syncCheckoutSession(user: BillingUser, sessionId: string): Promise<string | null> {
-    if (!/^cs_[A-Za-z0-9_]+$/.test(sessionId) || !deps.settings()) return null;
-    const customerId = await repo.findCustomerIdForUser(user.id);
+    const settings = deps.settings();
+    if (!/^cs_[A-Za-z0-9_]+$/.test(sessionId) || !settings) return null;
+    const livemode = settings.mode === "live";
+    const customerId = await repo.findCustomerIdForUser(user.id, livemode);
     if (!customerId) return null;
     // Already synchronized (webhook or an earlier visit): nothing to ask Stripe.
-    if (await repo.findBlockingSubscription(user.id)) return null;
+    if (await repo.findBlockingSubscription(user.id, livemode)) return null;
     if (!(await begin(user.id, "checkout_sync"))) return null;
 
     const session = await gateway.retrieveCheckoutSession(sessionId);
@@ -645,8 +749,8 @@ export function createBillingService(deps: BillingDeps) {
    * this can never double-grant). Rate-limited per user.
    */
   async function refreshFromStripe(user: BillingUser): Promise<"refreshed" | "too_soon" | "no_account"> {
-    requireSettings();
-    const customerId = await repo.findCustomerIdForUser(user.id);
+    const settings = requireSettings();
+    const customerId = await repo.findCustomerIdForUser(user.id, settings.mode === "live");
     if (!customerId) return "no_account";
     if (!(await begin(user.id, "refresh"))) return "too_soon";
 

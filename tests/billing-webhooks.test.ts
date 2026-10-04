@@ -6,11 +6,12 @@ const mocks = vi.hoisted(() => ({ track: vi.fn() }));
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("@/lib/analytics", () => ({ track: mocks.track }));
 
+import type { StripeMode } from "@/lib/billing/config";
 import type { BillingEvent } from "@/lib/billing/gateway";
 import type { BillingRepository, ClaimResult } from "@/lib/billing/repository";
 import type { BillingService } from "@/lib/billing/service";
 import { createStripeGateway } from "@/lib/billing/stripe";
-import { handleStripeWebhook, processStripeEvent } from "@/lib/billing/webhooks";
+import { describeError, handleStripeWebhook, processStripeEvent } from "@/lib/billing/webhooks";
 import { logger } from "@/lib/logger";
 
 function fakeRepo(claim: ClaimResult = "claimed") {
@@ -30,6 +31,9 @@ function fakeService() {
   };
   return service as typeof service & BillingService;
 }
+
+/** The configured key's mode (test, like the events below). */
+const mode = (): StripeMode | null => "test";
 
 const event = (type: string, overrides: Partial<BillingEvent> = {}): BillingEvent => ({
   id: "evt_1",
@@ -53,7 +57,7 @@ describe("processStripeEvent", () => {
   ])("routes %s to %s and marks the event processed", async (type, method) => {
     const repo = fakeRepo();
     const service = fakeService();
-    const result = await processStripeEvent(event(type), { repo, service });
+    const result = await processStripeEvent(event(type), { repo, service, mode });
 
     expect(result.httpStatus).toBe(200);
     expect(service[method as keyof typeof service]).toHaveBeenCalledWith("obj_1");
@@ -71,11 +75,11 @@ describe("processStripeEvent", () => {
   ])("syncs the schedule's subscription on %s", async (type) => {
     const service = fakeService();
     const repo = fakeRepo();
-    await processStripeEvent(event(type, { objectId: "sub_sched_1", scheduleSubscriptionId: "sub_9" }), { repo, service });
+    await processStripeEvent(event(type, { objectId: "sub_sched_1", scheduleSubscriptionId: "sub_9" }), { repo, service, mode });
     expect(service.syncSubscription).toHaveBeenCalledWith("sub_9");
 
     service.syncSubscription.mockClear();
-    await processStripeEvent(event(type, { id: "evt_2", objectId: "sub_sched_2" }), { repo, service });
+    await processStripeEvent(event(type, { id: "evt_2", objectId: "sub_sched_2" }), { repo, service, mode });
     expect(service.syncSubscription).not.toHaveBeenCalled();
   });
 
@@ -85,7 +89,7 @@ describe("processStripeEvent", () => {
       event("checkout.session.completed", {
         checkout: { mode: "subscription", customerId: "cus_1", subscriptionId: "sub_1", clientReferenceId: "u" },
       }),
-      { repo: fakeRepo(), service },
+      { repo: fakeRepo(), service, mode },
     );
     expect(service.syncSubscription).toHaveBeenCalledWith("sub_1");
     expect(service.handleInvoicePaid).not.toHaveBeenCalled();
@@ -93,14 +97,14 @@ describe("processStripeEvent", () => {
 
   it("acknowledges duplicates of a processed event without re-running effects", async () => {
     const service = fakeService();
-    const result = await processStripeEvent(event("invoice.paid"), { repo: fakeRepo("already_processed"), service });
+    const result = await processStripeEvent(event("invoice.paid"), { repo: fakeRepo("already_processed"), service, mode });
     expect(result).toEqual({ httpStatus: 200, body: { received: true, result: "duplicate" } });
     expect(service.handleInvoicePaid).not.toHaveBeenCalled();
   });
 
   it("asks Stripe to retry while another delivery holds the claim (409, not 200)", async () => {
     const service = fakeService();
-    const result = await processStripeEvent(event("invoice.paid"), { repo: fakeRepo("in_progress"), service });
+    const result = await processStripeEvent(event("invoice.paid"), { repo: fakeRepo("in_progress"), service, mode });
     expect(result.httpStatus).toBe(409);
     expect(service.handleInvoicePaid).not.toHaveBeenCalled();
   });
@@ -110,7 +114,7 @@ describe("processStripeEvent", () => {
     const service = fakeService();
     service.handleInvoicePaid.mockRejectedValueOnce(new Error("database timeout"));
 
-    const result = await processStripeEvent(event("invoice.paid"), { repo, service });
+    const result = await processStripeEvent(event("invoice.paid"), { repo, service, mode });
 
     expect(result).toEqual({ httpStatus: 500, body: { received: false } });
     expect(repo.failEvent).toHaveBeenCalledWith("evt_1", expect.stringContaining("database timeout"));
@@ -119,14 +123,123 @@ describe("processStripeEvent", () => {
 
   it("marks unhandled event types processed with a note", async () => {
     const repo = fakeRepo();
-    await processStripeEvent(event("customer.created"), { repo, service: fakeService() });
+    await processStripeEvent(event("customer.created"), { repo, service: fakeService(), mode });
     expect(repo.completeEvent).toHaveBeenCalledWith("evt_1", "ignored: unhandled event type customer.created");
   });
 
   it("returns 500 if the event cannot be claimed (database down)", async () => {
     const repo = fakeRepo();
     repo.claimEvent.mockRejectedValueOnce(new Error("connection refused"));
-    expect((await processStripeEvent(event("invoice.paid"), { repo, service: fakeService() })).httpStatus).toBe(500);
+    expect((await processStripeEvent(event("invoice.paid"), { repo, service: fakeService(), mode })).httpStatus).toBe(500);
+  });
+});
+
+describe("Stripe mode (event.livemode vs the configured key)", () => {
+  it.each([
+    [true, "test"],
+    [false, "live"],
+  ] as const)(
+    "acknowledges an event with livemode=%s under a %s key without claiming or processing it",
+    async (livemode, keyMode) => {
+      const repo = fakeRepo();
+      const service = fakeService();
+      for (const type of ["invoice.paid", "customer.subscription.updated", "checkout.session.completed"]) {
+        const result = await processStripeEvent(
+          event(type, {
+            livemode,
+            checkout: { mode: "subscription", customerId: "cus_1", subscriptionId: "sub_1", clientReferenceId: "u" },
+          }),
+          { repo, service, mode: () => keyMode },
+        );
+        // 200 so Stripe stops retrying an event this deployment must never apply.
+        expect(result).toEqual({ httpStatus: 200, body: { received: true, result: "ignored" } });
+      }
+      expect(repo.claimEvent).not.toHaveBeenCalled();
+      expect(repo.completeEvent).not.toHaveBeenCalled();
+      expect(service.handleInvoicePaid).not.toHaveBeenCalled();
+      expect(service.syncSubscription).not.toHaveBeenCalled();
+      expect(mocks.track).not.toHaveBeenCalled();
+      expect(logger.error).toHaveBeenCalledWith("billing.webhook_mode_mismatch", {
+        eventId: "evt_1",
+        type: "invoice.paid",
+        eventMode: livemode ? "live" : "test",
+        keyMode,
+      });
+    },
+  );
+
+  it("processes events of the key's mode (live)", async () => {
+    const service = fakeService();
+    const result = await processStripeEvent(event("invoice.paid", { livemode: true }), {
+      repo: fakeRepo(),
+      service,
+      mode: () => "live",
+    });
+    expect(result.httpStatus).toBe(200);
+    expect(service.handleInvoicePaid).toHaveBeenCalledWith("obj_1");
+  });
+
+  it("returns a retryable 503 without a usable key (missing, or wrong STRIPE_EXPECTED_MODE)", async () => {
+    const repo = fakeRepo();
+    const service = fakeService();
+    const result = await processStripeEvent(event("invoice.paid"), { repo, service, mode: () => null });
+    expect(result).toEqual({ httpStatus: 503, body: { received: false } });
+    expect(repo.claimEvent).not.toHaveBeenCalled();
+    expect(service.handleInvoicePaid).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith("billing.webhook_not_configured", {
+      missing: "STRIPE_SECRET_KEY",
+      eventId: "evt_1",
+    });
+  });
+});
+
+describe("webhook log levels", () => {
+  it.each([
+    ["invoice.paid", "no credits: invoice status open"],
+    ["invoice.paid", "ignored: unmapped customer cus_9"],
+    ["customer.subscription.updated", "ignored: unmapped customer cus_9"],
+  ])("warns about a processed %s that needs attention (%s)", async (type, note) => {
+    const service = fakeService();
+    service.handleInvoicePaid.mockResolvedValueOnce(note);
+    service.syncSubscription.mockResolvedValueOnce({ outcome: "ignored", reason: "unmapped customer cus_9" } as never);
+    const result = await processStripeEvent(event(type), { repo: fakeRepo(), service, mode });
+    expect(result.httpStatus).toBe(200);
+    expect(logger.warn).toHaveBeenCalledWith("billing.webhook_ignored", { eventId: "evt_1", type, note });
+  });
+
+  it("warns about event types the endpoint shouldn't be subscribed to", async () => {
+    await processStripeEvent(event("customer.created"), { repo: fakeRepo(), service: fakeService(), mode });
+    expect(logger.warn).toHaveBeenCalledWith("billing.webhook_ignored", {
+      eventId: "evt_1",
+      type: "customer.created",
+      note: "ignored: unhandled event type customer.created",
+    });
+  });
+
+  it("keeps routine outcomes at info level", async () => {
+    await processStripeEvent(event("invoice.paid"), { repo: fakeRepo(), service: fakeService(), mode });
+    await processStripeEvent(event("customer.subscription.updated"), { repo: fakeRepo(), service: fakeService(), mode });
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledWith("billing.webhook_processed", expect.objectContaining({ type: "invoice.paid" }));
+  });
+});
+
+describe("describeError", () => {
+  it("keeps Stripe's type, code, HTTP status and request id (for Stripe → Developers → Logs)", () => {
+    const error = Object.assign(new Error("No such customer: 'cus_x'"), {
+      name: "StripeInvalidRequestError",
+      type: "invalid_request_error",
+      code: "resource_missing",
+      statusCode: 404,
+      requestId: "req_123",
+      raw: { headers: { authorization: "Bearer sk_test_secret" } },
+    });
+    const described = describeError(error);
+    expect(described).toBe(
+      "StripeInvalidRequestError/invalid_request_error/resource_missing: No such customer: 'cus_x' (status 404, request req_123)",
+    );
+    expect(described).not.toContain("sk_test_secret");
+    expect(describeError(new Error("plain"))).toBe("Error: plain");
   });
 });
 
@@ -139,7 +252,7 @@ describe("checkout_completed analytics", () => {
 
   it("records the completed subscription checkout once the event is marked processed", async () => {
     const repo = fakeRepo();
-    await processStripeEvent(checkoutEvent(), { repo, service: fakeService() });
+    await processStripeEvent(checkoutEvent(), { repo, service: fakeService(), mode });
 
     expect(mocks.track).toHaveBeenCalledTimes(1);
     expect(mocks.track).toHaveBeenCalledWith("checkout_completed", {
@@ -151,32 +264,32 @@ describe("checkout_completed analytics", () => {
 
   it("doesn't count duplicate, concurrent or failed deliveries; a successful retry counts once", async () => {
     const service = fakeService();
-    await processStripeEvent(checkoutEvent(), { repo: fakeRepo("already_processed"), service });
-    await processStripeEvent(checkoutEvent(), { repo: fakeRepo("in_progress"), service });
+    await processStripeEvent(checkoutEvent(), { repo: fakeRepo("already_processed"), service, mode });
+    await processStripeEvent(checkoutEvent(), { repo: fakeRepo("in_progress"), service, mode });
 
     const failing = fakeRepo();
     failing.completeEvent.mockRejectedValueOnce(new Error("database timeout"));
-    expect((await processStripeEvent(checkoutEvent(), { repo: failing, service })).httpStatus).toBe(500);
+    expect((await processStripeEvent(checkoutEvent(), { repo: failing, service, mode })).httpStatus).toBe(500);
     expect(mocks.track).not.toHaveBeenCalled();
 
-    expect((await processStripeEvent(checkoutEvent(), { repo: failing, service })).httpStatus).toBe(200);
+    expect((await processStripeEvent(checkoutEvent(), { repo: failing, service, mode })).httpStatus).toBe(200);
     expect(mocks.track).toHaveBeenCalledTimes(1);
   });
 
   it("doesn't count other checkouts, unmapped customers or other events", async () => {
     const service = fakeService();
-    await processStripeEvent(checkoutEvent("evt_2", "payment"), { repo: fakeRepo(), service });
+    await processStripeEvent(checkoutEvent("evt_2", "payment"), { repo: fakeRepo(), service, mode });
     service.syncSubscription.mockResolvedValueOnce({ outcome: "ignored", reason: "unmapped customer cus_1" } as never);
-    await processStripeEvent(checkoutEvent("evt_3"), { repo: fakeRepo(), service });
-    await processStripeEvent(event("customer.subscription.created"), { repo: fakeRepo(), service });
-    await processStripeEvent(event("invoice.paid"), { repo: fakeRepo(), service });
+    await processStripeEvent(checkoutEvent("evt_3"), { repo: fakeRepo(), service, mode });
+    await processStripeEvent(event("customer.subscription.created"), { repo: fakeRepo(), service, mode });
+    await processStripeEvent(event("invoice.paid"), { repo: fakeRepo(), service, mode });
     expect(mocks.track).not.toHaveBeenCalled();
   });
 
   it("omits a plan or status it doesn't recognize", async () => {
     const service = fakeService();
     service.syncSubscription.mockResolvedValueOnce({ outcome: "synced", userId: "u", planKey: null, status: "weird" } as never);
-    await processStripeEvent(checkoutEvent(), { repo: fakeRepo(), service });
+    await processStripeEvent(checkoutEvent(), { repo: fakeRepo(), service, mode });
     expect(mocks.track).toHaveBeenCalledWith("checkout_completed", {
       userId: "u",
       properties: { plan: undefined, status: undefined },
@@ -198,7 +311,7 @@ describe("handleStripeWebhook (signature + processing)", () => {
   afterEach(() => vi.unstubAllEnvs());
 
   function deps() {
-    return { gateway: createStripeGateway(), repo: fakeRepo(), service: fakeService() };
+    return { gateway: createStripeGateway(), repo: fakeRepo(), service: fakeService(), mode };
   }
 
   it("processes a correctly signed event", async () => {
@@ -216,6 +329,28 @@ describe("handleStripeWebhook (signature + processing)", () => {
     const forged = Stripe.webhooks.generateTestHeaderString({ payload, secret: "whsec_attacker123" });
     expect((await handleStripeWebhook(payload, forged, d)).httpStatus).toBe(400);
     expect(d.repo.claimEvent).not.toHaveBeenCalled();
+    expect(d.service.handleInvoicePaid).not.toHaveBeenCalled();
+  });
+
+  it("logs a request without a signature header", async () => {
+    await handleStripeWebhook(payload, null, deps());
+    expect(logger.warn).toHaveBeenCalledWith("billing.webhook_missing_signature", {});
+  });
+
+  it("acknowledges a correctly signed event of the other mode without processing it", async () => {
+    const d = deps();
+    const live = JSON.stringify({ ...JSON.parse(payload), id: "evt_live", livemode: true });
+    const header = Stripe.webhooks.generateTestHeaderString({ payload: live, secret });
+    const result = await handleStripeWebhook(live, header, d);
+    expect(result).toEqual({ httpStatus: 200, body: { received: true, result: "ignored" } });
+    expect(d.repo.claimEvent).not.toHaveBeenCalled();
+    expect(d.service.handleInvoicePaid).not.toHaveBeenCalled();
+  });
+
+  it("returns 503 for a signed event when the Stripe key is unusable", async () => {
+    const d = { ...deps(), mode: () => null };
+    const header = Stripe.webhooks.generateTestHeaderString({ payload, secret });
+    expect((await handleStripeWebhook(payload, header, d)).httpStatus).toBe(503);
     expect(d.service.handleInvoicePaid).not.toHaveBeenCalled();
   });
 

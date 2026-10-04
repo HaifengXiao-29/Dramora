@@ -3,9 +3,10 @@ import "server-only";
 import { getAIProvider } from "@/lib/ai";
 import { isAIError } from "@/lib/ai/errors";
 import { AI_OPERATIONS } from "@/lib/ai/operations";
-import { createSettlement, generateValidated } from "@/lib/ai/paid-operation";
+import { createSettlement, generateValidated, type AIQuota } from "@/lib/ai/paid-operation";
 import { ANALYZER_SYSTEM_PROMPT, buildAnalyzerPrompt } from "@/lib/ai/prompts/analyze-drama";
 import type { AIProvider } from "@/lib/ai/provider";
+import { getAIQuota } from "@/lib/ai/quota";
 import { dramaAnalysisSchema, parseDramaAnalysis, type DramaAnalysis } from "@/lib/ai/schemas/drama-analysis";
 import { AnalyzerError, type AnalysisFailureCode } from "@/lib/analyzer/errors";
 import { createAnalyzerRepository, type AnalyzerRepository } from "@/lib/analyzer/repository";
@@ -19,6 +20,10 @@ import type { Json } from "@/types/database";
 /**
  * Drama Analyzer service — runs one paid AI operation safely:
  *
+ *   a request already submitted (same requestId) replays its analysis
+ *     → per-user limits (runs at once, failures today, attempts per hour):
+ *       refused before anything is claimed or charged (unless a twin of the
+ *       request was claimed meanwhile: then it replays)
  *   claim the request (unique per user + requestId: a retry or double submit
  *   finds the existing analysis instead of charging again)
  *     → deduct credits (reference "analysis:{id}", server-controlled cost)
@@ -59,6 +64,8 @@ export type AnalyzerDeps = {
   repo: AnalyzerRepository;
   deductCredits: typeof deductCredits;
   refundCredits: typeof refundCredits;
+  /** Per-user AI limits (lib/ai/quota.ts in production). */
+  quota: AIQuota;
   now: () => Date;
 };
 
@@ -66,7 +73,7 @@ const creditReference = (analysisId: string) => `analysis:${analysisId}`;
 
 export function createAnalyzerService(deps: AnalyzerDeps) {
   const { repo } = deps;
-  const { refund, settleFailure } = createSettlement({
+  const { refund, settleFailure, settleSaveFailure } = createSettlement({
     store: repo,
     refundCredits: deps.refundCredits,
     reference: creditReference,
@@ -76,7 +83,20 @@ export function createAnalyzerService(deps: AnalyzerDeps) {
     logPrefix: "analyzer",
     now: deps.now,
     chargeSettledAfterMs: ANALYSIS_STALE_AFTER_MS,
+    quota: deps.quota,
   });
+
+  function replay(row: { id: string; status: AnalyzeOutcome["status"] }): AnalyzeOutcome {
+    logger.info("analyzer.replayed", { analysisId: row.id, status: row.status });
+    return { analysisId: row.id, status: row.status, replayed: true };
+  }
+
+  /** Undoes a claim that never started (nothing was charged). */
+  async function deleteUnstarted(analysisId: string): Promise<void> {
+    await repo.deleteUnstarted(analysisId).catch((error: unknown) => {
+      logger.error("analyzer.delete_unstarted_failed", { analysisId, error });
+    });
+  }
 
   /** Calls the provider and validates the result (bounded retry, time budget). */
   function generate(provider: AIProvider, request: AnalyzeRequest) {
@@ -123,6 +143,19 @@ export function createAnalyzerService(deps: AnalyzerDeps) {
 
     await settleUnfinished(request.userId);
 
+    // The same submission again (double click, retry, refresh): no second charge, never refused.
+    const previous = await repo.findByRequest(request.userId, request.requestId);
+    if (previous) return replay(previous);
+
+    const refusal = await deps.quota.admit(request.userId);
+    if (refusal) {
+      // A twin of this submission (another tab, a network retry) may have been
+      // claimed since the check above — and counted by admit(): replay it.
+      const twin = await repo.findByRequest(request.userId, request.requestId);
+      if (twin) return replay(twin);
+      throw new AnalyzerError(refusal);
+    }
+
     const claimed = await repo.claimRequest({
       userId: request.userId,
       requestId: request.requestId,
@@ -139,15 +172,22 @@ export function createAnalyzerService(deps: AnalyzerDeps) {
     });
 
     if (!claimed) {
-      // Same submission again (double click, retry, refresh): no second charge.
+      // The same submission claimed concurrently: replay it.
       const existing = await repo.findByRequest(request.userId, request.requestId);
       if (!existing) throw new AnalyzerError("ANALYSIS_FAILED");
-      logger.info("analyzer.replayed", { analysisId: existing.id, status: existing.status });
-      return { analysisId: existing.id, status: existing.status, replayed: true };
+      return replay(existing);
     }
 
     const analysisId = claimed.id;
     const claimedAt = claimed.created_at;
+
+    // Concurrent requests may all have passed admit(); counted with this claim, the limit holds.
+    const overLimit = await deps.quota.confirm(request.userId);
+    if (overLimit) {
+      await deleteUnstarted(analysisId);
+      throw new AnalyzerError(overLimit);
+    }
+
     try {
       await deps.deductCredits({
         userId: request.userId,
@@ -159,9 +199,7 @@ export function createAnalyzerService(deps: AnalyzerDeps) {
       });
     } catch (error) {
       if (isCreditError(error) && error.code === "INSUFFICIENT_CREDITS") {
-        await repo.deleteUnstarted(analysisId).catch((deleteError: unknown) => {
-          logger.error("analyzer.delete_unstarted_failed", { analysisId, error: deleteError });
-        });
+        await deleteUnstarted(analysisId);
         throw new AnalyzerError("INSUFFICIENT_CREDITS");
       }
       logger.error("analyzer.charge_failed", { analysisId, error });
@@ -176,7 +214,8 @@ export function createAnalyzerService(deps: AnalyzerDeps) {
     } catch (error) {
       const code: AnalysisFailureCode = isAIError(error) ? error.code : "INTERNAL";
       if (!isAIError(error)) logger.error("analyzer.generate_crashed", { analysisId, error });
-      await settleFailure(request.userId, analysisId, code, claimedAt, deps.now().getTime() - startedAt);
+      const usage = isAIError(error) ? error.usage : undefined;
+      await settleFailure(request.userId, analysisId, code, claimedAt, deps.now().getTime() - startedAt, usage);
       throw new AnalyzerError(code === "RATE_LIMITED" || code === "UNAVAILABLE" ? "ANALYZER_BUSY" : "ANALYSIS_FAILED", {
         cause: error,
       });
@@ -184,6 +223,7 @@ export function createAnalyzerService(deps: AnalyzerDeps) {
 
     const latencyMs = deps.now().getTime() - startedAt;
     let saved = false;
+    let saveError: unknown = null;
     try {
       saved = await repo.markCompleted(analysisId, {
         analysis: result.output as unknown as Json,
@@ -193,12 +233,14 @@ export function createAnalyzerService(deps: AnalyzerDeps) {
         latencyMs,
       });
     } catch (error) {
+      saveError = error;
       logger.error("analyzer.save_failed", { analysisId, error });
     }
     if (!saved) {
       // The user didn't get a result, so they don't pay for it — unless the
-      // save did go through and only its response was lost.
-      const settled = await settleFailure(request.userId, analysisId, "SAVE_FAILED", claimedAt, latencyMs);
+      // save did go through and only its response was lost. Counted toward
+      // the failure budget when the database refused the content itself.
+      const settled = await settleSaveFailure(request.userId, analysisId, saveError, claimedAt, latencyMs, result.usage);
       if (!settled) {
         const row = await repo.findById(request.userId, analysisId).catch(() => null);
         if (row?.status === "completed") return { analysisId, status: "completed", replayed: false };
@@ -234,6 +276,7 @@ export function getAnalyzerService(): AnalyzerService {
       repo: createAnalyzerRepository(createAdminClient()),
       deductCredits,
       refundCredits,
+      quota: getAIQuota(),
       now: () => new Date(),
     });
   }

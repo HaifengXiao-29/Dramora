@@ -33,6 +33,7 @@ import {
   startCheckout,
 } from "@/lib/billing/actions";
 import { BillingError } from "@/lib/billing/errors";
+import { logger } from "@/lib/logger";
 
 const idle = { status: "idle" as const };
 const form = (fields: Record<string, string>) => {
@@ -134,5 +135,38 @@ describe("billing server actions", () => {
     mocks.service.changePlan.mockRejectedValueOnce(new Error("Invalid API Key provided: sk_test_****"));
     const result = await changePlan(idle, form({ plan: "pro" }));
     expect(result).toEqual({ status: "error", message: "Something went wrong with billing. Please try again." });
+  });
+
+  it("log unexpected failures with the session user's id, so support can find them", async () => {
+    signedIn();
+    const failure = new Error("Stripe API unreachable");
+    for (const fn of Object.values(mocks.service)) fn.mockRejectedValue(failure);
+
+    await startCheckout(idle, form({ plan: "pro" }));
+    await openBillingPortal();
+    await changePlan(idle, form({ plan: "pro" }));
+    await cancelScheduledChange();
+    await refreshBillingStatus();
+    await cancelSubscription();
+    await resumeSubscription();
+
+    const calls = vi.mocked(logger.error).mock.calls;
+    expect(calls.map(([event]) => event)).toEqual([
+      "billing.checkout_action_failed",
+      "billing.portal_action_failed",
+      "billing.plan_change_action_failed",
+      "billing.cancel_scheduled_change_failed",
+      "billing.refresh_action_failed",
+      "billing.cancel_action_failed",
+      "billing.resume_action_failed",
+    ]);
+    for (const [, context] of calls) expect(context).toEqual({ userId: "user-1", error: failure });
+  });
+
+  it("don't log expected billing errors", async () => {
+    signedIn();
+    mocks.service.createCheckoutSession.mockRejectedValueOnce(new BillingError("ALREADY_SUBSCRIBED"));
+    expect((await startCheckout(idle, form({ plan: "pro" }))).status).toBe("error");
+    expect(logger.error).not.toHaveBeenCalled();
   });
 });

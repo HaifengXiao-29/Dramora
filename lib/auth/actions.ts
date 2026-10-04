@@ -1,13 +1,14 @@
 "use server";
 
-import type { AuthError } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
-import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { track } from "@/lib/analytics";
+import { AUTH_MESSAGES, isAddressEmailLimit, loginErrorMessage, signupErrorMessage } from "@/lib/auth/errors";
 import { clearRecovery } from "@/lib/auth/recovery";
 import { ROUTES, safeRedirectPath } from "@/lib/auth/redirect";
+import { deleteSessionCookies } from "@/lib/auth/session-cookies";
+import { allowLoginAttempt, allowSignupAttempt } from "@/lib/auth/throttle";
 import { initializeCredits } from "@/lib/credits/service";
 import { getAppUrl, isSupabaseConfigured } from "@/lib/env";
 import { ERROR_MESSAGES } from "@/lib/errors";
@@ -23,26 +24,19 @@ import { loginSchema, signupSchema } from "@/lib/validation/auth";
 export type AuthField = "email" | "password";
 export type AuthFormState = FormState<AuthField>;
 
-/** Maps Supabase Auth errors to safe, user-facing messages. */
-function authErrorMessage(error: AuthError): string {
-  switch (error.code) {
-    case "invalid_credentials":
-      return "Incorrect email or password.";
-    case "email_not_confirmed":
-      return "Please confirm your email address before signing in.";
-    case "user_already_exists":
-    case "email_exists":
-      return "An account with this email already exists. Try signing in.";
-    case "weak_password":
-      return "That password is too weak. Please choose a stronger one.";
-    case "over_request_rate_limit":
-    case "over_email_send_rate_limit":
-      return "Too many attempts. Please wait a moment and try again.";
-    case "signup_disabled":
-      return "New sign-ups are currently disabled.";
-    default:
-      return ERROR_MESSAGES.DATABASE;
-  }
+/**
+ * The answer to an accepted signup that is waiting for email confirmation.
+ * It is the same for a new address, a still-unconfirmed one, and one that
+ * already has a confirmed account (with "Confirm email" on, Supabase answers
+ * that like a new signup and sends nothing), and it is also the answer when
+ * Supabase's per-address email limit held the confirmation back — so the
+ * form can't tell which addresses have accounts.
+ */
+function confirmationSentState(email: string): AuthFormState {
+  return {
+    status: "success",
+    message: `Check ${email} for a confirmation link to finish creating your account.`,
+  };
 }
 
 function notConfiguredState(email: string): AuthFormState {
@@ -68,12 +62,18 @@ export async function login(
   }
   if (!isSupabaseConfigured()) return notConfiguredState(email);
 
+  // Counted before Supabase is asked (lib/auth/throttle.ts); the same answer
+  // whether or not the account exists.
+  if (!(await allowLoginAttempt(parsed.data.email))) {
+    return { status: "error", message: AUTH_MESSAGES.LOGIN_RATE_LIMITED, values: { email } };
+  }
+
   const supabase = await createClient();
   const { error } = await supabase.auth.signInWithPassword(parsed.data);
 
   if (error) {
     logger.warn("auth.login_failed", { code: error.code, status: error.status });
-    return { status: "error", message: authErrorMessage(error), values: { email } };
+    return { status: "error", message: loginErrorMessage(error), values: { email } };
   }
 
   revalidatePath("/", "layout");
@@ -94,6 +94,12 @@ export async function signup(
   }
   if (!isSupabaseConfigured()) return notConfiguredState(email);
 
+  // Counted per client before Supabase is asked (lib/auth/throttle.ts). The
+  // limit doesn't depend on the address, so showing it reveals nothing.
+  if (!(await allowSignupAttempt())) {
+    return { status: "error", message: AUTH_MESSAGES.SIGNUP_RATE_LIMITED, values: { email } };
+  }
+
   const supabase = await createClient();
   const { data, error } = await supabase.auth.signUp({
     ...parsed.data,
@@ -104,7 +110,17 @@ export async function signup(
 
   if (error) {
     logger.warn("auth.signup_failed", { code: error.code, status: error.status });
-    return { status: "error", message: authErrorMessage(error), values: { email } };
+    // Supabase's per-address email limit is only reachable for an address
+    // without a confirmed account (for a confirmed one it sends nothing, so
+    // nothing is limited): showing it would reveal which addresses have
+    // accounts. Answer exactly as if the confirmation was sent; Supabase
+    // returns no user with the error, so there is nothing to initialize or
+    // record.
+    // Supabase reports its project-wide hourly email budget with the same
+    // code, so while that is used up new signups get this answer without an
+    // email arriving — the warning above logs the code.
+    if (isAddressEmailLimit(error)) return confirmationSentState(parsed.data.email);
+    return { status: "error", message: signupErrorMessage(error), values: { email } };
   }
 
   // Grant the signup credits now. Best-effort: if this fails, the dashboard
@@ -130,16 +146,10 @@ export async function signup(
     redirect(ROUTES.dashboard);
   }
 
-  // Email confirmation enabled. The same message is shown whether or not the
-  // address was already registered, so accounts cannot be enumerated.
-  return {
-    status: "success",
-    message: `Check ${parsed.data.email} for a confirmation link to finish creating your account.`,
-  };
+  // Email confirmation enabled: the same answer whether the address is new,
+  // unconfirmed or already confirmed (see confirmationSentState).
+  return confirmationSentState(parsed.data.email);
 }
-
-/** Supabase SSR session cookies: sb-<ref>-auth-token (possibly chunked .0, .1…) and the PKCE verifier. */
-const SUPABASE_AUTH_COOKIE = /^sb-.+-auth-token(?:-code-verifier)?(?:\.\d+)?$/;
 
 export async function logout(): Promise<void> {
   if (isSupabaseConfigured()) {
@@ -152,10 +162,7 @@ export async function logout(): Promise<void> {
       // and any other signOut call needs the server too — so remove this
       // browser's session cookies directly. Other devices stay signed in until
       // their sessions expire.
-      const store = await cookies();
-      for (const { name } of store.getAll()) {
-        if (SUPABASE_AUTH_COOKIE.test(name)) store.delete(name);
-      }
+      await deleteSessionCookies();
     }
     // A pending password-reset marker never outlives the session that set it.
     await clearRecovery();

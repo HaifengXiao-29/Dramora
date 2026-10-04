@@ -27,6 +27,9 @@ import { STORY_ERROR_MESSAGES, type StoryErrorCode } from "@/lib/stories/errors"
  *     list; lib/analytics/paths.ts is the browser's pre-filter), with no identifiers.
  *
  * Changing an event's meaning? Add a new event instead, so old rows stay comparable.
+ *
+ * Stored rows are capped per user per day (RATE_LIMITS.analyticsEvents, in
+ * lib/analytics/index.ts); refusals that started nothing record no event.
  */
 
 function codes<T extends string>(messages: Record<T, string>): [T, ...T[]] {
@@ -71,7 +74,8 @@ export const ANALYTICS_EVENTS = {
   },
   analyzer_started: {
     scope: "user",
-    description: "A new (not replayed) drama analysis was submitted.",
+    description:
+      "A new (not replayed) drama analysis was submitted and not refused up front (per-user limits, analyzer unavailable).",
     properties: z.strictObject({ source_kind: sourceKind, with_project: z.boolean() }),
   },
   analyzer_completed: {
@@ -81,7 +85,8 @@ export const ANALYTICS_EVENTS = {
   },
   analyzer_failed: {
     scope: "user",
-    description: "A drama analysis could not be completed (nothing stays charged).",
+    description:
+      "A drama analysis could not be completed (nothing stays charged). Refusals that started nothing aren't recorded; insufficient credits is.",
     properties: z.strictObject({ source_kind: sourceKind, reason: analyzerFailureReason }),
   },
   story_generated: {
@@ -91,7 +96,8 @@ export const ANALYTICS_EVENTS = {
   },
   story_generation_failed: {
     scope: "user",
-    description: "A story generation failed (nothing stays charged).",
+    description:
+      "A story generation failed (nothing stays charged). Refusals that started nothing (limits, stale page, missing story or part) aren't recorded; insufficient credits is.",
     properties: z.strictObject({ operation: storyOperation, reason: storyFailureReason }),
   },
   episode_generated: {
@@ -101,7 +107,8 @@ export const ANALYTICS_EVENTS = {
   },
   episode_generation_failed: {
     scope: "user",
-    description: "An episode script generation failed (nothing stays charged).",
+    description:
+      "An episode script generation failed (nothing stays charged). Refusals that started nothing (limits, stale page, missing story, outline or scene, version cap) aren't recorded; insufficient credits is.",
     properties: z.strictObject({ operation: episodeOperation, reason: episodeFailureReason }),
   },
   episode_edited: {

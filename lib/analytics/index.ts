@@ -12,6 +12,7 @@ import {
 } from "@/lib/analytics/events";
 import { countedPagePath } from "@/lib/analytics/pages";
 import { logger } from "@/lib/logger";
+import { consumeRateLimit, userSubject } from "@/lib/rate-limit";
 import { createAdminClient, isAdminClientConfigured } from "@/lib/supabase/admin";
 import type { Json } from "@/types/database";
 
@@ -21,6 +22,7 @@ import type { Json } from "@/types/database";
  *   track(event, { userId, properties })
  *     → validate against the catalog (lib/analytics/events.ts)
  *     → every sink: a structured log line + a row in analytics_events
+ *       (up to a per-user daily limit: RATE_LIMITS.analyticsEvents)
  *   trackPageView(path)
  *     → public pages that exist only (lib/analytics/pages.ts: the home page,
  *       the tools index and each published tool page — never a made-up path)
@@ -57,12 +59,28 @@ const logSink: AnalyticsSink = {
   pageView: ({ path }) => logger.info("analytics.page_viewed", { path }),
 };
 
-/** analytics_events / analytics_daily_counts through the service-role client. */
+/**
+ * Funnel events that can't be looped, so the per-user backstop never drops
+ * (or counts) them: signup is recorded once per account, and the Stripe
+ * events once per verified webhook event (replays aren't recorded).
+ */
+const UNCAPPED_EVENTS: ReadonlySet<UserEventName> = new Set(["signup", "checkout_completed", "subscription_paid"]);
+
+/**
+ * analytics_events / analytics_daily_counts through the service-role client.
+ * A user's events are stored up to RATE_LIMITS.analyticsEvents per day, so no
+ * loop (e.g. creating and deleting projects) can grow the table without bound;
+ * past it they're only logged (plus the limiter's rate_limit.exceeded line).
+ * The limiter fails open: while it's down, events are stored. Anonymous page
+ * views are bounded in SQL instead (increment_analytics_count).
+ */
 const databaseSink: AnalyticsSink = {
   name: "database",
   async event({ event, userId, properties, occurredAt }) {
     if (!isAdminClientConfigured()) return;
-    const { error } = await createAdminClient().from("analytics_events").insert({
+    const admin = createAdminClient();
+    if (!UNCAPPED_EVENTS.has(event) && !(await consumeRateLimit("analyticsEvents", userSubject(userId)))) return;
+    const { error } = await admin.from("analytics_events").insert({
       event,
       user_id: userId,
       properties: properties as { [key: string]: Json },

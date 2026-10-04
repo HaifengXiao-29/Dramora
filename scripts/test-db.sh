@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Applies all migrations to a throwaway local PostgreSQL cluster and runs the
-# database test suites (RLS, credits, billing, analyzer, stories, episodes, analytics, and the concurrency
-# tests). Requires PostgreSQL client/server binaries (initdb, pg_ctl,
-# psql) on PATH — e.g. `brew install postgresql@17`. No Docker required.
+# database test suites (RLS, schema-wide privilege invariants, credits,
+# billing, analyzer, stories, episodes, analytics, rate limits, hardening,
+# billing mode, ops, anonymous sessions, and the concurrency tests). Every
+# suite is required. Requires PostgreSQL client/server binaries (initdb,
+# pg_ctl, psql) on PATH — e.g. `brew install postgresql@17` (production runs
+# PostgreSQL 17). No Docker required; `npm run test:db:docker` runs the same
+# script in postgres:17.
 #
 # Usage: npm run test:db
 set -euo pipefail
@@ -58,23 +62,37 @@ for migration in "$ROOT"/supabase/migrations/*.sql; do
   "${PSQL[@]}" -f "$migration" >/dev/null
 done
 
+# Every suite is required: a missing file fails the run (never skipped).
 run_suite() {
+  if [ ! -f "$2" ]; then
+    echo "error: test suite $2 not found" >&2
+    exit 1
+  fi
   echo "$1"
   "${PSQL[@]}" -f "$2" 2>&1 | sed -e 's/^psql:[^ ]* NOTICE:  /  /'
 }
 
 run_suite "Running RLS tests" "$ROOT/scripts/db/rls-test.sql"
+run_suite "Running privilege invariant tests" "$ROOT/scripts/db/privileges-test.sql"
 run_suite "Running credit tests" "$ROOT/scripts/db/credits-test.sql"
 run_suite "Running billing tests" "$ROOT/scripts/db/billing-test.sql"
 run_suite "Running analyzer tests" "$ROOT/scripts/db/analyzer-test.sql"
 run_suite "Running story tests" "$ROOT/scripts/db/stories-test.sql"
 run_suite "Running episode tests" "$ROOT/scripts/db/episodes-test.sql"
 run_suite "Running analytics tests" "$ROOT/scripts/db/analytics-test.sql"
+run_suite "Running rate limit tests" "$ROOT/scripts/db/rate-limits-test.sql"
+run_suite "Running hardening tests" "$ROOT/scripts/db/hardening-test.sql"
+run_suite "Running billing mode tests" "$ROOT/scripts/db/billing-mode-test.sql"
+run_suite "Running ops tests" "$ROOT/scripts/db/ops-test.sql"
+run_suite "Running anonymous session tests" "$ROOT/scripts/db/anonymous-test.sql"
 
 echo "Running credit concurrency tests"
 PSQL_ARGS="${PSQL[*]}" bash "$ROOT/scripts/db/credits-concurrency.sh"
 
 echo "Running billing concurrency tests"
 PSQL_ARGS="${PSQL[*]}" bash "$ROOT/scripts/db/billing-concurrency.sh"
+
+echo "Running per-user cap concurrency tests"
+PSQL_ARGS="${PSQL[*]}" bash "$ROOT/scripts/db/hardening-concurrency.sh"
 
 echo "All database tests passed."

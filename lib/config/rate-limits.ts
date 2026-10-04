@@ -1,0 +1,40 @@
+/**
+ * Rate limits (client-safe numbers, so messages can quote them). Enforced on
+ * the server by lib/rate-limit with the rate_limit_counters table. Windows are
+ * fixed (aligned to the clock), so a burst at a window edge can reach up to
+ * twice a limit — fine for abuse prevention, not meant for exact quotas.
+ */
+
+export type RateLimit = { limit: number; windowSeconds: number };
+
+export const RATE_LIMITS = {
+  /** Paid AI runs started per user (analyzer, story and episode tools together). */
+  aiAttempts: { limit: 60, windowSeconds: 60 * 60 },
+  /** AI runs that failed (and were refunded) per user per day: refunds don't cap provider spend. */
+  aiFailures: { limit: 15, windowSeconds: 24 * 60 * 60 },
+  /** AI runs of one user processing at the same time (counted from the runs themselves). */
+  aiInFlight: { limit: 3, windowSeconds: 0 },
+  /** Sign-in attempts per client and email, and per client. */
+  loginPerEmail: { limit: 10, windowSeconds: 10 * 60 },
+  loginPerClient: { limit: 50, windowSeconds: 10 * 60 },
+  /** Sign-ups per client. */
+  signupPerClient: { limit: 10, windowSeconds: 60 * 60 },
+  /** Password-reset emails per email address, and per client. */
+  resetPerEmail: { limit: 5, windowSeconds: 60 * 60 },
+  resetPerClient: { limit: 20, windowSeconds: 60 * 60 },
+  /** Stories created per user per day (projects are capped per user in the database). */
+  contentCreates: { limit: 100, windowSeconds: 24 * 60 * 60 },
+  /** Free screenplay edits saved per user per day. */
+  episodeEdits: { limit: 300, windowSeconds: 24 * 60 * 60 },
+  /**
+   * Product-analytics rows (analytics_events) stored per user per day — a
+   * backstop so no loop (e.g. creating and deleting projects) can grow the
+   * table without bound. Well above a heavy day of real use (a run records 2–3
+   * events, an edit 1, and edits alone are capped at 300); events past it are
+   * still logged, just not stored. Funnel events that can't loop (signup,
+   * verified Stripe events) are never counted: see lib/analytics/index.ts.
+   */
+  analyticsEvents: { limit: 1000, windowSeconds: 24 * 60 * 60 },
+} as const satisfies Record<string, RateLimit>;
+
+export type RateLimitName = keyof typeof RATE_LIMITS;

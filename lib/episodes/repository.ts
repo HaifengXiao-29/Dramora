@@ -2,6 +2,8 @@ import "server-only";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+import { repositoryError, type RunFailure } from "@/lib/ai/paid-operation";
+
 import type { EpisodeVersionKind } from "@/lib/config/episodes";
 import type { Database, Json } from "@/types/database";
 
@@ -93,15 +95,18 @@ export type EpisodeRepository = {
     },
   ): Promise<boolean>;
   /** processing → failed. False if the row was no longer processing. */
-  markFailed(id: string, failure: { errorCode: string; refunded: boolean; latencyMs?: number }): Promise<boolean>;
+  markFailed(id: string, failure: RunFailure): Promise<boolean>;
   markRefunded(id: string): Promise<void>;
   /** Interrupted (processing since before `staleBefore`) or failed-but-unrefunded changes. */
   findUnsettled(userId: string, staleBefore: Date): Promise<EpisodeVersionRow[]>;
+  /** How many of this user's paid script changes (edits aren't AI runs) are processing and started at or after `since` (counted up to `cap`). */
+  countProcessing(userId: string, since: Date, cap: number): Promise<number>;
 };
 
 export function createEpisodeRepository(db: SupabaseClient<Database>): EpisodeRepository {
   function fail(operation: string, error: { message?: string; code?: string; hint?: string }): never {
-    throw new Error(`episode repository ${operation} failed: ${error.code ?? ""} ${error.message ?? ""}`.trim());
+    // A ContentRejectedError when the database refused the values themselves (see settleSaveFailure).
+    throw repositoryError(`episode repository ${operation} failed: ${error.code ?? ""} ${error.message ?? ""}`.trim(), error.code);
   }
 
   async function findEpisode(userId: string, storyId: string, episodeNumber: number) {
@@ -182,6 +187,8 @@ export function createEpisodeRepository(db: SupabaseClient<Database>): EpisodeRe
         .select(VERSION_COLUMNS)
         .eq("user_id", userId)
         .eq("request_id", requestId)
+        // Read again after this request's own writes (its claim, the quota counters): never memoized.
+        .abortSignal(new AbortController().signal)
         .maybeSingle();
       if (error) fail("findByRequest", error);
       return (data as EpisodeVersionRow | null) ?? null;
@@ -230,6 +237,9 @@ export function createEpisodeRepository(db: SupabaseClient<Database>): EpisodeRe
           error_code: failure.errorCode,
           credits_refunded: failure.refunded,
           latency_ms: failure.latencyMs,
+          // What the provider billed for the failed run, when an answer arrived.
+          ...(failure.inputTokens === undefined ? {} : { input_tokens: failure.inputTokens }),
+          ...(failure.outputTokens === undefined ? {} : { output_tokens: failure.outputTokens }),
         })
         .eq("id", id)
         .eq("status", "processing")
@@ -256,6 +266,20 @@ export function createEpisodeRepository(db: SupabaseClient<Database>): EpisodeRe
         .limit(20);
       if (error) fail("findUnsettled", error);
       return (data as EpisodeVersionRow[] | null) ?? [];
+    },
+
+    async countProcessing(userId, since, cap) {
+      // Bounded: at most `cap` ids (the unsettled index covers user + processing + updated_at).
+      const { data, error } = await db
+        .from("episode_versions")
+        .select("id")
+        .eq("user_id", userId)
+        .eq("status", "processing")
+        .neq("kind", "edit")
+        .gte("updated_at", since.toISOString())
+        .limit(cap);
+      if (error) fail("countProcessing", error);
+      return data?.length ?? 0;
     },
   };
 }

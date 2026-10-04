@@ -9,21 +9,24 @@ vi.mock("@/lib/logger", () => ({
 
 import type { AIErrorCode } from "@/lib/ai/errors";
 import { AI_OPERATIONS } from "@/lib/ai/operations";
+import { repositoryError } from "@/lib/ai/paid-operation";
 import { ANALYZER_SYSTEM_PROMPT } from "@/lib/ai/prompts/analyze-drama";
 import type { StructuredRequest, StructuredResponse } from "@/lib/ai/provider";
 import { dramaAnalysisSchema } from "@/lib/ai/schemas/drama-analysis";
-import { AnalyzerError, type AnalyzerErrorCode } from "@/lib/analyzer/errors";
+import { STORABLE_TEXT_MESSAGE } from "@/lib/ai/schemas/text";
+import { ANALYZER_ERROR_MESSAGES, AnalyzerError, type AnalyzerErrorCode } from "@/lib/analyzer/errors";
 import type { AnalysisRequestRow, AnalyzerRepository, NewAnalysisRequest } from "@/lib/analyzer/repository";
 import { createAnalyzerService, type AnalyzeRequest } from "@/lib/analyzer/service";
 import { ANALYSIS_STALE_AFTER_MS } from "@/lib/config/analyzer";
 import { CREDIT_COSTS } from "@/lib/config/credits";
+import { RATE_LIMITS } from "@/lib/config/rate-limits";
 import { CreditError } from "@/lib/credits/errors";
 import type { deductCredits, refundCredits } from "@/lib/credits/service";
 import type { CreditOperationResult } from "@/lib/credits/types";
 import { logger } from "@/lib/logger";
 import type { Json } from "@/types/database";
 import { SAMPLE_SOURCE } from "@/tests/support/drama-source";
-import { FakeAIProvider, sampleAnalysis } from "@/tests/support/fake-ai";
+import { FakeAIProvider, createFakeQuota, sampleAnalysis } from "@/tests/support/fake-ai";
 
 const USER = "3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b";
 const OTHER_USER = "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
@@ -128,6 +131,8 @@ function createFakeRepo(now: () => Date) {
         error_code: failure.errorCode,
         credits_refunded: failure.refunded,
         latency_ms: failure.latencyMs ?? null,
+        input_tokens: failure.inputTokens ?? null,
+        output_tokens: failure.outputTokens ?? null,
         updated_at: stamp(),
       });
       return true;
@@ -150,6 +155,14 @@ function createFakeRepo(now: () => Date) {
       const row = rows.get(id);
       return row?.user_id === userId && row.status === "completed" ? (row.analysis ?? null) : null;
     }),
+    countProcessing: vi.fn<AnalyzerRepository["countProcessing"]>(async (userId, since, cap) =>
+      Math.min(
+        cap,
+        [...rows.values()].filter(
+          (row) => row.user_id === userId && row.status === "processing" && new Date(row.updated_at).getTime() >= since.getTime(),
+        ).length,
+      ),
+    ),
   } satisfies AnalyzerRepository;
 
   /** Inserts an existing row (as if written by an earlier request). */
@@ -224,20 +237,27 @@ function createFakeCredits(initialBalance: number) {
   };
 }
 
-function setup(options: { balance?: number; provider?: HookedProvider | null } = {}) {
+function setup(options: { balance?: number; provider?: HookedProvider | null; otherRunning?: number } = {}) {
   const clock = { time: START };
   const now = () => new Date(clock.time);
   const provider = options.provider === undefined ? new HookedProvider() : options.provider;
   const store = createFakeRepo(now);
   const credits = createFakeCredits(options.balance ?? 100);
+  // Running runs: this user's processing analyses (not stale) plus runs of the other tools.
+  const running = { other: options.otherRunning ?? 0 };
+  const { quota, limiter } = createFakeQuota({
+    countRunning: async (userId, cap) =>
+      Math.min(cap, running.other + (await store.repo.countProcessing(userId, new Date(clock.time - ANALYSIS_STALE_AFTER_MS), cap))),
+  });
   const service = createAnalyzerService({
     provider: () => provider,
     repo: store.repo,
     deductCredits: credits.deduct,
     refundCredits: credits.refund,
+    quota,
     now,
   });
-  return { service, provider: provider as HookedProvider, store, credits, clock };
+  return { service, provider: provider as HookedProvider, store, credits, clock, limiter, running };
 }
 
 const request = (overrides: Partial<AnalyzeRequest> = {}): AnalyzeRequest => ({
@@ -379,7 +399,9 @@ describe("analyze — success", () => {
 
     expect(outcome.status).toBe("completed");
     expect(provider.requests).toHaveLength(2);
-    expect(provider.requests[1].prompt).toBe(provider.requests[0].prompt);
+    // The retry is the same prompt plus a note naming what was wrong (paths and rules, no content).
+    expect(provider.requests[1].prompt.startsWith(`${provider.requests[0].prompt}\n\n`)).toBe(true);
+    expect(provider.requests[1].prompt.slice(provider.requests[0].prompt.length)).toContain("overview.genre: must be string");
     expect(store.rows.get(outcome.analysisId)).toMatchObject({ input_tokens: 2400, output_tokens: 1800 });
     expect(credits.deduct).toHaveBeenCalledTimes(1);
     expect(credits.refund).not.toHaveBeenCalled();
@@ -669,6 +691,88 @@ describe("analyze — failures after charging are refunded", () => {
   });
 });
 
+describe("analyze — output the database can't store", () => {
+  /** A schema-shaped analysis whose first character's name carries `bad` (as JSON's \u escapes can). */
+  const unstorable = (bad: string) => {
+    const analysis = sampleAnalysis();
+    analysis.characters[0].name = `Mara${bad}Quinn`;
+    return analysis;
+  };
+
+  it.each([
+    ["U+0000", "\u0000"],
+    ["a lone surrogate", "\ud800"],
+  ])("fails output containing %s as INVALID_OUTPUT after the retry: refunded, counted, nothing saved", async (_name, bad) => {
+    const { service, provider, store, credits, limiter } = setup();
+    provider.respondWith(unstorable(bad)).respondWith(unstorable(bad));
+
+    const error = await expectAnalyzerError(service.analyze(request()), "ANALYSIS_FAILED");
+
+    expect(error.message).toBe(ANALYZER_ERROR_MESSAGES.ANALYSIS_FAILED);
+    expect(provider.requests).toHaveLength(2);
+    // The retry is told which field to fix, never what it contained.
+    expect(provider.requests[1].prompt).toContain(`- characters[0].name: ${STORABLE_TEXT_MESSAGE}`);
+    expect(store.repo.markCompleted).not.toHaveBeenCalled();
+    const [row] = store.rows.values();
+    expect(row).toMatchObject({ status: "failed", error_code: "INVALID_OUTPUT", credits_refunded: true, analysis: null });
+    expect(credits.refund).toHaveBeenCalledTimes(1);
+    expect(credits.balance(USER)).toBe(100);
+    expect(limiter.used("aiFailures", USER)).toBe(1);
+  });
+
+  it("saves the retry when only the first answer had unstorable text (charged once, not counted)", async () => {
+    const { service, provider, store, credits, limiter } = setup();
+    provider.respondWith(unstorable("\u0000")).respondWith(sampleAnalysis());
+
+    const outcome = await service.analyze(request());
+
+    expect(outcome.status).toBe("completed");
+    expect(store.rows.get(outcome.analysisId)?.analysis).toEqual(sampleAnalysis());
+    expect(credits.balance(USER)).toBe(100 - COST);
+    expect(limiter.used("aiFailures", USER)).toBe(0);
+  });
+
+  it.each(["22P05", "22P02", "PGRST102", "23514"])(
+    "refunds a result the database refused (%s) as SAVE_FAILED, and counts it toward the failure budget",
+    async (code) => {
+      const { service, store, credits, limiter } = setup();
+      store.repo.markCompleted.mockRejectedValueOnce(repositoryError(`analyzer repository markCompleted failed: ${code} refused`, code));
+
+      const error = await expectAnalyzerError(service.analyze(request()), "ANALYSIS_FAILED");
+
+      expect(error.message).toBe(ANALYZER_ERROR_MESSAGES.ANALYSIS_FAILED);
+      const [row] = store.rows.values();
+      expect(row).toMatchObject({ status: "failed", error_code: "SAVE_FAILED", credits_refunded: true, input_tokens: 1200, output_tokens: 900 });
+      expect(credits.balance(USER)).toBe(100);
+      expect(limiter.used("aiFailures", USER)).toBe(1);
+    },
+  );
+
+  it.each([
+    ["an outage", () => repositoryError("analyzer repository markCompleted failed: 57014 canceling statement due to statement timeout", "57014")],
+    ["a network failure", () => new TypeError("fetch failed")],
+  ])("refunds a save that failed because of %s, without counting it", async (_name, saveError) => {
+    const { service, store, credits, limiter } = setup();
+    store.repo.markCompleted.mockRejectedValueOnce(saveError());
+
+    await expectAnalyzerError(service.analyze(request()), "ANALYSIS_FAILED");
+
+    const [row] = store.rows.values();
+    expect(row).toMatchObject({ status: "failed", error_code: "SAVE_FAILED", credits_refunded: true });
+    expect(credits.balance(USER)).toBe(100);
+    expect(limiter.used("aiFailures", USER)).toBe(0);
+  });
+
+  it("doesn't count a save that updated no row", async () => {
+    const { service, store, limiter } = setup();
+    store.repo.markCompleted.mockResolvedValueOnce(false);
+
+    await expectAnalyzerError(service.analyze(request()), "ANALYSIS_FAILED");
+
+    expect(limiter.used("aiFailures", USER)).toBe(0);
+  });
+});
+
 describe("analyze — idempotency", () => {
   it("returns the existing analysis for a replayed request id without charging or generating again", async () => {
     const { service, provider, store, credits } = setup();
@@ -740,6 +844,199 @@ describe("analyze — idempotency", () => {
 
     expect(credits.deduct).not.toHaveBeenCalled();
     expect(provider.requests).toHaveLength(0);
+  });
+});
+
+describe("analyze — per-user limits", () => {
+  const nothingRecorded = (store: ReturnType<typeof setup>["store"], credits: ReturnType<typeof setup>["credits"]) => {
+    expect(store.rows.size).toBe(0);
+    expect(credits.deduct).not.toHaveBeenCalled();
+  };
+
+  it("counts one attempt per new analysis (not per replay)", async () => {
+    const { service, limiter } = setup();
+    const input = request();
+
+    await service.analyze(input);
+    await service.analyze({ ...input });
+
+    expect(limiter.used("aiAttempts", USER)).toBe(1);
+  });
+
+  it("refuses a new run while the user already has the maximum running (any tool), before claiming or charging", async () => {
+    const { service, provider, store, credits, running } = setup();
+    running.other = RATE_LIMITS.aiInFlight.limit;
+
+    const error = await expectAnalyzerError(service.analyze(request()), "RUNNING_LIMIT");
+
+    expect(error.message).toBe(ANALYZER_ERROR_MESSAGES.RUNNING_LIMIT);
+    expect(error.message).toMatch(/haven't been charged/);
+    nothingRecorded(store, credits);
+    expect(provider.requests).toHaveLength(0);
+    expect(store.repo.claimRequest).not.toHaveBeenCalled();
+  });
+
+  it("counts this tool's own processing analyses, but not stale ones", async () => {
+    const { service, store, running } = setup();
+    running.other = RATE_LIMITS.aiInFlight.limit - 2;
+    store.seed({ status: "processing" });
+    store.seed({ status: "processing" });
+    await expectAnalyzerError(service.analyze(request()), "RUNNING_LIMIT");
+
+    // A run past the stale threshold is interrupted (settled first), and doesn't count.
+    const { service: other, store: otherStore, running: otherRunning } = setup();
+    otherRunning.other = RATE_LIMITS.aiInFlight.limit - 1;
+    otherStore.seed({ status: "processing", updated_at: new Date(START - ANALYSIS_STALE_AFTER_MS - MINUTE).toISOString() });
+    await expect(other.analyze(request())).resolves.toMatchObject({ status: "completed" });
+  });
+
+  it("refuses when concurrent requests got past the first check together, and undoes their claims", async () => {
+    const { service, provider, store, credits, running } = setup();
+    running.other = RATE_LIMITS.aiInFlight.limit - 1;
+    provider.latencyMs = 20;
+
+    const results = await Promise.allSettled([service.analyze(request()), service.analyze(request())]);
+
+    // Both saw one free slot; counted with their own claims, neither fits: both are refused uncharged.
+    expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+    for (const result of results) {
+      expect((result as PromiseRejectedResult).reason).toMatchObject({ code: "RUNNING_LIMIT" });
+    }
+    expect(store.rows.size).toBe(0);
+    expect(store.repo.deleteUnstarted).toHaveBeenCalledTimes(2);
+    expect(credits.deduct).not.toHaveBeenCalled();
+    expect(provider.requests).toHaveLength(0);
+  });
+
+  it("refuses new runs once today's failure budget is used up", async () => {
+    const { service, provider, store, credits, limiter } = setup();
+    limiter.setUsed("aiFailures", USER, RATE_LIMITS.aiFailures.limit);
+
+    const error = await expectAnalyzerError(service.analyze(request()), "FAILURE_LIMIT");
+
+    expect(error.message).toMatch(/paused until tomorrow/);
+    nothingRecorded(store, credits);
+    expect(provider.requests).toHaveLength(0);
+    // A refused run isn't an attempt.
+    expect(limiter.used("aiAttempts", USER)).toBe(0);
+  });
+
+  it("refuses new runs once the hourly attempt limit is reached", async () => {
+    const { service, provider, store, credits, limiter } = setup();
+    limiter.setUsed("aiAttempts", USER, RATE_LIMITS.aiAttempts.limit);
+
+    await expectAnalyzerError(service.analyze(request()), "ATTEMPT_LIMIT");
+
+    nothingRecorded(store, credits);
+    expect(provider.requests).toHaveLength(0);
+  });
+
+  it("still replays a submitted request when the limits are used up", async () => {
+    const { service, provider, credits, limiter, running } = setup();
+    const input = request();
+    const first = await service.analyze(input);
+    limiter.setUsed("aiAttempts", USER, RATE_LIMITS.aiAttempts.limit).setUsed("aiFailures", USER, RATE_LIMITS.aiFailures.limit);
+    running.other = RATE_LIMITS.aiInFlight.limit;
+
+    await expect(service.analyze({ ...input })).resolves.toEqual({ analysisId: first.analysisId, status: "completed", replayed: true });
+    expect(credits.deduct).toHaveBeenCalledTimes(1);
+    expect(provider.requests).toHaveLength(1);
+  });
+
+  it.each(["RUNNING_LIMIT", "ATTEMPT_LIMIT", "FAILURE_LIMIT"] as const)(
+    "replays a twin submission claimed after this one's replay check instead of refusing it (%s)",
+    async (code) => {
+      const { service, provider, store, credits, limiter, running } = setup();
+      const input = request();
+      // The twin (same requestId: another tab, a network retry) is claimed right
+      // after this request's replay check, and takes the last slot or attempt.
+      store.repo.findByRequest.mockResolvedValueOnce(null);
+      const twin = store.seed({ status: "processing", request_id: input.requestId });
+      if (code === "RUNNING_LIMIT") running.other = RATE_LIMITS.aiInFlight.limit - 1;
+      if (code === "ATTEMPT_LIMIT") limiter.setUsed("aiAttempts", USER, RATE_LIMITS.aiAttempts.limit);
+      if (code === "FAILURE_LIMIT") limiter.setUsed("aiFailures", USER, RATE_LIMITS.aiFailures.limit);
+
+      await expect(service.analyze(input)).resolves.toEqual({ analysisId: twin.id, status: "processing", replayed: true });
+
+      expect(logger.warn).toHaveBeenCalledWith("ai_quota.refused", { userId: USER, reason: code });
+      expect(store.repo.claimRequest).not.toHaveBeenCalled();
+      expect(store.rows.size).toBe(1);
+      expect(credits.deduct).not.toHaveBeenCalled();
+      expect(provider.requests).toHaveLength(0);
+    },
+  );
+
+  it.each<[AIErrorCode, number]>([
+    ["REFUSED", 1],
+    ["OUTPUT_TOO_LONG", 1],
+    ["TIMEOUT", 1],
+    ["RATE_LIMITED", 0],
+    ["NOT_CONFIGURED", 0],
+    ["REQUEST_REJECTED", 0],
+  ])("a refunded %s failure uses %i unit(s) of the failure budget", async (code, units) => {
+    const { service, provider, limiter } = setup();
+    provider.failWith(code);
+
+    await expect(service.analyze(request())).rejects.toBeInstanceOf(AnalyzerError);
+
+    expect(limiter.used("aiFailures", USER)).toBe(units);
+  });
+
+  it("counts a run whose output stayed invalid after the retry once, and an outage not at all", async () => {
+    const { service, provider, limiter } = setup();
+    provider.respondWith({}).respondWith({});
+    await expectAnalyzerError(service.analyze(request()), "ANALYSIS_FAILED");
+    expect(limiter.used("aiFailures", USER)).toBe(1);
+
+    provider.failWith("UNAVAILABLE").failWith("UNAVAILABLE");
+    await expectAnalyzerError(service.analyze(request()), "ANALYZER_BUSY");
+    expect(limiter.used("aiFailures", USER)).toBe(1);
+  });
+
+  it("pauses the user after the failure budget is used up by failing runs", async () => {
+    const { service, provider, limiter } = setup();
+    limiter.limits.aiFailures = 2;
+    provider.failWith("REFUSED").failWith("REFUSED");
+
+    await expectAnalyzerError(service.analyze(request()), "ANALYSIS_FAILED");
+    await expectAnalyzerError(service.analyze(request()), "ANALYSIS_FAILED");
+    await expectAnalyzerError(service.analyze(request()), "FAILURE_LIMIT");
+
+    expect(provider.requests).toHaveLength(2);
+  });
+});
+
+describe("analyze — failed runs record their token usage", () => {
+  it("stores the tokens of every answered attempt on the failed row, and logs them", async () => {
+    const { service, provider, store } = setup();
+    provider.respondWith({}).respondWith({});
+
+    await expectAnalyzerError(service.analyze(request()), "ANALYSIS_FAILED");
+
+    const [row] = store.rows.values();
+    expect(row).toMatchObject({ status: "failed", error_code: "INVALID_OUTPUT", input_tokens: 2400, output_tokens: 1800 });
+    expect(logger.warn).toHaveBeenCalledWith(
+      "analyzer.failed",
+      expect.objectContaining({ analysisId: row.id, userId: USER, errorCode: "INVALID_OUTPUT", inputTokens: 2400, outputTokens: 1800 }),
+    );
+  });
+
+  it("stores what a refused or cut-off answer cost", async () => {
+    const { service, provider, store } = setup();
+    provider.failWith("OUTPUT_TOO_LONG", { inputTokens: 5000, outputTokens: 16_000 });
+
+    await expectAnalyzerError(service.analyze(request()), "ANALYSIS_FAILED");
+
+    expect([...store.rows.values()][0]).toMatchObject({ error_code: "OUTPUT_TOO_LONG", input_tokens: 5000, output_tokens: 16_000 });
+  });
+
+  it("leaves the tokens unknown (null) when no answer arrived", async () => {
+    const { service, provider, store } = setup();
+    provider.failWith("TIMEOUT");
+
+    await expectAnalyzerError(service.analyze(request()), "ANALYSIS_FAILED");
+
+    expect([...store.rows.values()][0]).toMatchObject({ error_code: "TIMEOUT", input_tokens: null, output_tokens: null });
   });
 });
 
@@ -944,7 +1241,16 @@ describe("logging", () => {
 
     await service.analyze(request());
 
-    expect(logger.warn).toHaveBeenCalledWith("analyzer.invalid_output", { attempt: 1, issues: ["weaknesses.0"] });
+    expect(logger.warn).toHaveBeenCalledWith("analyzer.invalid_output", {
+      operation: "analyzeDrama",
+      attempt: 1,
+      issues: ["weaknesses[0]"],
+      inputTokens: 1200,
+      outputTokens: 900,
+    });
+    expect(JSON.stringify(vi.mocked(logger.warn).mock.calls)).not.toContain(OUTPUT_MARKER);
+    // Nor is it sent back to the model with the retry.
+    expect(provider.requests[1].prompt).not.toContain(OUTPUT_MARKER);
   });
 
   it("logs the completed operation's cost, model and usage", async () => {

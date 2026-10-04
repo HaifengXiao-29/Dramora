@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { optionalText, text } from "@/lib/ai/schemas/text";
 import { EPISODE_LIMITS, TIMES_OF_DAY } from "@/lib/config/episodes";
 import { renderScreenplay } from "@/lib/episodes/screenplay";
 
@@ -9,11 +10,9 @@ import { renderScreenplay } from "@/lib/episodes/screenplay";
  * location, time, characters, action and dialogue lines with emotional
  * direction, visual and audio direction — designed to be consumed later by
  * production providers without any provider-specific fields. Every string and
- * list is bounded; every response is validated before it is stored or shown.
+ * list is bounded, every string storable (lib/ai/schemas/text.ts); every
+ * response is validated before it is stored or shown.
  */
-
-const text = (max: number) => z.string().trim().min(1).max(max);
-const optionalText = (max: number) => z.string().trim().max(max).nullable();
 
 export const LINE_KINDS = ["action", "dialogue"] as const;
 
@@ -67,6 +66,12 @@ function checkLines(lines: ScriptLine[], ctx: z.RefinementCtx, path: (string | n
 }
 
 /**
+ * The longest screenplay a script may render to: the stored limit, less room
+ * for the episode heading added when it is stored.
+ */
+export const SCREENPLAY_MAX = EPISODE_LIMITS.scriptTextMax - 200;
+
+/**
  * A script's scenes are numbered 1…n in order, with well-formed lines, and
  * its screenplay fits the stored limit (the schema's maximums alone allow more).
  */
@@ -79,8 +84,15 @@ export function parseEpisodeScript(value: unknown) {
         }
         checkLines(scene.lines, ctx, ["scenes", index, "lines"]);
       });
-      if (renderScreenplay(script).length > EPISODE_LIMITS.scriptTextMax - 200) {
-        ctx.addIssue({ code: "custom", path: ["scenes"], message: "The script is too long." });
+      const length = renderScreenplay(script).length;
+      if (length > SCREENPLAY_MAX) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["scenes"],
+          // Lengths only (never the text): the retry's correction note quotes this.
+          message: `The script is too long: its screenplay would have ${length} characters, at most ${SCREENPLAY_MAX}.`,
+          params: { screenplayLength: length },
+        });
       }
     })
     .safeParse(value);
@@ -96,6 +108,45 @@ export function parseSceneRegeneration(value: unknown, number: number) {
       checkLines(result.scene.lines, ctx, ["scene", "lines"]);
     })
     .safeParse(value);
+}
+
+/**
+ * A merged-script issue, pathed against what the model wrote ({ scene }): the
+ * regenerated scene's own fields, or the whole-script constraint it broke.
+ */
+function toSceneIssue(issue: z.core.$ZodIssue, index: number): z.core.$ZodIssue {
+  const [head, at, ...rest] = issue.path;
+  if (head === "scenes" && at === index) return { ...issue, path: ["scene", ...rest] };
+  const length: unknown = issue.code === "custom" ? issue.params?.screenplayLength : undefined;
+  if (typeof length === "number") {
+    return {
+      code: "custom",
+      path: ["scene"],
+      message: `Too long for the episode: with this scene its screenplay would have ${length} characters, at most ${SCREENPLAY_MAX}. Shorten the scene by at least ${length - SCREENPLAY_MAX} characters.`,
+    };
+  }
+  // Anything else is about the rest of the script, which the model didn't write.
+  return { code: "custom", path: ["scene"], message: "Doesn't fit the rest of the episode's script." };
+}
+
+/**
+ * A regenerated scene in its episode: valid on its own (parseSceneRegeneration)
+ * and together with the rest of the script (parseEpisodeScript — e.g. the
+ * screenplay must still fit the stored limit). Returns the episode's full new
+ * script. Issues are pathed against the model's answer ({ scene }), so a
+ * retry's correction note points at the scene it wrote, not at the script.
+ */
+export function parseSceneInScript(value: unknown, script: EpisodeScript, number: number): z.ZodSafeParseResult<EpisodeScript> {
+  const regenerated = parseSceneRegeneration(value, number);
+  if (!regenerated.success) return { success: false, error: new z.ZodError(regenerated.error.issues) as z.ZodError<EpisodeScript> };
+  const index = script.scenes.findIndex((scene) => scene.number === number);
+  const merged = parseEpisodeScript({
+    ...script,
+    scenes: script.scenes.map((scene, i) => (i === index ? regenerated.data.scene : scene)),
+  });
+  if (merged.success) return merged;
+  const issues = merged.error.issues.map((issue) => toSceneIssue(issue, index));
+  return { success: false, error: new z.ZodError(issues) as z.ZodError<EpisodeScript> };
 }
 
 /** Stored content, validated on read. */

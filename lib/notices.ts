@@ -14,6 +14,9 @@ export const NOTICES = {
   "story-saved": "Story saved. You can generate it from here.",
   "story-saved-no-credits": "Story saved. You need more credits to generate it.",
   "password-updated": "Password updated. You're signed in.",
+  // Shown inline on the sign-in page (app/(auth)/login/page.tsx) after
+  // /auth/callback confirms an email: confirming never signs the browser in.
+  "email-confirmed": "Your email is confirmed. Sign in to continue.",
 } as const;
 
 export type NoticeCode = keyof typeof NOTICES;

@@ -1,14 +1,17 @@
 /**
  * Scriptable fake AI provider for tests (no network, no API key). Queue the
  * responses or errors each call should produce; it records every request.
+ * Also: an in-memory per-user limiter for the AI quota (createFakeQuota).
  */
-import { AIError, type AIErrorCode } from "@/lib/ai/errors";
+import { AIError, type AIErrorCode, type AIUsage } from "@/lib/ai/errors";
+import { createAIQuota, type AIQuota, type AIQuotaLimiter } from "@/lib/ai/paid-operation";
 import type { AIProvider, StructuredRequest, StructuredResponse } from "@/lib/ai/provider";
 import type { DramaAnalysis } from "@/lib/ai/schemas/drama-analysis";
 import type { EpisodeScript, Scene } from "@/lib/ai/schemas/episode";
 import type { EpisodeOutline, OutlineEpisode, StoryBible, StoryCharacter } from "@/lib/ai/schemas/story";
+import { RATE_LIMITS } from "@/lib/config/rate-limits";
 
-type Step = { output: unknown } | { error: AIErrorCode } | { crash: Error };
+type Step = { output: unknown } | { error: AIErrorCode; usage?: AIUsage } | { crash: Error };
 
 export class FakeAIProvider implements AIProvider {
   readonly name = "fake";
@@ -23,8 +26,9 @@ export class FakeAIProvider implements AIProvider {
     return this;
   }
 
-  failWith(code: AIErrorCode): this {
-    this.steps.push({ error: code });
+  /** Fails with `code`; `usage` = the provider answered (and billed) before the failure. */
+  failWith(code: AIErrorCode, usage?: AIUsage): this {
+    this.steps.push({ error: code, usage });
     return this;
   }
 
@@ -37,10 +41,62 @@ export class FakeAIProvider implements AIProvider {
     this.requests.push(request);
     if (this.latencyMs) await new Promise((resolve) => setTimeout(resolve, this.latencyMs));
     const step = this.steps.shift() ?? { output: sampleAnalysis() };
-    if ("error" in step) throw new AIError(step.error, `fake ${step.error}`);
+    if ("error" in step) throw new AIError(step.error, `fake ${step.error}`, step.usage ? { usage: step.usage } : undefined);
     if ("crash" in step) throw step.crash;
     return { output: step.output, model: this.model, usage: { inputTokens: 1200, outputTokens: 900 } };
   }
+}
+
+// ------------------------------------------------------------------ AI quota
+
+/** RATE_LIMITS' numbers, as the fake limiter's defaults. */
+const FAKE_LIMITS = {
+  aiAttempts: RATE_LIMITS.aiAttempts.limit,
+  aiFailures: RATE_LIMITS.aiFailures.limit,
+  episodeEdits: RATE_LIMITS.episodeEdits.limit,
+};
+type LimitName = keyof typeof FAKE_LIMITS;
+
+/** In-memory per-user counters with the same semantics as lib/rate-limit (no windows: nothing expires). */
+export class FakeLimiter implements AIQuotaLimiter {
+  limits: Record<LimitName, number> = { ...FAKE_LIMITS };
+  private counts = new Map<string, number>();
+
+  used(limit: LimitName, userId: string): number {
+    return this.counts.get(`${limit}:${userId}`) ?? 0;
+  }
+
+  /** Sets how much of a limit a user has used. */
+  setUsed(limit: LimitName, userId: string, count: number): this {
+    this.counts.set(`${limit}:${userId}`, count);
+    return this;
+  }
+
+  async isLimited(limit: "aiFailures", userId: string): Promise<boolean> {
+    return this.used(limit, userId) >= this.limits[limit];
+  }
+
+  async consume(limit: LimitName, userId: string): Promise<boolean> {
+    if (this.used(limit, userId) + 1 > this.limits[limit]) return false;
+    this.counts.set(`${limit}:${userId}`, this.used(limit, userId) + 1);
+    return true;
+  }
+}
+
+/**
+ * The real quota (createAIQuota) over a fake limiter. `countRunning` defaults
+ * to "nothing else running"; services' tests pass one that counts their fake rows.
+ */
+export function createFakeQuota(
+  options: { countRunning?: (userId: string, cap: number) => Promise<number>; maxRunning?: number; limiter?: FakeLimiter } = {},
+): { quota: AIQuota; limiter: FakeLimiter } {
+  const limiter = options.limiter ?? new FakeLimiter();
+  const quota = createAIQuota({
+    countRunning: options.countRunning ?? (async () => 0),
+    limiter,
+    maxRunning: options.maxRunning ?? RATE_LIMITS.aiInFlight.limit,
+  });
+  return { quota, limiter };
 }
 
 /** A complete, schema-valid analysis of a fictional drama. */
@@ -196,6 +252,75 @@ export function sampleOutlineEpisode(number: number): OutlineEpisode {
 /** A schema-valid outline of `count` episodes numbered 1…count. */
 export function sampleEpisodeOutline(count: number): EpisodeOutline {
   return { episodes: Array.from({ length: count }, (_, index) => sampleOutlineEpisode(index + 1)) };
+}
+
+/*
+ * Story parts as large as they get: CJK text (3 UTF-8 bytes a character) at
+ * `fill` (0…1) of every limit of lib/ai/schemas/story.ts, and every list at
+ * its maximum count. Schema-valid at any fill; character names stay unique.
+ */
+
+const cjk = (max: number, fill: number) => "中".repeat(Math.max(1, Math.floor(max * fill)));
+const cjkList = (count: number, max: number, fill: number) => Array.from({ length: count }, () => cjk(max, fill));
+
+export function cjkCharacter(index: number, fill = 1): StoryCharacter {
+  const name = `C${index}`;
+  return {
+    name: name + cjk(80 - name.length, fill),
+    role: "ally",
+    personality: cjk(300, fill),
+    motivation: cjk(300, fill),
+    goal: cjk(300, fill),
+    weakness: cjk(300, fill),
+    relationships: Array.from({ length: 6 }, () => ({ name: cjk(80, fill), relationship: cjk(200, fill) })),
+    arc: cjk(400, fill),
+  };
+}
+
+export function cjkStoryBible(fill = 1): StoryBible {
+  return {
+    overview: {
+      title: cjk(120, fill),
+      logline: cjk(300, fill),
+      genre: cjk(60, fill),
+      tone: cjk(120, fill),
+      targetAudience: cjk(300, fill),
+      premise: cjk(1000, fill),
+      coreConflict: cjk(600, fill),
+      centralQuestion: cjk(300, fill),
+    },
+    characters: Array.from({ length: 8 }, (_, index) => cjkCharacter(index, fill)),
+    world: { setting: cjk(600, fill), socialEnvironment: cjk(600, fill), rules: cjkList(5, 300, fill), context: cjk(600, fill) },
+    arc: {
+      beginning: cjk(800, fill),
+      turningPoints: cjkList(5, 400, fill),
+      escalation: cjk(800, fill),
+      midpoint: cjk(600, fill),
+      majorReversal: cjk(600, fill),
+      climax: cjk(600, fill),
+      resolution: cjk(600, fill),
+      unresolvedThreads: cjkList(5, 300, fill),
+    },
+  };
+}
+
+export function cjkOutlineEpisode(number: number, fill = 1): OutlineEpisode {
+  return {
+    number,
+    title: cjk(120, fill),
+    summary: cjk(600, fill),
+    hook: cjk(300, fill),
+    conflict: cjk(300, fill),
+    majorEvents: cjkList(4, 240, fill),
+    turningPoint: cjk(300, fill),
+    reveal: cjk(300, fill),
+    emotionalObjective: cjk(200, fill),
+    cliffhanger: cjk(300, fill),
+  };
+}
+
+export function cjkEpisodeOutline(count: number, fill = 1): EpisodeOutline {
+  return { episodes: Array.from({ length: count }, (_, index) => cjkOutlineEpisode(index + 1, fill)) };
 }
 
 // ------------------------------------------------------------ Episode Generator

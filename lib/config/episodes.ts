@@ -16,7 +16,10 @@ export const EPISODE_LIMITS = {
   directionMax: 500,
   /** Screenplay text, generated or edited. */
   scriptTextMax: 40_000,
-  /** Versions kept per episode (generations, edits and failed attempts); matches the database trigger. */
+  /**
+   * Versions kept per episode: generations and edits; failed attempts don't
+   * count (they have a separate bound of 1,000). Matches the database trigger.
+   */
   versionsMax: 100,
 } as const;
 

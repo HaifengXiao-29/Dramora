@@ -1,6 +1,6 @@
 import "server-only";
 
-import { isBillingConfigured } from "@/lib/billing/config";
+import { getStripeModeProblem, isBillingConfigured } from "@/lib/billing/config";
 import { purchasablePlanKeys } from "@/lib/billing/plans";
 import { formatPlanAllowance } from "@/lib/config/credits";
 import { PLANS, formatPlanPrice, isPaidPlanId, type PlanId } from "@/lib/config/plans";
@@ -33,10 +33,16 @@ export function getPublicPricing(): PublicPricing {
   const purchasable = new Set<string>(isBillingConfigured() ? purchasablePlanKeys() : []);
   const billingLive = purchasable.size > 0;
 
-  // Optional deploy guard: fail the build if billing isn't in the expected state.
+  // Optional deploy guard: fail the build if billing isn't in the expected
+  // state, or if the Stripe key is of the wrong mode for this deployment
+  // (STRIPE_EXPECTED_MODE) — even while paid plans are meant to stay closed.
   const expected = process.env.EXPECT_BILLING_LIVE;
-  if ((expected === "true" || expected === "false") && (expected === "true") !== billingLive) {
-    throw new Error(`EXPECT_BILLING_LIVE=${expected} but paid plans are ${billingLive ? "open" : "not open"}.`);
+  if (expected === "true" || expected === "false") {
+    const modeProblem = getStripeModeProblem();
+    if (modeProblem) throw new Error(`EXPECT_BILLING_LIVE=${expected}: ${modeProblem}.`);
+    if ((expected === "true") !== billingLive) {
+      throw new Error(`EXPECT_BILLING_LIVE=${expected} but paid plans are ${billingLive ? "open" : "not open"}.`);
+    }
   }
 
   return {

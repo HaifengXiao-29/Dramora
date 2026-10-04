@@ -8,9 +8,12 @@ import type { Database } from "@/types/database";
 
 /**
  * Supabase client with the service-role key. It BYPASSES Row Level Security,
- * so it is reserved for trusted, narrowly scoped server operations — today
- * only the credit service (lib/credits/service.ts). Never use it to read or
- * write data on behalf of a user request; use lib/supabase/server.ts.
+ * so it is reserved for trusted, narrowly scoped server-only modules: the
+ * credit service, billing, the AI tools' repositories (analyzer, stories,
+ * episodes), the AI quota, analytics, rate limits and the maintenance sweep
+ * (the list in AGENTS.md). Those take the user id from the session or a
+ * verified webhook, never from input. For anything done on behalf of a user
+ * request otherwise, use lib/supabase/server.ts (RLS).
  */
 
 let adminClient: SupabaseClient<Database> | null = null;

@@ -1,11 +1,11 @@
 import "server-only";
 
-import type { z } from "zod";
+import { z } from "zod";
 
 import { getAIProvider } from "@/lib/ai";
 import { isAIError } from "@/lib/ai/errors";
 import { AI_OPERATIONS, type AIOperationConfig } from "@/lib/ai/operations";
-import { createSettlement, generateValidated } from "@/lib/ai/paid-operation";
+import { createSettlement, generateValidated, type AIQuota } from "@/lib/ai/paid-operation";
 import {
   STORY_SYSTEM_PROMPT,
   buildCharacterPrompt,
@@ -15,6 +15,7 @@ import {
   type StoryBrief,
 } from "@/lib/ai/prompts/story";
 import type { AIProvider } from "@/lib/ai/provider";
+import { getAIQuota } from "@/lib/ai/quota";
 import { parseDramaAnalysis, type DramaAnalysis } from "@/lib/ai/schemas/drama-analysis";
 import {
   characterRegenerationSchema,
@@ -26,10 +27,20 @@ import {
   parseStoryBible,
   parseStoryContent,
   storyBibleSchema,
+  type EpisodeOutline,
+  type OutlineEpisode,
+  type StoryBible,
+  type StoryCharacter,
   type StoryContent,
 } from "@/lib/ai/schemas/story";
 import { createAnalyzerRepository } from "@/lib/analyzer/repository";
-import { STORY_GENERATION_STALE_AFTER_MS, platformLabel, storyOperationCost, type StoryOperation } from "@/lib/config/stories";
+import {
+  STORY_CONTENT_MAX_BYTES,
+  STORY_GENERATION_STALE_AFTER_MS,
+  platformLabel,
+  storyOperationCost,
+  type StoryOperation,
+} from "@/lib/config/stories";
 import { isCreditError } from "@/lib/credits/errors";
 import { deductCredits, refundCredits } from "@/lib/credits/service";
 import { logger } from "@/lib/logger";
@@ -47,10 +58,14 @@ import type { Json } from "@/types/database";
  *   load the story and its current version (the user's own, server-side)
  *     → check the operation fits (an outline needs a story, a character or
  *       episode must exist) — nothing is charged otherwise
+ *     → per-user limits (runs at once, failures today, attempts per hour;
+ *       a replayed request never gets here) — refused before the claim,
+ *       unless a twin of the request was claimed meanwhile (it replays)
  *   claim the request (unique per user + requestId; one generation per story
  *   at a time) → deduct (reference "story:{version id}", server-side cost)
- *     → generate (bounded retry, time budget) → validate → save the full
- *       story snapshot as a new version (the database numbers it and makes it
+ *     → generate (bounded retry, time budget) → validate the output and the
+ *       full story snapshot it makes (it must fit the stored size) → save the
+ *       snapshot as a new version (the database numbers it and makes it
  *       current; earlier versions are never changed)
  *   on any failure → mark failed (guarded) → refund → mark refunded
  *
@@ -87,6 +102,8 @@ export type StoryServiceDeps = {
   findAnalysis: (userId: string, analysisId: string) => Promise<unknown | null>;
   deductCredits: typeof deductCredits;
   refundCredits: typeof refundCredits;
+  /** Per-user AI limits (lib/ai/quota.ts in production). */
+  quota: AIQuota;
   now: () => Date;
 };
 
@@ -123,13 +140,47 @@ export function toStoryBrief(story: StoryRecord): StoryBrief {
 type GenerationPlan = {
   prompt: string;
   schema: z.ZodType;
-  validate: (output: unknown) => z.ZodSafeParseResult<unknown>;
-  apply: (output: unknown) => StoryContent;
+  /** Validates the output and returns the story's full next snapshot. */
+  validate: (output: unknown) => z.ZodSafeParseResult<StoryContent>;
 };
+
+/** A snapshot's size as stored: the UTF-8 bytes of its JSON (STORY_CONTENT_MAX_BYTES). */
+function storyContentBytes(content: StoryContent): number {
+  return Buffer.byteLength(JSON.stringify(content), "utf8");
+}
+
+/**
+ * An operation's validator: its output must pass the operation's own parse,
+ * and the snapshot it makes (`apply`, on the base version) must fit the
+ * stored size — the schema's per-field limits alone allow more (CJK text is
+ * 3 bytes a character), and the database would refuse it at save. Too big is
+ * invalid output, like any broken limit: retried once with a note (lengths
+ * only, never the text) saying how much to shorten what the model wrote
+ * (`path`), then counted toward the failure budget and refunded.
+ */
+function snapshotValidator<T>(
+  parse: (output: unknown) => z.ZodSafeParseResult<T>,
+  apply: (data: T) => StoryContent,
+  path: PropertyKey[],
+): (output: unknown) => z.ZodSafeParseResult<StoryContent> {
+  return (output) => {
+    const parsed = parse(output);
+    if (!parsed.success) return { success: false, error: new z.ZodError(parsed.error.issues) as z.ZodError<StoryContent> };
+    const content = apply(parsed.data);
+    const bytes = storyContentBytes(content);
+    if (bytes <= STORY_CONTENT_MAX_BYTES) return { success: true, data: content };
+    const issue: z.core.$ZodIssue = {
+      code: "custom",
+      path,
+      message: `Too long to store: with this answer the story would take ${bytes} bytes, at most ${STORY_CONTENT_MAX_BYTES}. Shorten it by at least ${bytes - STORY_CONTENT_MAX_BYTES} bytes (a CJK character takes 3 bytes, a Latin letter 1).`,
+    };
+    return { success: false, error: new z.ZodError([issue]) as z.ZodError<StoryContent> };
+  };
+}
 
 export function createStoryService(deps: StoryServiceDeps) {
   const { repo } = deps;
-  const { refund, settleFailure } = createSettlement({
+  const { refund, settleFailure, settleSaveFailure } = createSettlement({
     store: repo,
     refundCredits: deps.refundCredits,
     reference: creditReference,
@@ -139,7 +190,23 @@ export function createStoryService(deps: StoryServiceDeps) {
     logPrefix: "stories",
     now: deps.now,
     chargeSettledAfterMs: STORY_GENERATION_STALE_AFTER_MS,
+    quota: deps.quota,
   });
+
+  /** Undoes a claim that never started (nothing was charged). */
+  async function deleteUnstarted(versionId: string): Promise<void> {
+    await repo.deleteUnstarted(versionId).catch((error: unknown) => {
+      logger.error("stories.delete_unstarted_failed", { versionId, error });
+    });
+  }
+
+  /** The outcome of an earlier submission of this request (nothing is charged again), if there is one. */
+  async function replayed(userId: string, requestId: string): Promise<GenerateStoryOutcome | null> {
+    const previous = await repo.findByRequest(userId, requestId);
+    if (!previous) return null;
+    logger.info("stories.replayed", { versionId: previous.id, status: previous.status });
+    return { versionId: previous.id, storyId: previous.story_id, status: previous.status, replayed: true };
+  }
 
   async function loadInspiration(userId: string, analysisId: string | null): Promise<DramaAnalysis | null> {
     if (!analysisId) return null;
@@ -169,9 +236,12 @@ export function createStoryService(deps: StoryServiceDeps) {
         return {
           prompt: buildStoryBiblePrompt({ brief, inspiration, previous: base?.bible ?? null, direction }),
           schema: storyBibleSchema,
-          validate: parseStoryBible,
-          // A new bible starts a new outline: the previous one stays in the earlier version.
-          apply: (output) => ({ bible: output as StoryContent["bible"], outline: null }),
+          validate: snapshotValidator(
+            parseStoryBible,
+            // A new bible starts a new outline: the previous one stays in the earlier version.
+            (bible: StoryBible) => ({ bible, outline: null }),
+            [],
+          ),
         };
       case "outline": {
         if (!base) throw new StoryError("NOT_READY");
@@ -184,8 +254,11 @@ export function createStoryService(deps: StoryServiceDeps) {
             direction,
           }),
           schema: episodeOutlineSchema,
-          validate: (output) => parseEpisodeOutline(output, brief.episodeCount),
-          apply: (output) => ({ bible: base.bible, outline: output as NonNullable<StoryContent["outline"]> }),
+          validate: snapshotValidator(
+            (output) => parseEpisodeOutline(output, brief.episodeCount),
+            (outline: EpisodeOutline) => ({ bible: base.bible, outline }),
+            ["episodes"],
+          ),
         };
       }
       case "character": {
@@ -196,12 +269,14 @@ export function createStoryService(deps: StoryServiceDeps) {
         return {
           prompt: buildCharacterPrompt({ brief, bible: base.bible, outline: base.outline, index, direction }),
           schema: characterRegenerationSchema,
-          validate: (output) => parseCharacterRegeneration(output, otherNames),
-          apply: (output) => {
-            const { character } = output as { character: StoryContent["bible"]["characters"][number] };
-            const characters = base.bible.characters.map((c, i) => (i === index ? character : c));
-            return { bible: { ...base.bible, characters }, outline: base.outline };
-          },
+          validate: snapshotValidator(
+            (output) => parseCharacterRegeneration(output, otherNames),
+            ({ character }: { character: StoryCharacter }) => {
+              const characters = base.bible.characters.map((c, i) => (i === index ? character : c));
+              return { bible: { ...base.bible, characters }, outline: base.outline };
+            },
+            ["character"],
+          ),
         };
       }
       case "episode": {
@@ -212,12 +287,14 @@ export function createStoryService(deps: StoryServiceDeps) {
         return {
           prompt: buildOutlineEpisodePrompt({ brief, bible: base.bible, outline, number, direction }),
           schema: episodeRegenerationSchema,
-          validate: (output) => parseEpisodeRegeneration(output, number),
-          apply: (output) => {
-            const { episode } = output as { episode: NonNullable<StoryContent["outline"]>["episodes"][number] };
-            const episodes = outline.episodes.map((e) => (e.number === number ? episode : e));
-            return { bible: base.bible, outline: { episodes } };
-          },
+          validate: snapshotValidator(
+            (output) => parseEpisodeRegeneration(output, number),
+            ({ episode }: { episode: OutlineEpisode }) => {
+              const episodes = outline.episodes.map((e) => (e.number === number ? episode : e));
+              return { bible: base.bible, outline: { episodes } };
+            },
+            ["episode"],
+          ),
         };
       }
     }
@@ -249,11 +326,8 @@ export function createStoryService(deps: StoryServiceDeps) {
     await settleUnfinished(request.userId);
 
     // The same submission again (double click, retry, refresh): no second charge.
-    const previous = await repo.findByRequest(request.userId, request.requestId);
-    if (previous) {
-      logger.info("stories.replayed", { versionId: previous.id, status: previous.status });
-      return { versionId: previous.id, storyId: previous.story_id, status: previous.status, replayed: true };
-    }
+    const replay = await replayed(request.userId, request.requestId);
+    if (replay) return replay;
 
     const story = await repo.findStory(request.userId, request.storyId);
     if (!story) throw new StoryError("STORY_NOT_FOUND");
@@ -278,6 +352,15 @@ export function createStoryService(deps: StoryServiceDeps) {
     const { name, config } = OPERATION_CONFIG[request.operation];
     const cost = storyOperationCost(request.operation, story.episode_count);
 
+    const refusal = await deps.quota.admit(request.userId);
+    if (refusal) {
+      // A twin of this submission (another tab, a network retry) may have been
+      // claimed since the check above — and counted by admit(): replay it.
+      const twin = await replayed(request.userId, request.requestId);
+      if (twin) return twin;
+      throw new StoryError(refusal);
+    }
+
     const claimed = await repo.claimVersion({
       userId: request.userId,
       storyId: story.id,
@@ -296,11 +379,8 @@ export function createStoryService(deps: StoryServiceDeps) {
 
     if (claimed === STORY_BUSY || !claimed) {
       // The same submission claimed concurrently (it may have hit either unique key): replay it.
-      const existing = await repo.findByRequest(request.userId, request.requestId);
-      if (existing) {
-        logger.info("stories.replayed", { versionId: existing.id, status: existing.status });
-        return { versionId: existing.id, storyId: existing.story_id, status: existing.status, replayed: true };
-      }
+      const existing = await replayed(request.userId, request.requestId);
+      if (existing) return existing;
       throw new StoryError(claimed === STORY_BUSY ? "GENERATION_IN_PROGRESS" : "GENERATION_FAILED");
     }
 
@@ -308,10 +388,14 @@ export function createStoryService(deps: StoryServiceDeps) {
     // the story, so check again and undo the (uncharged) claim if it moved.
     const latest = await repo.findStory(request.userId, story.id);
     if ((latest?.current_version_id ?? null) !== request.baseVersionId) {
-      await repo.deleteUnstarted(claimed.id).catch((error: unknown) => {
-        logger.error("stories.delete_unstarted_failed", { versionId: claimed.id, error });
-      });
+      await deleteUnstarted(claimed.id);
       throw new StoryError("STORY_CHANGED");
+    }
+    // Concurrent requests may all have passed admit(); counted with this claim, the limit holds.
+    const overLimit = await deps.quota.confirm(request.userId);
+    if (overLimit) {
+      await deleteUnstarted(claimed.id);
+      throw new StoryError(overLimit);
     }
 
     const versionId = claimed.id;
@@ -327,9 +411,7 @@ export function createStoryService(deps: StoryServiceDeps) {
       });
     } catch (error) {
       if (isCreditError(error) && error.code === "INSUFFICIENT_CREDITS") {
-        await repo.deleteUnstarted(versionId).catch((deleteError: unknown) => {
-          logger.error("stories.delete_unstarted_failed", { versionId, error: deleteError });
-        });
+        await deleteUnstarted(versionId);
         throw new StoryError("INSUFFICIENT_CREDITS");
       }
       logger.error("stories.charge_failed", { versionId, error });
@@ -338,7 +420,7 @@ export function createStoryService(deps: StoryServiceDeps) {
     }
 
     const startedAt = deps.now().getTime();
-    let result: Awaited<ReturnType<typeof generateValidated<unknown>>>;
+    let result: Awaited<ReturnType<typeof generateValidated<StoryContent>>>;
     try {
       result = await generateValidated({
         provider,
@@ -354,7 +436,8 @@ export function createStoryService(deps: StoryServiceDeps) {
     } catch (error) {
       const code: StoryFailureCode = isAIError(error) ? error.code : "INTERNAL";
       if (!isAIError(error)) logger.error("stories.generate_crashed", { versionId, error });
-      await settleFailure(request.userId, versionId, code, claimedAt, deps.now().getTime() - startedAt);
+      const usage = isAIError(error) ? error.usage : undefined;
+      await settleFailure(request.userId, versionId, code, claimedAt, deps.now().getTime() - startedAt, usage);
       throw new StoryError(code === "RATE_LIMITED" || code === "UNAVAILABLE" ? "GENERATOR_BUSY" : "GENERATION_FAILED", {
         cause: error,
       });
@@ -362,22 +445,24 @@ export function createStoryService(deps: StoryServiceDeps) {
 
     const latencyMs = deps.now().getTime() - startedAt;
     let saved = false;
+    let saveError: unknown = null;
     try {
-      const content = generation.apply(result.output);
       saved = await repo.markCompleted(versionId, {
-        content: content as unknown as Json,
+        content: result.output as unknown as Json,
         model: result.model,
         inputTokens: result.usage.inputTokens,
         outputTokens: result.usage.outputTokens,
         latencyMs,
       });
     } catch (error) {
+      saveError = error;
       logger.error("stories.save_failed", { versionId, error });
     }
     if (!saved) {
       // The user didn't get a result, so they don't pay for it — unless the
-      // save did go through and only its response was lost.
-      const settled = await settleFailure(request.userId, versionId, "SAVE_FAILED", claimedAt, latencyMs);
+      // save did go through and only its response was lost. Counted toward
+      // the failure budget when the database refused the content itself.
+      const settled = await settleSaveFailure(request.userId, versionId, saveError, claimedAt, latencyMs, result.usage);
       if (!settled) {
         const row = await repo.findById(request.userId, versionId).catch(() => null);
         if (row?.status === "completed") return { versionId, storyId: story.id, status: "completed", replayed: false };
@@ -418,6 +503,7 @@ export function getStoryService(): StoryService {
       findAnalysis: (userId, analysisId) => analyses.findCompletedAnalysis(userId, analysisId),
       deductCredits,
       refundCredits,
+      quota: getAIQuota(),
       now: () => new Date(),
     });
   }

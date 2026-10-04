@@ -7,6 +7,9 @@
  * pending updates (payment_behavior=pending_if_incomplete), subscription
  * schedules (a subscription can have only one; the portal can't cancel while
  * one is attached), cancellation and payment failure.
+ *
+ * One instance is one Stripe mode (test by default; `new FakeStripe({ livemode:
+ * true })` for live): like Stripe, objects of one mode don't exist in the other.
  */
 import type {
   BillingEvent,
@@ -30,6 +33,8 @@ export function stripeId(prefix: string): string {
 }
 
 export class FakeStripe implements BillingGateway {
+  /** The Stripe mode of every object this simulator creates. */
+  readonly livemode: boolean;
   honorIdempotency = true;
   customers = new Map<string, { id: string; userId: string; email: string | null; deleted: boolean }>();
   idempotency = new Map<string, string>();
@@ -61,6 +66,13 @@ export class FakeStripe implements BillingGateway {
   payPendingBeforeVoid = false;
   /** Simulated latency (ms) of subscription reads, to let concurrent operations overlap. */
   latencyMs = 0;
+  /** Runs during listSubscriptions, before it returns (e.g. a webhook sync racing the read). */
+  onListSubscriptions: (() => Promise<void>) | null = null;
+
+  constructor(options: { livemode?: boolean } = {}) {
+    this.livemode = options.livemode ?? false;
+    this.portalConfiguration.livemode = this.livemode;
+  }
 
   private count(method: string) {
     this.calls[method] = (this.calls[method] ?? 0) + 1;
@@ -77,7 +89,7 @@ export class FakeStripe implements BillingGateway {
       unitAmount,
       recurringInterval: "month",
       recurringIntervalCount: 1,
-      livemode: false,
+      livemode: this.livemode,
       ...overrides,
     });
   }
@@ -120,6 +132,7 @@ export class FakeStripe implements BillingGateway {
 
   async listSubscriptions(customerId: string) {
     this.count("listSubscriptions");
+    if (this.onListSubscriptions) await this.onListSubscriptions();
     return [...this.subscriptions.values()].filter((s) => s.customerId === customerId).map((s) => structuredClone(s));
   }
 
@@ -286,7 +299,7 @@ export class FakeStripe implements BillingGateway {
       periodStart: subscription.currentPeriodStart,
       periodEnd: subscription.currentPeriodEnd,
       lines,
-      livemode: false,
+      livemode: this.livemode,
     };
     this.invoices.set(invoice.id, invoice);
     subscription.latestInvoiceId = invoice.id;
@@ -314,7 +327,7 @@ export class FakeStripe implements BillingGateway {
       scheduledChange: null,
       scheduleId: null,
       pendingUpdate: false,
-      livemode: false,
+      livemode: this.livemode,
     };
     this.subscriptions.set(subscription.id, subscription);
     const amount = this.prices.get(session.priceId)?.unitAmount ?? 0;

@@ -5,7 +5,10 @@ import { CREDIT_COSTS } from "@/lib/config/credits";
  * Per-operation AI settings — the single place for limits, sampling and
  * versions. The model comes from lib/ai/config.ts; costs from
  * lib/config/credits.ts. Bump a version whenever its prompt or schema changes:
- * it is stored with every result.
+ * it is stored with every result. (v2 prompts: a retry after rejected output
+ * appends the correction note of lib/ai/prompts/correction.ts. v2 schemas:
+ * every string must be storable — no U+0000 or lone surrogate,
+ * lib/ai/schemas/text.ts.)
  */
 
 export type AIOperationConfig = {
@@ -31,83 +34,110 @@ export type AIOperationConfig = {
 /** Extraction and writing: little reasoning needed, and it keeps latency and cost down. */
 const LOW_EFFORT = "low" as ReasoningEffort | null;
 
+/**
+ * Time budget. Every route that runs these operations has maxDuration 300 s
+ * and runs count as stale after 6 minutes, so every deadline is 240 s (30 s
+ * left for saving and settling). Calls are non-streaming, so one attempt has
+ * to produce its whole answer, reasoning included, before its timeout:
+ *
+ * - Large operations (analysis, story bible, outline, episode script; up to
+ *   16,000 output tokens) get 180 s per attempt, which still needs ~90
+ *   tokens/s for a maximal answer (110 s needed ~145 tokens/s). Their schema
+ *   maxima exceed 16,000 tokens (e.g. a maximal outline is ~71k characters,
+ *   roughly 20k English / 60k CJK tokens), so the cap stays where it is.
+ * - Small operations (one character, outline episode or scene; up to 6,000
+ *   tokens — a maximal character or outline episode is ~3.6k characters,
+ *   ≤ ~3.3k tokens even in CJK, leaving room for reasoning) keep 110 s, so two
+ *   full attempts fit in the deadline.
+ *
+ * A retry gets only what is left of the deadline and starts only when that
+ * is at least as long as the failed attempt took (and at least
+ * MIN_RETRY_MS, lib/ai/paid-operation.ts): a large operation whose first
+ * answer took more than 120 s isn't retried — the retry would most likely be
+ * cut off, billing its tokens for nothing. Re-measure p95 latency and output
+ * tokens per operation (the *.completed logs) before changing these.
+ */
+const LARGE_TIMEOUT_MS = 180_000;
+const SMALL_TIMEOUT_MS = 110_000;
+const DEADLINE_MS = 240_000;
+
 export const AI_OPERATIONS = {
   analyzeDrama: {
     creditCost: CREDIT_COSTS.ANALYZE_DRAMA,
-    promptVersion: "analyzer-v1",
-    schemaVersion: "drama-analysis-v1",
+    promptVersion: "analyzer-v2",
+    schemaVersion: "drama-analysis-v2",
     /** Room for long or CJK sources. */
     maxOutputTokens: 16_000,
     temperature: null,
     effort: LOW_EFFORT,
-    timeoutMs: 110_000,
-    deadlineMs: 240_000,
+    timeoutMs: LARGE_TIMEOUT_MS,
+    deadlineMs: DEADLINE_MS,
     maxAttempts: 2,
   },
   /** Story bible: overview, characters, world and season arc (also a full regeneration). */
   generateStoryBible: {
-    promptVersion: "story-bible-v1",
-    schemaVersion: "story-bible-v1",
+    promptVersion: "story-bible-v2",
+    schemaVersion: "story-bible-v2",
     maxOutputTokens: 16_000,
     temperature: null,
     effort: LOW_EFFORT,
-    timeoutMs: 110_000,
-    deadlineMs: 240_000,
+    timeoutMs: LARGE_TIMEOUT_MS,
+    deadlineMs: DEADLINE_MS,
     maxAttempts: 2,
   },
   /** Episode-by-episode outline for the story's episode count (at most 20). */
   generateEpisodeOutline: {
-    promptVersion: "episode-outline-v1",
-    schemaVersion: "episode-outline-v1",
+    promptVersion: "episode-outline-v2",
+    schemaVersion: "episode-outline-v2",
     maxOutputTokens: 16_000,
     temperature: null,
     effort: LOW_EFFORT,
-    timeoutMs: 110_000,
-    deadlineMs: 240_000,
+    timeoutMs: LARGE_TIMEOUT_MS,
+    deadlineMs: DEADLINE_MS,
     maxAttempts: 2,
   },
   /** One character, rewritten in the context of the rest of the story. */
   regenerateStoryCharacter: {
-    promptVersion: "story-character-v1",
-    schemaVersion: "story-character-v1",
+    promptVersion: "story-character-v2",
+    schemaVersion: "story-character-v2",
     maxOutputTokens: 6_000,
     temperature: null,
     effort: LOW_EFFORT,
-    timeoutMs: 110_000,
-    deadlineMs: 240_000,
+    timeoutMs: SMALL_TIMEOUT_MS,
+    deadlineMs: DEADLINE_MS,
     maxAttempts: 2,
   },
   /** One episode of the outline, rewritten in the context of its neighbours. */
   regenerateOutlineEpisode: {
-    promptVersion: "outline-episode-v1",
-    schemaVersion: "outline-episode-v1",
+    promptVersion: "outline-episode-v2",
+    schemaVersion: "outline-episode-v2",
     maxOutputTokens: 6_000,
     temperature: null,
     effort: LOW_EFFORT,
-    timeoutMs: 110_000,
-    deadlineMs: 240_000,
+    timeoutMs: SMALL_TIMEOUT_MS,
+    deadlineMs: DEADLINE_MS,
     maxAttempts: 2,
   },
   /** An episode script with its production breakdown (scenes, lines, visual/audio direction). */
   generateEpisodeScript: {
-    promptVersion: "episode-script-v1",
-    schemaVersion: "episode-script-v1",
+    promptVersion: "episode-script-v2",
+    schemaVersion: "episode-script-v2",
     maxOutputTokens: 16_000,
     temperature: null,
     effort: LOW_EFFORT,
-    timeoutMs: 110_000,
-    deadlineMs: 240_000,
+    timeoutMs: LARGE_TIMEOUT_MS,
+    deadlineMs: DEADLINE_MS,
     maxAttempts: 2,
   },
   /** One scene of an episode script, rewritten in the context of the rest. */
   regenerateEpisodeScene: {
-    promptVersion: "episode-scene-v1",
-    schemaVersion: "episode-script-v1",
+    promptVersion: "episode-scene-v2",
+    schemaVersion: "episode-script-v2",
     maxOutputTokens: 6_000,
     temperature: null,
     effort: LOW_EFFORT,
-    timeoutMs: 110_000,
-    deadlineMs: 240_000,
+    timeoutMs: SMALL_TIMEOUT_MS,
+    deadlineMs: DEADLINE_MS,
     maxAttempts: 2,
   },
 } as const satisfies Record<string, AIOperationConfig & { creditCost?: number }>;

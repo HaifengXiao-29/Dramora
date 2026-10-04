@@ -330,11 +330,13 @@ describe("true claims", () => {
     );
     expect(episode.limits).toContain(`The version history lists the latest ${EPISODE_VERSION_HISTORY_LIMIT} changes, failed attempts included.`);
     expect(episode.limits.join(" ")).toContain(
-      `Up to ${EPISODE_LIMITS.versionsMax} versions per episode — every generation, edit and failed attempt counts — after which the episode takes no new changes`,
+      `Up to ${EPISODE_LIMITS.versionsMax} versions per episode — every generation and edit counts, failed attempts don't — after which the episode takes no new changes`,
     );
     const { answer } = faq(episode, "Can I edit the script myself?");
     expect(answer).toContain(`the history lists the latest ${EPISODE_VERSION_HISTORY_LIMIT} changes, failed attempts included`);
-    expect(answer).toContain(`up to ${EPISODE_LIMITS.versionsMax} versions, counting every edit, generation and failed attempt`);
+    expect(answer).toContain(`up to ${EPISODE_LIMITS.versionsMax} versions, counting every edit and generation (failed attempts don't count)`);
+    // Failed attempts don't count toward the cap (episode_versions_start_processing): no copy may say they do.
+    expect(`${episode.limits.join(" ")} ${answer}`).not.toMatch(/and failed attempts?\b/);
     // What a user sees at the cap says the same.
     expect(EPISODE_ERROR_MESSAGES.VERSION_LIMIT).toContain(`limit of ${EPISODE_LIMITS.versionsMax} versions`);
   });

@@ -1,3 +1,5 @@
+import { AI_QUOTA_MESSAGES } from "@/lib/ai/quota-messages";
+
 /**
  * Drama Analyzer errors and their user-facing messages. Provider and database
  * failures are logged server-side and mapped to these.
@@ -10,7 +12,8 @@ export const ANALYZER_ERROR_MESSAGES = {
   INSUFFICIENT_CREDITS: "You don't have enough credits for this analysis.",
   ANALYZER_BUSY: "The analyzer is busy right now. Your credits were not charged — please try again in a minute.",
   ANALYSIS_FAILED: "Something went wrong while analyzing your drama. Your credits were not charged. Please try again.",
-  ANALYSIS_IN_PROGRESS: "This analysis is already running.",
+  /** Per-user AI limits, refused before anything is claimed or charged. */
+  ...AI_QUOTA_MESSAGES,
 } as const;
 
 export type AnalyzerErrorCode = keyof typeof ANALYZER_ERROR_MESSAGES;

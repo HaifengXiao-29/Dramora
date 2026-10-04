@@ -2,6 +2,8 @@ import "server-only";
 
 import { cookies } from "next/headers";
 
+import { secureCookies } from "@/lib/supabase/cookies";
+
 /**
  * Password recovery marker. A reset link (browser-bound PKCE `?code=` only)
  * signs the user in and lands on /reset-password via /auth/callback, which
@@ -35,7 +37,8 @@ function cookieOptions(maxAge: number) {
   return {
     httpOnly: true,
     sameSite: "lax" as const,
-    secure: process.env.NODE_ENV === "production",
+    // The same rule as the session cookies (Secure on https and in production).
+    secure: secureCookies(),
     // Sent only to the reset page (and its server action, which posts there).
     path: RECOVERY_PATHS.reset,
     maxAge,

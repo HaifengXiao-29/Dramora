@@ -28,10 +28,12 @@ vi.mock("@/lib/auth/session", () => ({
 }));
 
 import { AI_OPERATIONS } from "@/lib/ai/operations";
+import { getAIQuota } from "@/lib/ai/quota";
 import type { EpisodeScript, ScriptLine } from "@/lib/ai/schemas/episode";
 import type { StoryContent } from "@/lib/ai/schemas/story";
 import { CREDIT_COSTS, FREE_SIGNUP_CREDITS } from "@/lib/config/credits";
 import { EPISODE_GENERATION_STALE_AFTER_MS, EPISODE_LIMITS } from "@/lib/config/episodes";
+import { RATE_LIMITS } from "@/lib/config/rate-limits";
 import { deductCredits, getBalance, grantCredits, initializeCredits, refundCredits } from "@/lib/credits/service";
 import {
   listEpisodeVersions,
@@ -43,6 +45,7 @@ import {
 import { createStory } from "@/lib/db/stories";
 import { EpisodeError } from "@/lib/episodes/errors";
 import { createEpisodeRepository, type EpisodeRepository } from "@/lib/episodes/repository";
+import { consumeRateLimit, userSubject } from "@/lib/rate-limit";
 import { renderScreenplay } from "@/lib/episodes/screenplay";
 import {
   createEpisodeService,
@@ -160,6 +163,8 @@ describe.skipIf(!runnable)("episode generator integration (local Supabase + fake
       stories: storyRepo,
       deductCredits,
       refundCredits,
+      // The production quota: running runs counted in the database, budgets in rate_limit_counters.
+      quota: getAIQuota(),
       now: () => new Date(),
     });
     const current = async (storyId: string, episodeNumber: number) =>
@@ -342,6 +347,7 @@ describe.skipIf(!runnable)("episode generator integration (local Supabase + fake
         findAnalysis: async () => null,
         deductCredits,
         refundCredits,
+        quota: getAIQuota(),
         now: () => new Date(),
       });
       const bible = await storyService.generate({
@@ -871,6 +877,83 @@ describe.skipIf(!runnable)("episode generator integration (local Supabase + fake
   });
 
   // ---------------------------------------------------------------- security
+
+  describe("per-user limits (real counters)", () => {
+    it("counts running script changes (not edits) toward the running limit, refusing past it uncharged", async () => {
+      const user = await createUser();
+      const { storyId, episodeId } = await scriptedEpisode(user);
+      // An edit of episode 3 in progress (as saveEdit claims it): free, not an AI run.
+      const editing = await repo.claimVersion({
+        userId: user.id,
+        episodeId,
+        requestId: randomUUID(),
+        kind: "edit",
+        target: null,
+        baseVersionId: null,
+        storyVersionId: null,
+        direction: null,
+        creditsCharged: 0,
+        provider: null,
+        model: null,
+        promptVersion: null,
+        schemaVersion: AI_OPERATIONS.generateEpisodeScript.schemaVersion,
+      });
+      expect(editing).toMatchObject({ status: "processing", kind: "edit" });
+      const other = await storyWith(user, withOutline(10));
+      const ai = new FakeAIProvider();
+      for (let i = 0; i < RATE_LIMITS.aiInFlight.limit; i++) ai.respondWith(sampleEpisodeScript());
+      ai.latencyMs = 300;
+      const service = makeService(ai);
+
+      // The edit doesn't count: all three slots are free for script changes.
+      const outcomes = await Promise.all(
+        [1, 2, 4].map((episodeNumber) => service.generate(generation(user, other.storyId, { episodeNumber }))),
+      );
+      expect(outcomes.map((outcome) => outcome.status)).toEqual(["completed", "completed", "completed"]);
+
+      // With the slots taken by running changes, the next one is refused before anything is claimed.
+      for (const episodeNumber of [5, 6, 7]) {
+        const { data: episode } = await admin
+          .from("episodes")
+          .insert({ user_id: user.id, story_id: other.storyId, episode_number: episodeNumber })
+          .select("id")
+          .single();
+        await claimRunning(user, episode!.id);
+      }
+      const before = await balanceOf(user.id);
+      const refused = await caught(service.generate(generation(user, storyId, { episodeNumber: 8 })));
+      expect(refused).toBeInstanceOf(EpisodeError);
+      expect(refused).toMatchObject({ code: "RUNNING_LIMIT" });
+      expect(await episodeRow(storyId, 8)).toBeNull();
+      expect(await balanceOf(user.id)).toBe(before);
+    });
+
+    it("stores the tokens of a failed script change", async () => {
+      const user = await createUser();
+      const { storyId } = await storyWith(user, withOutline(10));
+      const ai = new FakeAIProvider().respondWith({}).respondWith({});
+
+      expect(await caught(makeService(ai).generate(generation(user, storyId)))).toMatchObject({ code: "GENERATION_FAILED" });
+
+      const episode = await episodeRow(storyId);
+      const [failed] = await versionsOf(episode!.id);
+      expect(failed).toMatchObject({ status: "failed", error_code: "INVALID_OUTPUT", input_tokens: 2400, output_tokens: 1800 });
+    });
+
+    it("limits free edits per day: refused before saving once used up; a repeated edit still replays", async () => {
+      const user = await createUser();
+      const { storyId, episodeId } = await scriptedEpisode(user);
+      const service = makeService(null);
+      const input = edit(user, storyId, { scriptText: "My first cut." });
+      const first = await service.saveEdit(input);
+      expect(await consumeRateLimit("episodeEdits", userSubject(user.id), RATE_LIMITS.episodeEdits.limit - 1)).toBe(true);
+
+      const refused = await caught(service.saveEdit(edit(user, storyId, { scriptText: "My second cut." })));
+      expect(refused).toMatchObject({ code: "EDIT_LIMIT" });
+      await expect(service.saveEdit(input)).resolves.toMatchObject({ versionId: first.versionId, replayed: true });
+      expect((await versionsOf(episodeId)).map((row) => row.kind)).toEqual(["episode", "edit"]);
+    });
+  });
 
   describe("security (signed-in users via the Data API)", () => {
     it("another user can't read, restore, generate on or edit someone else's episode", async () => {

@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+// The real redactText (instrumentation reuses the logger's redaction), a mocked logger.
+vi.mock("@/lib/logger", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/logger")>()),
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
 
 import { onRequestError } from "@/instrumentation";
 import { logger } from "@/lib/logger";
@@ -71,6 +75,14 @@ describe("onRequestError", () => {
     }
     expect(json).not.toContain(error.stack!.split("\n")[1].trim());
     expect(fields.errorMessage).toBe("failed for [email] while saving");
+  });
+
+  it("redacts key-like secrets an error message echoes back", async () => {
+    await onRequestError(new Error("Invalid API Key provided: sk_live_51Habcdef and whsec_abc123"), request, context);
+    const { fields, json } = loggedLine();
+    expect(json).not.toContain("sk_live_51Habcdef");
+    expect(json).not.toContain("whsec_abc123");
+    expect(fields.errorMessage).toBe("Invalid API Key provided: [redacted] and [redacted]");
   });
 
   it("truncates long messages", async () => {

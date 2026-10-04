@@ -172,7 +172,10 @@ describe("analyzeDrama", () => {
     ["ANALYZER_BUSY", true],
     ["ANALYSIS_FAILED", true],
     ["ANALYZER_UNAVAILABLE", true],
-    ["ANALYSIS_IN_PROGRESS", false],
+    // Refused by a per-user limit (nothing claimed or charged): resubmitting now would be refused again.
+    ["RUNNING_LIMIT", false],
+    ["FAILURE_LIMIT", false],
+    ["ATTEMPT_LIMIT", false],
   ] as const)("shows the %s message (retryable: %s) and keeps the input", async (code, retryable) => {
     signedIn();
     mocks.analyze.mockRejectedValue(new AnalyzerError(code));
@@ -240,6 +243,30 @@ describe("analyzeDrama analytics", () => {
       userId: USER,
       properties: { source_kind: "transcript", reason: "INTERNAL" },
     });
+  });
+
+  it.each(["ANALYZER_UNAVAILABLE", "RUNNING_LIMIT", "FAILURE_LIMIT", "ATTEMPT_LIMIT"] as const)(
+    "records nothing for a %s refusal (nothing was claimed, charged or generated), however often it's resubmitted",
+    async (code) => {
+      signedIn();
+      mocks.analyze.mockRejectedValue(new AnalyzerError(code));
+      for (let i = 0; i < 5; i += 1) {
+        const result = await analyzeDrama(idle, form({ requestId: crypto.randomUUID() }));
+        expect(result).toMatchObject({ status: "error", message: ANALYZER_ERROR_MESSAGES[code] });
+      }
+      expect(mocks.analyze).toHaveBeenCalledTimes(5);
+      expect(mocks.track).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["ANALYZER_BUSY", "ANALYSIS_FAILED"] as const)("still records a run that failed with %s", async (code) => {
+    signedIn();
+    mocks.analyze.mockRejectedValue(new AnalyzerError(code));
+    await analyzeDrama(idle, form());
+    expect(events()).toEqual([
+      ["analyzer_started", { userId: USER, properties: { source_kind: "transcript", with_project: false } }],
+      ["analyzer_failed", { userId: USER, properties: { source_kind: "transcript", reason: code } }],
+    ]);
   });
 
   it("records nothing for invalid or unauthorized submissions", async () => {

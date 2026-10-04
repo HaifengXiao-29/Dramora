@@ -27,14 +27,17 @@ vi.mock("@/lib/auth/session", () => ({
 }));
 
 import { AI_OPERATIONS } from "@/lib/ai/operations";
+import { getAIQuota } from "@/lib/ai/quota";
 import { parseDramaAnalysis } from "@/lib/ai/schemas/drama-analysis";
 import { AnalyzerError } from "@/lib/analyzer/errors";
 import { createAnalyzerRepository, type AnalyzerRepository } from "@/lib/analyzer/repository";
 import { createAnalyzerService, type AnalyzeRequest } from "@/lib/analyzer/service";
 import { ANALYSIS_STALE_AFTER_MS } from "@/lib/config/analyzer";
 import { CREDIT_COSTS, FREE_SIGNUP_CREDITS } from "@/lib/config/credits";
+import { RATE_LIMITS } from "@/lib/config/rate-limits";
 import { deductCredits, getBalance, grantCredits, initializeCredits, refundCredits } from "@/lib/credits/service";
 import { getAnalysis, listAnalyses } from "@/lib/db/analyses";
+import { consumeRateLimit, userSubject } from "@/lib/rate-limit";
 import type { Database, Json } from "@/types/database";
 
 import { SAMPLE_SOURCE } from "../support/drama-source";
@@ -110,6 +113,8 @@ describe.skipIf(!runnable)("analyzer integration (local Supabase + fake AI)", ()
       repo,
       deductCredits,
       refundCredits,
+      // The production quota: running runs counted in the database, budgets in rate_limit_counters.
+      quota: getAIQuota(),
       now: () => new Date(),
     });
   }
@@ -342,6 +347,9 @@ describe.skipIf(!runnable)("analyzer integration (local Supabase + fake AI)", ()
         credits_charged: COST,
         credits_refunded: true,
         analysis: null,
+        // What the answered attempts cost (the fake reports 1200/900 per answer); unknown without an answer.
+        input_tokens: errorCode === "INVALID_OUTPUT" ? 2400 : null,
+        output_tokens: errorCode === "INVALID_OUTPUT" ? 1800 : null,
       });
       expect(await chargesFor(user.id, row.id)).toEqual([
         { type: "generation", amount: -COST },
@@ -450,6 +458,64 @@ describe.skipIf(!runnable)("analyzer integration (local Supabase + fake AI)", ()
   });
 
   // ---------------------------------------------------------------- security
+
+  describe("per-user limits (real counters)", () => {
+    async function counter(bucket: string, userId: string) {
+      const { data, error } = await admin.from("rate_limit_counters").select("count").eq("bucket", bucket).eq("subject", userSubject(userId));
+      if (error) throw error;
+      return data.reduce((sum, row) => sum + row.count, 0);
+    }
+
+    it("counts attempts and refused-content failures per user, and stores what a failed run cost", async () => {
+      const user = await createUser();
+      const ai = new FakeAIProvider().respondWith(sampleAnalysis()).failWith("OUTPUT_TOO_LONG", { inputTokens: 4000, outputTokens: 16_000 });
+      const service = makeService(ai);
+
+      await service.analyze(analyzeRequest(user));
+      const error = await service.analyze(analyzeRequest(user)).catch((caught: unknown) => caught);
+
+      expect(error).toMatchObject({ code: "ANALYSIS_FAILED" });
+      expect(await counter("ai_attempts", user.id)).toBe(2);
+      expect(await counter("ai_failures", user.id)).toBe(1);
+      const failed = (await analysesOf(user.id)).find((row) => row.status === "failed")!;
+      expect(await analysisRow(failed.id)).toMatchObject({ error_code: "OUTPUT_TOO_LONG", input_tokens: 4000, output_tokens: 16_000 });
+    });
+
+    it("refuses a new run while the maximum are processing, without a row or a charge; stale runs don't count", async () => {
+      const user = await createUser();
+      for (let i = 0; i < RATE_LIMITS.aiInFlight.limit - 1; i++) await insertAnalysis(user, { status: "processing" });
+      // Interrupted long ago: it's settled before the check and doesn't count.
+      const stale = new Date(Date.now() - ANALYSIS_STALE_AFTER_MS - 60_000).toISOString();
+      await insertAnalysis(user, { status: "processing", created_at: stale, updated_at: stale });
+      const service = makeService(new FakeAIProvider());
+
+      // One slot left: this run takes it.
+      await expect(service.analyze(analyzeRequest(user))).resolves.toMatchObject({ status: "completed" });
+
+      await insertAnalysis(user, { status: "processing" });
+      const before = await balanceOf(user.id);
+      const ai = new FakeAIProvider();
+      const error = await makeService(ai).analyze(analyzeRequest(user)).catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ code: "RUNNING_LIMIT" });
+      expect(ai.requests).toHaveLength(0);
+      expect((await analysesOf(user.id)).length).toBe(RATE_LIMITS.aiInFlight.limit + 2);
+      expect(await balanceOf(user.id)).toBe(before);
+    });
+
+    it("pauses new runs once the day's failure budget is used up, but still replays a submitted request", async () => {
+      const user = await createUser();
+      const service = makeService(new FakeAIProvider());
+      const request = analyzeRequest(user);
+      const first = await service.analyze(request);
+      expect(await consumeRateLimit("aiFailures", userSubject(user.id), RATE_LIMITS.aiFailures.limit)).toBe(true);
+
+      const error = await service.analyze(analyzeRequest(user)).catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ code: "FAILURE_LIMIT" });
+      await expect(service.analyze(request)).resolves.toEqual({ analysisId: first.analysisId, status: "completed", replayed: true });
+      expect((await analysesOf(user.id)).length).toBe(1);
+      expect(await balanceOf(user.id)).toBe(FREE_SIGNUP_CREDITS - COST);
+    });
+  });
 
   describe("security (signed-in users via the Data API)", () => {
     it("users read only their own analyses and can never write them", async () => {

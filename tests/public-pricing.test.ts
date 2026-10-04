@@ -2,10 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   isBillingConfigured: vi.fn<() => boolean>(),
+  getStripeModeProblem: vi.fn<() => string | null>(() => null),
   purchasablePlanKeys: vi.fn<() => PaidPlanId[]>(),
 }));
 
-vi.mock("@/lib/billing/config", () => ({ isBillingConfigured: mocks.isBillingConfigured }));
+vi.mock("@/lib/billing/config", () => ({
+  isBillingConfigured: mocks.isBillingConfigured,
+  getStripeModeProblem: mocks.getStripeModeProblem,
+}));
 vi.mock("@/lib/billing/plans", () => ({ purchasablePlanKeys: mocks.purchasablePlanKeys }));
 
 import { getPublicPricing } from "@/lib/billing/public-pricing";
@@ -38,6 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.clearAllMocks();
+  mocks.getStripeModeProblem.mockReturnValue(null);
 });
 
 describe("getPublicPricing", () => {
@@ -134,5 +139,23 @@ describe("EXPECT_BILLING_LIVE build guard", () => {
     billing(false, []);
     vi.stubEnv("EXPECT_BILLING_LIVE", value);
     expect(() => getPublicPricing()).not.toThrow();
+  });
+
+  it.each(["true", "false"])(
+    "throws on a Stripe key of the wrong mode (STRIPE_EXPECTED_MODE) with EXPECT_BILLING_LIVE=%s",
+    (expected) => {
+      billing(expected === "true", expected === "true" ? ["pro"] : []);
+      mocks.getStripeModeProblem.mockReturnValue("STRIPE_EXPECTED_MODE=live but STRIPE_SECRET_KEY is a test-mode key");
+      vi.stubEnv("EXPECT_BILLING_LIVE", expected);
+      expect(() => getPublicPricing()).toThrow(
+        `EXPECT_BILLING_LIVE=${expected}: STRIPE_EXPECTED_MODE=live but STRIPE_SECRET_KEY is a test-mode key.`,
+      );
+    },
+  );
+
+  it("ignores a mode problem without the build guard (billing simply stays closed)", () => {
+    billing(false, []);
+    mocks.getStripeModeProblem.mockReturnValue("STRIPE_EXPECTED_MODE must be live or test");
+    expect(getPublicPricing().billingLive).toBe(false);
   });
 });

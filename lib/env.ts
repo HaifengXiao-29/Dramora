@@ -68,3 +68,34 @@ export function getAppUrl(): string {
   }
   return value.replace(/\/+$/, "");
 }
+
+/** Reserved / special-use names that never resolve to a public site. */
+const NON_PUBLIC_SUFFIXES = [".localhost", ".local", ".internal", ".test", ".invalid", ".example"];
+
+/**
+ * True when `value` is an https origin (no path, query, fragment or
+ * credentials) on a public host name: not localhost, an IP literal, a
+ * single-label name or a reserved suffix. Users are sent to links built from
+ * it (e.g. Stripe Checkout return URLs), so production requires one.
+ */
+export function isPublicHttpsUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
+    return false;
+  }
+  const host = url.hostname.toLowerCase();
+  if (host.startsWith("[") || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return false;
+  if (!host.includes(".")) return false;
+  return !NON_PUBLIC_SUFFIXES.some((suffix) => host.endsWith(suffix));
+}
+
+/** The app URL if it is a public https origin (see isPublicHttpsUrl), otherwise null. */
+export function getPublicAppUrl(): string | null {
+  const url = getAppUrl();
+  return isPublicHttpsUrl(url) ? url : null;
+}

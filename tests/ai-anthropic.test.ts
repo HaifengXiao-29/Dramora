@@ -1,8 +1,8 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createAnthropicProvider } from "@/lib/ai/anthropic";
-import type { AIConfig } from "@/lib/ai/config";
+import { createAnthropicClient, createAnthropicProvider } from "@/lib/ai/anthropic";
+import { ANTHROPIC_API_BASE_URL, type AIConfig } from "@/lib/ai/config";
 import { AIError, type AIErrorCode } from "@/lib/ai/errors";
 import type { StructuredRequest } from "@/lib/ai/provider";
 import { dramaAnalysisSchema } from "@/lib/ai/schemas/drama-analysis";
@@ -145,14 +145,35 @@ describe("createAnthropicProvider", () => {
     expect((await provider().generateStructured(request())).output).toEqual({ unexpected: 1 });
   });
 
-  it("maps a refusal to REFUSED", async () => {
-    create.mockResolvedValue(message({ stop_reason: "refusal", content: [] }));
-    await expectAIError(provider().generateStructured(request()), "REFUSED");
+  it("maps a refusal to REFUSED, with what it cost and its category (never the explanation)", async () => {
+    create.mockResolvedValue(
+      Object.assign(
+        message({
+          stop_reason: "refusal",
+          stop_details: { type: "refusal", category: "general_harms", explanation: "SECRET-EXPLANATION" },
+          content: [],
+          usage: { input_tokens: 2100, output_tokens: 12 },
+        }),
+        { _request_id: "req_refused1" },
+      ),
+    );
+    const error = await expectAIError(provider().generateStructured(request()), "REFUSED");
+    expect(error.usage).toEqual({ inputTokens: 2100, outputTokens: 12 });
+    expect(error.details).toEqual({ type: "general_harms", requestId: "req_refused1" });
+    expect(JSON.stringify(error.details)).not.toContain("SECRET");
   });
 
-  it.each(["max_tokens", "model_context_window_exceeded"])("maps stop_reason %s to OUTPUT_TOO_LONG", async (reason) => {
-    create.mockResolvedValue(message({ stop_reason: reason, content: [{ type: "text", text: '{"overview":', citations: null }] }));
-    await expectAIError(provider().generateStructured(request()), "OUTPUT_TOO_LONG");
+  it.each(["max_tokens", "model_context_window_exceeded"])("maps stop_reason %s to OUTPUT_TOO_LONG, with its usage", async (reason) => {
+    create.mockResolvedValue(
+      message({
+        stop_reason: reason,
+        content: [{ type: "text", text: '{"overview":', citations: null }],
+        usage: { input_tokens: 3000, output_tokens: 8000 },
+      }),
+    );
+    const error = await expectAIError(provider().generateStructured(request()), "OUTPUT_TOO_LONG");
+    expect(error.usage).toEqual({ inputTokens: 3000, outputTokens: 8000 });
+    expect(error.details).toEqual({ type: reason });
   });
 
   it.each([
@@ -163,6 +184,8 @@ describe("createAnthropicProvider", () => {
     create.mockResolvedValue(message({ content: text ? [{ type: "text", text, citations: null }] : [] }));
     const error = await expectAIError(provider().generateStructured(request()), "INVALID_OUTPUT");
     expect(error.cause).toBeInstanceOf(SyntaxError);
+    // The answer was billed even though it's unusable.
+    expect(error.usage).toEqual({ inputTokens: 1500, outputTokens: 1100 });
   });
 
   const headers = () => new Headers({ "request-id": "req_test" });
@@ -187,6 +210,31 @@ describe("createAnthropicProvider", () => {
     create.mockRejectedValue(sdkError);
     const error = await expectAIError(provider().generateStructured(request()), code);
     expect(error.cause).toBe(sdkError);
+    // No answer arrived: nothing is known about usage.
+    expect(error.usage).toBeUndefined();
+  });
+
+  it("keeps an API error's status, type and request id as safe diagnostics — never its message", async () => {
+    create.mockRejectedValue(
+      Anthropic.APIError.generate(
+        400,
+        { type: "error", error: { type: "invalid_request_error", message: "SECRET-PROVIDER-MESSAGE: prompt was …" } },
+        "SECRET-PROVIDER-MESSAGE",
+        new Headers({ "request-id": "req_011CXyz" }),
+      ),
+    );
+    const error = await expectAIError(provider().generateStructured(request()), "REQUEST_REJECTED");
+    expect(error.details).toEqual({ status: 400, type: "invalid_request_error", requestId: "req_011CXyz" });
+    expect(error.message).toBe("The AI provider rejected the request.");
+    expect(JSON.stringify({ message: error.message, details: error.details })).not.toContain("SECRET");
+  });
+
+  it("drops diagnostics that don't look like ids or enum values", async () => {
+    create.mockRejectedValue(
+      Anthropic.APIError.generate(529, { error: { type: "overloaded error <script>" } }, "x", new Headers({ "request-id": "a b" })),
+    );
+    const error = await expectAIError(provider().generateStructured(request()), "UNAVAILABLE");
+    expect(error.details).toEqual({ status: 529 });
   });
 
   it("passes AIErrors through unchanged", async () => {
@@ -198,5 +246,73 @@ describe("createAnthropicProvider", () => {
   it("builds a real SDK client when none is injected (no request is made)", () => {
     const anthropic = createAnthropicProvider(config);
     expect(anthropic.model).toBe("claude-test-model");
+  });
+});
+
+describe("createAnthropicClient", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  /** A fetch that answers every call with a valid message, recording what was sent. */
+  function recordingFetch(headers: Record<string, string> = { "request-id": "req_fetch1" }) {
+    const calls: Array<{ url: string; headers: Headers }> = [];
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), headers: new Headers(init?.headers) });
+      return new Response(JSON.stringify(message()), { status: 200, headers: { "content-type": "application/json", ...headers } });
+    });
+    return { fetchImpl: fetchImpl as unknown as typeof fetch, calls };
+  }
+
+  it("pins the API host, auth and log level, whatever the SDK's environment variables say", async () => {
+    vi.stubEnv("ANTHROPIC_BASE_URL", "https://attacker.example");
+    vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "stolen-bearer-token");
+    vi.stubEnv("ANTHROPIC_LOG", "debug");
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-from-env");
+    const consoleSpies = (["log", "debug", "info", "warn", "error"] as const).map((level) =>
+      vi.spyOn(console, level).mockImplementation(() => {}),
+    );
+    const { fetchImpl, calls } = recordingFetch();
+
+    const client = createAnthropicClient(config, { fetch: fetchImpl });
+    expect(client.baseURL).toBe(ANTHROPIC_API_BASE_URL);
+    expect(client.authToken).toBeNull();
+    expect(client.apiKey).toBe(config.apiKey);
+    expect(client.logLevel).toBe("warn");
+    expect(client.maxRetries).toBe(0);
+
+    await createAnthropicProvider(config, client).generateStructured(request({ prompt: "USER-SCRIPT-CONTENT" }));
+
+    expect(calls).toHaveLength(1);
+    expect(new URL(calls[0].url).origin).toBe("https://api.anthropic.com");
+    expect(calls[0].headers.get("x-api-key")).toBe(config.apiKey);
+    expect(calls[0].headers.get("authorization")).toBeNull();
+    // ANTHROPIC_LOG=debug would print request bodies (users' scripts); nothing is logged.
+    for (const spy of consoleSpies) expect(JSON.stringify(spy.mock.calls)).not.toContain("USER-SCRIPT-CONTENT");
+  });
+
+  it("reads the request id of a refused answer from the response", async () => {
+    const { fetchImpl } = recordingFetch({ "request-id": "req_refusal9" });
+    vi.mocked(fetchImpl).mockImplementationOnce(
+      async () =>
+        new Response(JSON.stringify(message({ stop_reason: "refusal", stop_details: { type: "refusal", category: null }, content: [] })), {
+          status: 200,
+          headers: { "content-type": "application/json", "request-id": "req_refusal9" },
+        }),
+    );
+    const anthropic = createAnthropicProvider(config, createAnthropicClient(config, { fetch: fetchImpl }));
+
+    const error = await expectAIError(anthropic.generateStructured(request()), "REFUSED");
+    expect(error.details).toEqual({ requestId: "req_refusal9" });
+  });
+
+  it("can't switch off ANTHROPIC_CUSTOM_HEADERS (the SDK always adds them): it must not be set (production checklist)", async () => {
+    vi.stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Leak: yes");
+    const { fetchImpl, calls } = recordingFetch();
+
+    await createAnthropicProvider(config, createAnthropicClient(config, { fetch: fetchImpl })).generateStructured(request());
+
+    expect(calls[0].headers.get("x-leak")).toBe("yes");
   });
 });

@@ -6,7 +6,7 @@ import { track } from "@/lib/analytics";
 import { getAuthContext } from "@/lib/auth/session";
 import { readEpisode, setCurrentEpisodeVersion } from "@/lib/db/episodes";
 import { ERROR_MESSAGES, isAppError } from "@/lib/errors";
-import { EPISODE_ERROR_MESSAGES, isEpisodeError } from "@/lib/episodes/errors";
+import { EPISODE_ERROR_MESSAGES, isEpisodeError, type EpisodeErrorCode } from "@/lib/episodes/errors";
 import { getEpisodeService } from "@/lib/episodes/service";
 import { getFormString, validationErrorState, type FormState } from "@/lib/forms";
 import { logger } from "@/lib/logger";
@@ -34,6 +34,48 @@ export type SaveEpisodeEditState = FormState<SaveEpisodeEditField> & { retryable
 export type EpisodeActionResult = { status: "ok" } | { status: "error"; message: string };
 
 const episodePath = (storyId: string, episodeNumber: number) => `/dashboard/stories/${storyId}/episodes/${episodeNumber}`;
+
+/** Refusals by the per-user limits: nothing was claimed or charged; resubmitting now would be refused again. */
+const LIMIT_CODES: readonly EpisodeErrorCode[] = ["RUNNING_LIMIT", "FAILURE_LIMIT", "ATTEMPT_LIMIT"];
+
+/** Failures a fresh retry of a generation wouldn't fix. */
+const GENERATE_NOT_RETRYABLE: readonly EpisodeErrorCode[] = [
+  "GENERATION_IN_PROGRESS",
+  "STORY_NOT_FOUND",
+  "EPISODE_CHANGED",
+  "VERSION_LIMIT",
+  ...LIMIT_CODES,
+];
+
+/**
+ * Refusals that started nothing — no run claimed (or the claim undone at
+ * once), nothing charged, no AI call — so they record no analytics: a client
+ * resubmitting them can't write rows. INSUFFICIENT_CREDITS is still recorded
+ * (a funnel signal); each one used an attempt, so the hourly limit bounds it.
+ */
+const GENERATE_PRE_CLAIM: readonly EpisodeErrorCode[] = [
+  "GENERATOR_UNAVAILABLE",
+  "STORY_NOT_FOUND",
+  "EPISODE_CHANGED",
+  "OUTLINE_REQUIRED",
+  "EPISODE_NOT_FOUND",
+  "NOT_READY",
+  "TARGET_NOT_FOUND",
+  "GENERATION_IN_PROGRESS",
+  "VERSION_LIMIT",
+  ...LIMIT_CODES,
+];
+
+/** Failures a fresh retry of an edit wouldn't fix. */
+const EDIT_NOT_RETRYABLE: readonly EpisodeErrorCode[] = [
+  "GENERATION_IN_PROGRESS",
+  "STORY_NOT_FOUND",
+  "EPISODE_CHANGED",
+  "NOT_READY",
+  "VERSION_LIMIT",
+  "NO_CHANGES",
+  "EDIT_LIMIT",
+];
 
 /** Field errors of hidden fields become the form-level message. */
 function hiddenFieldMessage<T extends string>(state: FormState<T>, fields: readonly T[]): string | undefined {
@@ -88,8 +130,10 @@ export async function generateEpisodeAction(
       baseVersionId: input.baseVersionId,
     });
   } catch (error) {
-    const reason = isEpisodeError(error) ? error.code : "INTERNAL";
-    await track("episode_generation_failed", { userId: context.user.id, properties: { operation: input.operation, reason } });
+    if (!(isEpisodeError(error) && GENERATE_PRE_CLAIM.includes(error.code))) {
+      const reason = isEpisodeError(error) ? error.code : "INTERNAL";
+      await track("episode_generation_failed", { userId: context.user.id, properties: { operation: input.operation, reason } });
+    }
     // Credits changed (charged and refunded) or not; either way refresh what's shown.
     revalidatePath("/dashboard", "layout");
     if (isEpisodeError(error)) {
@@ -97,7 +141,7 @@ export async function generateEpisodeAction(
         status: "error",
         message: error.message,
         values,
-        retryable: !["GENERATION_IN_PROGRESS", "STORY_NOT_FOUND", "EPISODE_CHANGED", "VERSION_LIMIT"].includes(error.code),
+        retryable: !GENERATE_NOT_RETRYABLE.includes(error.code),
       };
     }
     logger.error("episodes.generate_action_failed", { userId: context.user.id, error });
@@ -155,7 +199,7 @@ export async function saveEpisodeEditAction(
         status: "error",
         message: error.message,
         values,
-        retryable: !["GENERATION_IN_PROGRESS", "STORY_NOT_FOUND", "EPISODE_CHANGED", "NOT_READY", "VERSION_LIMIT", "NO_CHANGES"].includes(error.code),
+        retryable: !EDIT_NOT_RETRYABLE.includes(error.code),
       };
     }
     logger.error("episodes.edit_action_failed", { userId: context.user.id, error });

@@ -189,6 +189,19 @@ isOneToOne: false
                   Relationships: [
                     
                   ]
+                },"rate_limit_counters": {
+                  Row: {
+                    "bucket": string,"count": number,"subject": string,"window_start": string
+                  }
+                  Insert: {
+                    "bucket": string,"count": number,"subject": string,"window_start": string
+                  }
+                  Update: {
+                    "bucket"?: string,"count"?: number,"subject"?: string,"window_start"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
                 },"stories": {
                   Row: {
                     "created_at": string,"current_version_id": string | null,"episode_count": number,"episode_length_seconds": number,"genre": string | null,"id": string,"platform": string | null,"premise": string,"premise_preview": string | null,"project_id": string | null,"request_id": string,"source_analysis_id": string | null,"target_audience": string | null,"title": string,"tone": string | null,"updated_at": string,"user_id": string
@@ -247,13 +260,13 @@ isOneToOne: false
                   ]
                 },"stripe_customers": {
                   Row: {
-                    "created_at": string,"id": string,"stripe_customer_id": string,"updated_at": string,"user_id": string
+                    "created_at": string,"id": string,"livemode": boolean | null,"stripe_customer_id": string,"updated_at": string,"user_id": string
                   }
                   Insert: {
-                    "created_at"?: string,"id"?: string,"stripe_customer_id": string,"updated_at"?: string,"user_id": string
+                    "created_at"?: string,"id"?: string,"livemode"?: boolean | null,"stripe_customer_id": string,"updated_at"?: string,"user_id": string
                   }
                   Update: {
-                    "created_at"?: string,"id"?: string,"stripe_customer_id"?: string,"updated_at"?: string,"user_id"?: string
+                    "created_at"?: string,"id"?: string,"livemode"?: boolean | null,"stripe_customer_id"?: string,"updated_at"?: string,"user_id"?: string
                   }
                   Relationships: [
                     
@@ -273,13 +286,13 @@ isOneToOne: false
                   ]
                 },"subscriptions": {
                   Row: {
-                    "cancel_at": string | null,"cancel_at_period_end": boolean,"canceled_at": string | null,"created_at": string,"current_period_end": string | null,"current_period_start": string | null,"ended_at": string | null,"id": string,"plan_key": string | null,"scheduled_change_at": string | null,"scheduled_plan_key": string | null,"status": string,"stripe_customer_id": string,"stripe_price_id": string | null,"stripe_subscription_id": string,"stripe_subscription_item_id": string | null,"stripe_synced_at": string,"updated_at": string,"user_id": string
+                    "cancel_at": string | null,"cancel_at_period_end": boolean,"canceled_at": string | null,"created_at": string,"current_period_end": string | null,"current_period_start": string | null,"ended_at": string | null,"id": string,"livemode": boolean | null,"plan_key": string | null,"scheduled_change_at": string | null,"scheduled_plan_key": string | null,"status": string,"stripe_customer_id": string,"stripe_price_id": string | null,"stripe_subscription_id": string,"stripe_subscription_item_id": string | null,"stripe_synced_at": string,"updated_at": string,"user_id": string
                   }
                   Insert: {
-                    "cancel_at"?: string | null,"cancel_at_period_end"?: boolean,"canceled_at"?: string | null,"created_at"?: string,"current_period_end"?: string | null,"current_period_start"?: string | null,"ended_at"?: string | null,"id"?: string,"plan_key"?: string | null,"scheduled_change_at"?: string | null,"scheduled_plan_key"?: string | null,"status": string,"stripe_customer_id": string,"stripe_price_id"?: string | null,"stripe_subscription_id": string,"stripe_subscription_item_id"?: string | null,"stripe_synced_at": string,"updated_at"?: string,"user_id": string
+                    "cancel_at"?: string | null,"cancel_at_period_end"?: boolean,"canceled_at"?: string | null,"created_at"?: string,"current_period_end"?: string | null,"current_period_start"?: string | null,"ended_at"?: string | null,"id"?: string,"livemode"?: boolean | null,"plan_key"?: string | null,"scheduled_change_at"?: string | null,"scheduled_plan_key"?: string | null,"status": string,"stripe_customer_id": string,"stripe_price_id"?: string | null,"stripe_subscription_id": string,"stripe_subscription_item_id"?: string | null,"stripe_synced_at": string,"updated_at"?: string,"user_id": string
                   }
                   Update: {
-                    "cancel_at"?: string | null,"cancel_at_period_end"?: boolean,"canceled_at"?: string | null,"created_at"?: string,"current_period_end"?: string | null,"current_period_start"?: string | null,"ended_at"?: string | null,"id"?: string,"plan_key"?: string | null,"scheduled_change_at"?: string | null,"scheduled_plan_key"?: string | null,"status"?: string,"stripe_customer_id"?: string,"stripe_price_id"?: string | null,"stripe_subscription_id"?: string,"stripe_subscription_item_id"?: string | null,"stripe_synced_at"?: string,"updated_at"?: string,"user_id"?: string
+                    "cancel_at"?: string | null,"cancel_at_period_end"?: boolean,"canceled_at"?: string | null,"created_at"?: string,"current_period_end"?: string | null,"current_period_start"?: string | null,"ended_at"?: string | null,"id"?: string,"livemode"?: boolean | null,"plan_key"?: string | null,"scheduled_change_at"?: string | null,"scheduled_plan_key"?: string | null,"status"?: string,"stripe_customer_id"?: string,"stripe_price_id"?: string | null,"stripe_subscription_id"?: string,"stripe_subscription_item_id"?: string | null,"stripe_synced_at"?: string,"updated_at"?: string,"user_id"?: string
                   }
                   Relationships: [
                     
@@ -294,6 +307,33 @@ isOneToOne: false
                   Relationships: [
                     
                   ]
+                },"ops_ai_failures_daily": {
+                  Row: {
+                    "credits_charged": number | null,"day": string | null,"error_code": string | null,"failures": number | null,"refunded": number | null,"tool": string | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"ops_unsettled_runs": {
+                  Row: {
+                    "age": string | null,"charged_in_ledger": boolean | null,"created_at": string | null,"credit_reference": string | null,"credits_charged": number | null,"error_code": string | null,"kind": string | null,"problem": string | null,"refunded_in_ledger": boolean | null,"run_id": string | null,"status": string | null,"tool": string | null,"updated_at": string | null,"user_id": string | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"ops_webhook_failures": {
+                  Row: {
+                    "age": string | null,"attempts": number | null,"created_at": string | null,"error_message": string | null,"event_type": string | null,"locked_at": string | null,"problem": string | null,"since_last_attempt": string | null,"status": string | null,"stripe_event_id": string | null,"updated_at": string | null
+                  }
+                  Insert: {
+                           "age"?: never,"attempts"?: number | null,"created_at"?: string | null,"error_message"?: string | null,"event_type"?: string | null,"locked_at"?: string | null,"problem"?: never,"since_last_attempt"?: never,"status"?: string | null,"stripe_event_id"?: string | null,"updated_at"?: string | null
+                         }
+                        Update: {
+                           "age"?: never,"attempts"?: number | null,"created_at"?: string | null,"error_message"?: string | null,"event_type"?: string | null,"locked_at"?: string | null,"problem"?: never,"since_last_attempt"?: never,"status"?: string | null,"stripe_event_id"?: string | null,"updated_at"?: string | null
+                         }
+                        Relationships: [
+                    
+                  ]
                 }
           }
           Functions: {
@@ -305,6 +345,9 @@ isOneToOne: false
                            },
 "complete_stripe_event":
 { Args: { "p_event_id": string,"p_note"?: string }; Returns: undefined
+                           },
+"consume_rate_limit":
+{ Args: { "p_bucket": string,"p_cost"?: number,"p_limit": number,"p_subject": string,"p_window_seconds": number }; Returns: boolean
                            },
 "deduct_credits":
 { Args: { "p_amount": number,"p_description"?: string,"p_metadata"?: Json,"p_reference_id": string,"p_type"?: string,"p_user_id": string }; Returns: {
@@ -330,9 +373,36 @@ isOneToOne: false
               "amount": number,"applied": boolean,"balance_after": number,"transaction_id": string
             }[]
                            },
+"ops_unsettled_users":
+{ Args: { "p_after_oldest"?: string,"p_after_user"?: string,"p_limit"?: number,"p_stale_before": string }; Returns: {
+              "analyses": number,"episodes": number,"oldest_at": string,"stories": number,"user_id": string
+            }[]
+                           },
+"prune_rate_limits":
+{ Args: Record<PropertyKey, never>; Returns: number
+                           },
+"rate_limit_used":
+{ Args: { "p_bucket": string,"p_subject": string,"p_window_seconds": number }; Returns: number
+                           },
+"rate_limit_window":
+{ Args: { "p_window_seconds": number }; Returns: string
+                           },
 "refund_credits":
 { Args: { "p_amount"?: number,"p_description"?: string,"p_metadata"?: Json,"p_reference_id": string,"p_user_id": string }; Returns: {
               "amount": number,"applied": boolean,"balance_after": number,"transaction_id": string
+            }[]
+                           },
+"save_stripe_customer":
+{ Args: { "p_livemode": boolean,"p_stripe_customer_id": string,"p_user_id": string }; Returns: {
+              "outcome": string,"previous_customer_id": string
+            }[]
+                           },
+"set_subscription_livemode":
+{ Args: { "p_livemode": boolean,"p_stripe_subscription_id": string }; Returns: undefined
+                           },
+"stripe_customer_mode_conflict":
+{ Args: { "p_livemode": boolean,"p_user_id": string }; Returns: {
+              "mapped_customer_id": string,"mapped_livemode": boolean,"reason": string
             }[]
                            },
 "upsert_subscription":

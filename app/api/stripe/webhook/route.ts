@@ -1,3 +1,4 @@
+import { getStripeKey } from "@/lib/billing/config";
 import { createBillingRepository } from "@/lib/billing/repository";
 import { getBillingService } from "@/lib/billing/service";
 import { createStripeGateway } from "@/lib/billing/stripe";
@@ -16,6 +17,9 @@ export async function POST(request: Request): Promise<Response> {
       gateway: createStripeGateway(),
       repo: createBillingRepository(createAdminClient()),
       service: getBillingService(),
+      // Read per event: null (→ 503) without a usable key, e.g. one whose mode
+      // differs from STRIPE_EXPECTED_MODE.
+      mode: () => getStripeKey()?.mode ?? null,
     };
   } catch (error) {
     logger.error("billing.webhook_unavailable", { error });

@@ -17,6 +17,7 @@ import { createBillingService, type BillingDeps, type BillingService } from "@/l
 import { processStripeEvent } from "@/lib/billing/webhooks";
 import { FREE_SIGNUP_CREDITS, PLAN_CREDIT_ALLOWANCES } from "@/lib/config/credits";
 import { getBalance, grantCredits, initializeCredits } from "@/lib/credits/service";
+import { logger } from "@/lib/logger";
 import type { Database } from "@/types/database";
 
 import { FakeStripe, billingEvent, stripeId } from "../support/fake-stripe";
@@ -105,7 +106,7 @@ describe.skipIf(!runnable)("billing integration (local Supabase + simulated Stri
 
   const process = (event: Parameters<typeof processStripeEvent>[0]) => {
     eventIds.add(event.id);
-    return processStripeEvent(event, { repo, service });
+    return processStripeEvent(event, { repo, service, mode: () => "test" });
   };
 
   async function subscriptionGrants(userId: string) {
@@ -161,7 +162,7 @@ describe.skipIf(!runnable)("billing integration (local Supabase + simulated Stri
       expect(checkoutUrl).toMatch(/^https:\/\/checkout\.stripe\.test\//);
       const call = stripe.checkoutCalls.at(-1)!;
       expect(call).toMatchObject({ priceId: PRICES.pro, userId: user.id, planKey: "pro" });
-      expect(call.customerId).toBe(await repo.findCustomerIdForUser(user.id));
+      expect(call.customerId).toBe(await repo.findCustomerIdForUser(user.id, false));
     });
 
     it.each(["enterprise", "free", "", PRICES.studio, "PRO", null])(
@@ -267,7 +268,7 @@ describe.skipIf(!runnable)("billing integration (local Supabase + simulated Stri
         const user = await createUser();
         const ids = await Promise.all(Array.from({ length: 20 }, () => service.getOrCreateStripeCustomer(user)));
         expect(new Set(ids).size).toBe(1);
-        expect(await repo.findCustomerIdForUser(user.id)).toBe(ids[0]);
+        expect(await repo.findCustomerIdForUser(user.id, false)).toBe(ids[0]);
       }
     });
 
@@ -276,7 +277,7 @@ describe.skipIf(!runnable)("billing integration (local Supabase + simulated Stri
       stripe.honorIdempotency = false; // e.g. idempotency key expired
       const ids = await Promise.all(Array.from({ length: 4 }, () => service.getOrCreateStripeCustomer(user)));
 
-      const canonical = await repo.findCustomerIdForUser(user.id);
+      const canonical = await repo.findCustomerIdForUser(user.id, false);
       expect(new Set(ids)).toEqual(new Set([canonical]));
       const created = [...stripe.customers.values()].filter((c) => c.userId === user.id);
       expect(created.filter((c) => !c.deleted).map((c) => c.id)).toEqual([canonical]);
@@ -770,6 +771,225 @@ describe.skipIf(!runnable)("billing integration (local Supabase + simulated Stri
     });
   });
 
+  // ------------------------------------------------------------- Stripe mode
+
+  describe("Stripe test/live mode of stored state", () => {
+    /** The same database, now used by a deployment with live keys (its own Stripe "world"). */
+    function liveDeployment() {
+      const live = new FakeStripe({ livemode: true });
+      live.addPrice(PRICES.creator, 1900);
+      live.addPrice(PRICES.pro, 4900);
+      live.addPrice(PRICES.studio, 9900);
+      const liveService = createBillingService({
+        gateway: live,
+        repo,
+        grantCredits,
+        settings: () => ({ secretKey: "sk_live_simulated", mode: "live", portalConfigurationId: "bpc_simulated" }),
+        appUrl: () => "https://dramora.app",
+        now: () => new Date(),
+        rateLimits: { checkout: 0, checkout_sync: 0, portal: 0, subscription: 0, refresh: 0 },
+      });
+      const deliver = (event: Parameters<typeof processStripeEvent>[0]) => {
+        eventIds.add(event.id);
+        return processStripeEvent(event, { repo, service: liveService, mode: () => "live" });
+      };
+      return { live, liveService, deliver };
+    }
+
+    async function storedCustomer(userId: string) {
+      const { data } = await admin.from("stripe_customers").select("stripe_customer_id, livemode").eq("user_id", userId).maybeSingle();
+      return data;
+    }
+
+    it("records the mode of the customer and every synchronized subscription", async () => {
+      const user = await createUser();
+      const ids = await subscribe(user, "pro");
+      await deliverCheckoutEvents(ids);
+
+      expect(await storedCustomer(user.id)).toEqual({ stripe_customer_id: ids.customerId, livemode: false });
+      expect((await localSubscription(ids.subscriptionId))?.livemode).toBe(false);
+    });
+
+    it("after a switch to live keys, test-mode state neither blocks nor serves the user, and live billing works", async () => {
+      const user = await createUser();
+      const testIds = await subscribe(user, "creator");
+      await deliverCheckoutEvents(testIds);
+      const testGrants = await subscriptionGrants(user.id);
+      expect(testGrants).toHaveLength(1);
+
+      const { live, liveService, deliver } = liveDeployment();
+
+      // The test customer and its still-"active" test subscription are ignored.
+      expect(await repo.findBlockingSubscription(user.id, true)).toBeNull();
+      expect(await repo.findCustomerIdForUser(user.id, true)).toBeNull();
+      await expect(liveService.createBillingPortalSession(user)).rejects.toMatchObject({ code: "NO_BILLING_ACCOUNT" });
+      await expect(liveService.cancelSubscription(user)).rejects.toMatchObject({ code: "NO_SUBSCRIPTION" });
+
+      // While it is still running, the test customer is not replaced (see the
+      // next test). Once it has ended in test mode...
+      stripe.endSubscription(testIds.subscriptionId);
+      await process(billingEvent("customer.subscription.deleted", testIds.subscriptionId));
+      expect((await localSubscription(testIds.subscriptionId))?.status).toBe("canceled");
+
+      // ...checkout creates a live customer that replaces the test mapping.
+      await liveService.createCheckoutSession(user, "pro");
+      const liveCustomerId = live.checkoutCalls[0].customerId;
+      expect(liveCustomerId).not.toBe(testIds.customerId);
+      expect(await storedCustomer(user.id)).toEqual({ stripe_customer_id: liveCustomerId, livemode: true });
+      expect((await localSubscription(testIds.subscriptionId))?.livemode).toBe(false);
+
+      // Paying it works end to end with live events.
+      const session = [...live.sessions.values()].find((s) => s.status === "open")!;
+      const liveIds = live.completeCheckout(session.id);
+      await deliver(billingEvent("customer.subscription.created", liveIds.subscriptionId, { livemode: true }));
+      expect(await deliver(billingEvent("invoice.paid", liveIds.invoiceId, { livemode: true }))).toMatchObject({ httpStatus: 200 });
+
+      expect((await localSubscription(liveIds.subscriptionId))?.livemode).toBe(true);
+      expect((await repo.findBlockingSubscription(user.id, true))?.stripeSubscriptionId).toBe(liveIds.subscriptionId);
+      expect(await subscriptionGrants(user.id)).toEqual([
+        ...testGrants,
+        { amount: CREDITS.pro, reference_id: `stripe:invoice:${liveIds.invoiceId}:credits` },
+      ]);
+      // The live subscription is managed in the app; the old one never reappears.
+      await expect(liveService.cancelSubscription(user)).resolves.toMatchObject({ endsAt: expect.any(Date) });
+      expect(live.calls.cancelAtPeriodEnd).toBe(1);
+    });
+
+    it("a live key doesn't take over a test customer whose subscription is still running", async () => {
+      const user = await createUser();
+      const testIds = await subscribe(user, "creator");
+      await deliverCheckoutEvents(testIds);
+      const { live, liveService } = liveDeployment();
+
+      await expect(liveService.createCheckoutSession(user, "pro")).rejects.toMatchObject({ code: "BILLING_NOT_CONFIGURED" });
+      expect(live.createCustomerCalls).toBe(0);
+      expect(live.checkoutCalls).toHaveLength(0);
+      expect(await storedCustomer(user.id)).toEqual({ stripe_customer_id: testIds.customerId, livemode: false });
+      expect(await repo.findCustomerModeConflict(user.id, true)).toEqual({
+        customerId: testIds.customerId,
+        livemode: false,
+        reason: "blocking_subscription",
+      });
+
+      // The test subscription keeps working for its own deployment.
+      const renewal = stripe.renew(testIds.subscriptionId);
+      await process(billingEvent("invoice.paid", renewal));
+      expect(await subscriptionGrants(user.id)).toHaveLength(2);
+    });
+
+    it("a test-key deployment sharing the database never takes over a paying live subscriber", async () => {
+      const user = await createUser();
+      const { live, liveService, deliver } = liveDeployment();
+
+      // The user subscribes in production (live).
+      await liveService.createCheckoutSession(user, "pro");
+      const session = [...live.sessions.values()].find((s) => s.status === "open")!;
+      const liveIds = live.completeCheckout(session.id);
+      await deliver(billingEvent("customer.subscription.created", liveIds.subscriptionId, { livemode: true }));
+      await deliver(billingEvent("invoice.paid", liveIds.invoiceId, { livemode: true }));
+      const liveCustomerId = session.customerId!;
+      expect(await storedCustomer(user.id)).toEqual({ stripe_customer_id: liveCustomerId, livemode: true });
+
+      // A Preview with test keys on the same database: checkout is refused
+      // before anything is created in (test) Stripe; the live mapping stays.
+      const error = vi.spyOn(logger, "error");
+      try {
+        await expect(service.createCheckoutSession(user, "creator")).rejects.toMatchObject({ code: "BILLING_NOT_CONFIGURED" });
+        expect(error).toHaveBeenCalledWith("billing.customer_mode_conflict", {
+          userId: user.id,
+          mode: "test",
+          mappedCustomerId: liveCustomerId,
+          reason: "live_customer",
+        });
+      } finally {
+        error.mockRestore();
+      }
+      expect(stripe.createCustomerCalls).toBe(0);
+      expect(stripe.checkoutCalls).toHaveLength(0);
+      expect(await storedCustomer(user.id)).toEqual({ stripe_customer_id: liveCustomerId, livemode: true });
+
+      // The database refuses it as well, even when called directly.
+      expect(await repo.saveCustomer(user.id, stripeId("cus"), false)).toEqual({
+        outcome: "conflict",
+        previousCustomerId: liveCustomerId,
+      });
+      expect(await storedCustomer(user.id)).toEqual({ stripe_customer_id: liveCustomerId, livemode: true });
+
+      // Production keeps working: renewals are credited, the portal and cancel work.
+      const renewal = live.renew(liveIds.subscriptionId);
+      expect(await deliver(billingEvent("invoice.paid", renewal, { livemode: true }))).toMatchObject({ httpStatus: 200 });
+      expect(await subscriptionGrants(user.id)).toEqual([
+        { amount: CREDITS.pro, reference_id: `stripe:invoice:${liveIds.invoiceId}:credits` },
+        { amount: CREDITS.pro, reference_id: `stripe:invoice:${renewal}:credits` },
+      ]);
+      await expect(liveService.createBillingPortalSession(user)).resolves.toMatch(/^https:/);
+      await expect(liveService.cancelSubscription(user)).resolves.toMatchObject({ endsAt: expect.any(Date) });
+    });
+
+    it("keeps syncing and crediting a known subscription whose customer is no longer mapped", async () => {
+      const user = await createUser();
+      const ids = await subscribe(user, "creator");
+      await deliverCheckoutEvents(ids);
+      // State left behind by the earlier replacement bug: the subscriber's
+      // customer mapping is gone (test setup only; the app never deletes it).
+      await admin.from("stripe_customers").delete().eq("user_id", user.id).throwOnError();
+
+      const renewal = stripe.renew(ids.subscriptionId);
+      await process(billingEvent("customer.subscription.updated", ids.subscriptionId));
+      expect(await process(billingEvent("invoice.paid", renewal))).toMatchObject({ httpStatus: 200 });
+      expect(await subscriptionGrants(user.id)).toEqual([
+        { amount: CREDITS.creator, reference_id: `stripe:invoice:${ids.invoiceId}:credits` },
+        { amount: CREDITS.creator, reference_id: `stripe:invoice:${renewal}:credits` },
+      ]);
+      expect((await localSubscription(ids.subscriptionId))?.user_id).toBe(user.id);
+
+      // A subscription the app never stored stays ignored.
+      expect(await repo.findUserIdForSubscription(ids.subscriptionId, "cus_SomeoneElse")).toBeNull();
+      expect(await repo.findUserIdForSubscription(stripeId("sub"), ids.customerId)).toBeNull();
+    });
+
+    it("never processes or grants for an event of the other mode, and doesn't record it", async () => {
+      const user = await createUser();
+      const ids = await subscribe(user, "studio");
+      const { deliver } = liveDeployment();
+
+      const event = billingEvent("invoice.paid", ids.invoiceId, { livemode: false });
+      expect(await deliver(event)).toEqual({ httpStatus: 200, body: { received: true, result: "ignored" } });
+      expect(await subscriptionGrants(user.id)).toEqual([]);
+      expect(await localSubscription(ids.subscriptionId)).toBeNull();
+      expect(await eventRow(event.id)).toBeNull();
+    });
+
+    it("warns when a user ends up with two active subscriptions in one mode", async () => {
+      const warn = vi.spyOn(logger, "warn");
+      try {
+        const user = await createUser();
+        const first = await subscribe(user, "creator");
+        await deliverCheckoutEvents(first);
+        expect(warn).not.toHaveBeenCalledWith("billing.multiple_active_subscriptions", expect.anything());
+
+        // A second subscription for the same customer (e.g. created in the Dashboard).
+        const session = await stripe.createCheckoutSession({
+          customerId: first.customerId,
+          priceId: PRICES.pro,
+          userId: user.id,
+          planKey: "pro",
+          successUrl: "http://localhost:3000/billing/success",
+          cancelUrl: "http://localhost:3000/billing/cancel",
+        });
+        const second = stripe.completeCheckout(session.id);
+        await process(billingEvent("customer.subscription.created", second.subscriptionId));
+
+        expect(warn).toHaveBeenCalledWith("billing.multiple_active_subscriptions", {
+          userId: user.id,
+          subscriptionIds: expect.arrayContaining([first.subscriptionId, second.subscriptionId]),
+        });
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  });
+
   // ------------------------------------------------------------------ security
 
   describe("security (signed-in user via the Data API)", () => {
@@ -785,6 +1005,9 @@ describe.skipIf(!runnable)("billing integration (local Supabase + simulated Stri
 
       const own = await client.from("subscriptions").select("plan_key, status");
       expect(own.data).toEqual([{ plan_key: "creator", status: "active" }]);
+      // The mode is readable so the user's own read can skip the other mode's rows.
+      const mode = await client.from("subscriptions").select("livemode");
+      expect(mode.data).toEqual([{ livemode: false }]);
 
       const ids = await client.from("subscriptions").select("stripe_subscription_id");
       expect(ids.error?.code).toBe("42501");

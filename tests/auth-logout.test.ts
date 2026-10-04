@@ -53,6 +53,8 @@ beforeEach(() => {
     "sb-127-auth-token.0",
     "sb-127-auth-token.1",
     "sb-127-auth-token-code-verifier",
+    "sb-127-auth-token-flow-3f2a-code-verifier",
+    "sb-127-auth-token-flows-code-verifier",
     "theme",
     "sb-other-thing",
   ]) {

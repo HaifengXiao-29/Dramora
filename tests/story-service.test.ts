@@ -9,6 +9,7 @@ vi.mock("@/lib/logger", () => ({
 
 import type { AIErrorCode } from "@/lib/ai/errors";
 import { AI_OPERATIONS } from "@/lib/ai/operations";
+import { repositoryError } from "@/lib/ai/paid-operation";
 import {
   STORY_SYSTEM_PROMPT,
   buildCharacterPrompt,
@@ -23,15 +24,25 @@ import {
   episodeOutlineSchema,
   episodeRegenerationSchema,
   storyBibleSchema,
+  type EpisodeOutline,
+  type OutlineEpisode,
+  type StoryCharacter,
   type StoryContent,
 } from "@/lib/ai/schemas/story";
+import { STORABLE_TEXT_MESSAGE } from "@/lib/ai/schemas/text";
 import { CREDIT_COSTS, episodeOutlineCost } from "@/lib/config/credits";
-import { STORY_GENERATION_STALE_AFTER_MS, storyOperationCost, type StoryOperation } from "@/lib/config/stories";
+import { RATE_LIMITS } from "@/lib/config/rate-limits";
+import {
+  STORY_CONTENT_MAX_BYTES,
+  STORY_GENERATION_STALE_AFTER_MS,
+  storyOperationCost,
+  type StoryOperation,
+} from "@/lib/config/stories";
 import { CreditError } from "@/lib/credits/errors";
 import type { deductCredits, refundCredits } from "@/lib/credits/service";
 import type { CreditOperationResult } from "@/lib/credits/types";
 import { logger } from "@/lib/logger";
-import { StoryError, type StoryErrorCode } from "@/lib/stories/errors";
+import { STORY_ERROR_MESSAGES, StoryError, type StoryErrorCode } from "@/lib/stories/errors";
 import {
   STORY_BUSY,
   type NewStoryVersion,
@@ -43,6 +54,11 @@ import { createStoryService, toStoryBrief, type GenerateStoryRequest } from "@/l
 import type { Json } from "@/types/database";
 import {
   FakeAIProvider,
+  cjkCharacter,
+  cjkEpisodeOutline,
+  cjkOutlineEpisode,
+  cjkStoryBible,
+  createFakeQuota,
   sampleAnalysis,
   sampleCharacter,
   sampleEpisodeOutline,
@@ -204,6 +220,8 @@ function createFakeRepo(now: () => Date) {
         error_code: failure.errorCode,
         credits_refunded: failure.refunded,
         latency_ms: failure.latencyMs ?? null,
+        input_tokens: failure.inputTokens ?? null,
+        output_tokens: failure.outputTokens ?? null,
         updated_at: stamp(),
       });
       return true;
@@ -221,6 +239,14 @@ function createFakeRepo(now: () => Date) {
               (row.status === "failed" && !row.credits_refunded)),
         )
         .map(view),
+    ),
+    countProcessing: vi.fn<StoryRepository["countProcessing"]>(async (userId, since, cap) =>
+      Math.min(
+        cap,
+        [...versions.values()].filter(
+          (row) => row.user_id === userId && row.status === "processing" && new Date(row.updated_at).getTime() >= since.getTime(),
+        ).length,
+      ),
     ),
   } satisfies StoryRepository;
 
@@ -346,15 +372,25 @@ function setup(options: { balance?: number; provider?: HookedProvider | null } =
   const credits = createFakeCredits(options.balance ?? BALANCE);
   const analyses = new Map<string, unknown>();
   const findAnalysis = vi.fn(async (userId: string, analysisId: string) => analyses.get(`${userId}/${analysisId}`) ?? null);
+  // Running runs: this user's processing generations (not stale) plus runs of the other tools.
+  const running = { other: 0 };
+  const { quota, limiter } = createFakeQuota({
+    countRunning: async (userId, cap) =>
+      Math.min(
+        cap,
+        running.other + (await store.repo.countProcessing(userId, new Date(clock.time - STORY_GENERATION_STALE_AFTER_MS), cap)),
+      ),
+  });
   const service = createStoryService({
     provider: () => provider,
     repo: store.repo,
     findAnalysis,
     deductCredits: credits.deduct,
     refundCredits: credits.refund,
+    quota,
     now,
   });
-  return { service, provider: provider as HookedProvider, store, credits, clock, analyses, findAnalysis };
+  return { service, provider: provider as HookedProvider, store, credits, clock, analyses, findAnalysis, limiter, running };
 }
 
 const request = (story: StoryRecord, overrides: Partial<GenerateStoryRequest> = {}): GenerateStoryRequest => ({
@@ -564,11 +600,21 @@ describe("generate — story bible", () => {
 
     expect(outcome.status).toBe("completed");
     expect(provider.requests).toHaveLength(2);
-    expect(provider.requests[1].prompt).toBe(provider.requests[0].prompt);
+    // The retry is the same prompt plus a note naming what was wrong — never the rejected names themselves.
+    const note = provider.requests[1].prompt.slice(provider.requests[0].prompt.length);
+    expect(provider.requests[1].prompt.startsWith(`${provider.requests[0].prompt}\n\n`)).toBe(true);
+    expect(note).toContain("characters[1].name: Duplicate character name.");
+    expect(note.toLowerCase()).not.toContain("mara quinn");
     expect(store.versions.get(outcome.versionId)).toMatchObject({ input_tokens: 2400, output_tokens: 1800 });
     expect(credits.deduct).toHaveBeenCalledTimes(1);
     expect(credits.refund).not.toHaveBeenCalled();
-    expect(logger.warn).toHaveBeenCalledWith("stories.invalid_output", { attempt: 1, issues: ["characters.1.name"] });
+    expect(logger.warn).toHaveBeenCalledWith("stories.invalid_output", {
+      operation: "generateStoryBible",
+      attempt: 1,
+      issues: ["characters[1].name"],
+      inputTokens: 1200,
+      outputTokens: 900,
+    });
   });
 });
 
@@ -707,8 +753,14 @@ describe("generate — episode outline", () => {
     });
     expect(store.stories.get(story.id)?.current_version_id).toBe(base.id);
     expect(credits.balance(USER)).toBe(BALANCE);
-    expect(logger.warn).toHaveBeenCalledWith("stories.invalid_output", { attempt: 1, issues: ["episodes"] });
-    expect(logger.warn).toHaveBeenCalledWith("stories.invalid_output", { attempt: 2, issues: ["episodes.4.number"] });
+    expect(logger.warn).toHaveBeenCalledWith("stories.invalid_output", expect.objectContaining({ attempt: 1, issues: ["episodes"] }));
+    expect(logger.warn).toHaveBeenCalledWith(
+      "stories.invalid_output",
+      expect.objectContaining({ attempt: 2, issues: ["episodes[4].number"] }),
+    );
+    // The retry named the problem of the first answer: the episode count the brief asks for.
+    expect(provider.requests[1].prompt).toContain("episodes: Expected 10 episodes.");
+    expect(failed).toMatchObject({ input_tokens: 2400, output_tokens: 1800 });
   });
 
   it("validates against the story's episode count at the time of the request, never more than 20", async () => {
@@ -1041,6 +1093,131 @@ describe("generate — refused before charging", () => {
   });
 });
 
+describe("generate — per-user limits", () => {
+  it("refuses a new generation while the user has the maximum running (any tool), before claiming or charging", async () => {
+    const { service, store, provider, credits, running } = setup();
+    const story = store.seedStory();
+    running.other = RATE_LIMITS.aiInFlight.limit;
+
+    const error = await expectStoryError(service.generate(request(story)), "RUNNING_LIMIT");
+
+    expect(error.message).toBe(STORY_ERROR_MESSAGES.RUNNING_LIMIT);
+    expect(store.repo.claimVersion).not.toHaveBeenCalled();
+    expect(store.versions.size).toBe(0);
+    expect(provider.requests).toHaveLength(0);
+    expect(credits.deduct).not.toHaveBeenCalled();
+  });
+
+  it("counts generations of the user's other stories as running", async () => {
+    const { service, store, running } = setup();
+    running.other = RATE_LIMITS.aiInFlight.limit - 1;
+    const busy = store.seedStory();
+    store.seedVersion(busy, { status: "processing" });
+
+    await expectStoryError(service.generate(request(store.seedStory())), "RUNNING_LIMIT");
+  });
+
+  it("holds the running limit under a burst: claims past it are undone uncharged", async () => {
+    const { service, store, provider, credits, running } = setup();
+    running.other = RATE_LIMITS.aiInFlight.limit - 1;
+    provider.latencyMs = 20;
+    const stories = [store.seedStory(), store.seedStory()];
+
+    const results = await Promise.allSettled(stories.map((story) => service.generate(request(story))));
+
+    expect(results.map((result) => (result.status === "rejected" ? result.reason.code : "ok"))).toEqual(["RUNNING_LIMIT", "RUNNING_LIMIT"]);
+    expect(store.versions.size).toBe(0);
+    expect(credits.deduct).not.toHaveBeenCalled();
+    expect(provider.requests).toHaveLength(0);
+  });
+
+  it("refuses when today's failure budget or the hourly attempt limit is used up; nothing is claimed", async () => {
+    for (const [limit, code] of [
+      ["aiFailures", "FAILURE_LIMIT"],
+      ["aiAttempts", "ATTEMPT_LIMIT"],
+    ] as const) {
+      const { service, store, provider, credits, limiter } = setup();
+      limiter.setUsed(limit, USER, RATE_LIMITS[limit].limit);
+
+      await expectStoryError(service.generate(request(store.seedStory())), code);
+
+      expect(store.versions.size).toBe(0);
+      expect(provider.requests).toHaveLength(0);
+      expect(credits.deduct).not.toHaveBeenCalled();
+    }
+  });
+
+  it("checks the limits only after the request is known to fit (a refused operation uses no attempt)", async () => {
+    const { service, store, limiter } = setup();
+
+    await expectStoryError(service.generate(request(store.seedStory(), { operation: "outline" })), "NOT_READY");
+
+    expect(limiter.used("aiAttempts", USER)).toBe(0);
+  });
+
+  it("still replays a submitted request when the limits are used up", async () => {
+    const { service, store, provider, credits, limiter, running } = setup();
+    const story = store.seedStory();
+    const input = request(story);
+    provider.respondWith(sampleStoryBible());
+    const first = await service.generate(input);
+    limiter.setUsed("aiAttempts", USER, RATE_LIMITS.aiAttempts.limit).setUsed("aiFailures", USER, RATE_LIMITS.aiFailures.limit);
+    running.other = RATE_LIMITS.aiInFlight.limit;
+
+    await expect(service.generate({ ...input })).resolves.toMatchObject({ versionId: first.versionId, replayed: true });
+    expect(credits.deduct).toHaveBeenCalledTimes(1);
+    expect(provider.requests).toHaveLength(1);
+  });
+
+  it.each(["RUNNING_LIMIT", "ATTEMPT_LIMIT", "FAILURE_LIMIT"] as const)(
+    "replays a twin submission claimed after this one's replay check instead of refusing it (%s)",
+    async (code) => {
+      const { service, store, provider, credits, limiter, running } = setup();
+      const story = store.seedStory();
+      const input = request(story);
+      // The twin (same requestId: another tab, a network retry) is claimed right
+      // after this request's replay check, and takes the last slot or attempt.
+      store.repo.findByRequest.mockResolvedValueOnce(null);
+      const twin = store.seedVersion(story, { status: "processing", request_id: input.requestId });
+      if (code === "RUNNING_LIMIT") running.other = RATE_LIMITS.aiInFlight.limit - 1;
+      if (code === "ATTEMPT_LIMIT") limiter.setUsed("aiAttempts", USER, RATE_LIMITS.aiAttempts.limit);
+      if (code === "FAILURE_LIMIT") limiter.setUsed("aiFailures", USER, RATE_LIMITS.aiFailures.limit);
+
+      await expect(service.generate(input)).resolves.toEqual({
+        versionId: twin.id,
+        storyId: story.id,
+        status: "processing",
+        replayed: true,
+      });
+
+      expect(logger.warn).toHaveBeenCalledWith("ai_quota.refused", { userId: USER, reason: code });
+      expect(store.repo.claimVersion).not.toHaveBeenCalled();
+      expect(store.versions.size).toBe(1);
+      expect(credits.deduct).not.toHaveBeenCalled();
+      expect(provider.requests).toHaveLength(0);
+    },
+  );
+
+  it("uses the failure budget for a refunded refusal, and stores the failed run's tokens", async () => {
+    const { service, store, provider, limiter } = setup();
+    provider.failWith("REFUSED", { inputTokens: 3000, outputTokens: 40 });
+
+    await expectStoryError(service.generate(request(store.seedStory())), "GENERATION_FAILED");
+
+    expect(limiter.used("aiFailures", USER)).toBe(1);
+    expect([...store.versions.values()][0]).toMatchObject({ status: "failed", error_code: "REFUSED", input_tokens: 3000, output_tokens: 40 });
+  });
+
+  it("doesn't use the failure budget when the provider is unavailable", async () => {
+    const { service, store, provider, limiter } = setup();
+    provider.failWith("UNAVAILABLE").failWith("UNAVAILABLE");
+
+    await expectStoryError(service.generate(request(store.seedStory())), "GENERATOR_BUSY");
+
+    expect(limiter.used("aiFailures", USER)).toBe(0);
+  });
+});
+
 describe("generate — failures after charging are refunded", () => {
   it.each<[AIErrorCode, StoryErrorCode]>([
     ["TIMEOUT", "GENERATION_FAILED"],
@@ -1189,6 +1366,181 @@ describe("generate — failures after charging are refunded", () => {
     await service.settleUnfinished(USER);
     expect(row).toMatchObject({ status: "failed", error_code: "INTERRUPTED", credits_refunded: true });
     expect(credits.balance(USER)).toBe(BALANCE);
+  });
+});
+
+describe("generate — output the database can't store", () => {
+  /** The sample bible with `bad` in its title (as JSON's \u escapes can carry it). */
+  const unstorableBible = (bad: string) => {
+    const bible = sampleStoryBible();
+    bible.overview.title = `The Lighthouse${bad} Ledger`;
+    return bible;
+  };
+
+  it.each([
+    ["U+0000", "\u0000"],
+    ["a lone surrogate", "\ud800"],
+  ])("fails output containing %s as INVALID_OUTPUT after the retry: refunded, counted, nothing saved", async (_name, bad) => {
+    const { service, store, provider, credits, limiter } = setup();
+    const story = store.seedStory();
+    provider.respondWith(unstorableBible(bad)).respondWith(unstorableBible(bad));
+
+    const error = await expectStoryError(service.generate(request(story)), "GENERATION_FAILED");
+
+    expect(error.message).toBe(STORY_ERROR_MESSAGES.GENERATION_FAILED);
+    expect(provider.requests).toHaveLength(2);
+    expect(provider.requests[1].prompt).toContain(`- overview.title: ${STORABLE_TEXT_MESSAGE}`);
+    expect(store.repo.markCompleted).not.toHaveBeenCalled();
+    expect([...store.versions.values()]).toEqual([
+      expect.objectContaining({ status: "failed", error_code: "INVALID_OUTPUT", credits_refunded: true, content: null }),
+    ]);
+    expect(store.stories.get(story.id)?.current_version_id).toBeNull();
+    expect(credits.balance(USER)).toBe(BALANCE);
+    expect(limiter.used("aiFailures", USER)).toBe(1);
+  });
+
+  it.each(["22P05", "22P02", "PGRST102", "23514"])(
+    "refunds a result the database refused (%s) as SAVE_FAILED, and counts it toward the failure budget",
+    async (code) => {
+      const { service, store, provider, credits, limiter } = setup();
+      const { story, version: base } = store.seedGenerated(bibleOnly());
+      provider.respondWith({ character: sampleCharacter("Ines Vale") });
+      store.repo.markCompleted.mockRejectedValueOnce(repositoryError(`story repository markCompleted failed: ${code} refused`, code));
+
+      const error = await expectStoryError(service.generate(request(story, { operation: "character", target: 0 })), "GENERATION_FAILED");
+
+      expect(error.message).toBe(STORY_ERROR_MESSAGES.GENERATION_FAILED);
+      const failed = [...store.versions.values()].find((row) => row.id !== base.id)!;
+      expect(failed).toMatchObject({ status: "failed", error_code: "SAVE_FAILED", credits_refunded: true });
+      expect(store.stories.get(story.id)?.current_version_id).toBe(base.id);
+      expect(credits.balance(USER)).toBe(BALANCE);
+      expect(limiter.used("aiFailures", USER)).toBe(1);
+    },
+  );
+
+  it.each([
+    ["an outage", () => repositoryError("story repository markCompleted failed: 57014 canceling statement due to statement timeout", "57014")],
+    ["a network failure", () => new TypeError("fetch failed")],
+  ])("refunds a save that failed because of %s, without counting it", async (_name, saveError) => {
+    const { service, store, provider, credits, limiter } = setup();
+    const { story } = store.seedGenerated(bibleOnly());
+    provider.respondWith({ character: sampleCharacter("Ines Vale") });
+    store.repo.markCompleted.mockRejectedValueOnce(saveError());
+
+    await expectStoryError(service.generate(request(story, { operation: "character", target: 0 })), "GENERATION_FAILED");
+
+    expect(credits.balance(USER)).toBe(BALANCE);
+    expect(limiter.used("aiFailures", USER)).toBe(0);
+  });
+});
+
+describe("generate — the stored size of the story", () => {
+  /** A snapshot's size as the service measures it: the UTF-8 bytes of its JSON. */
+  const bytes = (content: StoryContent) => Buffer.byteLength(JSON.stringify(content), "utf8");
+  /** Every CJK field at this share of its limit, every list full: just under the stored size. */
+  const FILL = 0.875;
+  const nearLimit = (): StoryContent => ({ bible: cjkStoryBible(FILL), outline: cjkEpisodeOutline(20, FILL) });
+
+  type Case = {
+    operation: StoryOperation;
+    target: number | null;
+    base: () => StoryContent;
+    maximal: () => unknown;
+    normal: () => unknown;
+    path: string;
+    apply: (base: StoryContent, output: unknown) => StoryContent;
+  };
+
+  const CASES: Case[] = [
+    {
+      operation: "character",
+      target: 0,
+      base: nearLimit,
+      maximal: () => ({ character: cjkCharacter(0) }),
+      normal: () => ({ character: sampleCharacter("Ines Vale") }),
+      path: "character",
+      apply: (base, output) => {
+        const characters = base.bible.characters.map((c, i) => (i === 0 ? (output as { character: StoryCharacter }).character : c));
+        return { bible: { ...base.bible, characters }, outline: base.outline };
+      },
+    },
+    {
+      operation: "episode",
+      target: 5,
+      base: nearLimit,
+      maximal: () => ({ episode: cjkOutlineEpisode(5) }),
+      normal: () => ({ episode: sampleOutlineEpisode(5) }),
+      path: "episode",
+      apply: (base, output) => ({
+        bible: base.bible,
+        outline: { episodes: base.outline!.episodes.map((e) => (e.number === 5 ? (output as { episode: OutlineEpisode }).episode : e)) },
+      }),
+    },
+    {
+      operation: "outline",
+      target: null,
+      base: () => ({ bible: cjkStoryBible(FILL), outline: null }),
+      maximal: () => cjkEpisodeOutline(20),
+      normal: () => sampleEpisodeOutline(20),
+      path: "episodes",
+      apply: (base, output) => ({ bible: base.bible, outline: output as EpisodeOutline }),
+    },
+  ];
+
+  it.each(CASES)(
+    "fails a $operation answer that would make the story too large to store as INVALID_OUTPUT: retried, refunded, counted, never saved",
+    async ({ operation, target, base, maximal, path, apply }) => {
+      // Preconditions: the base fits, and the (schema-valid) answer would push it over.
+      expect(bytes(base())).toBeLessThanOrEqual(STORY_CONTENT_MAX_BYTES);
+      const tooBig = bytes(apply(base(), maximal()));
+      expect(tooBig).toBeGreaterThan(STORY_CONTENT_MAX_BYTES);
+
+      const { service, store, provider, credits, limiter } = setup();
+      const { story, version: current } = store.seedGenerated(base(), { episode_count: 20 });
+      provider.respondWith(maximal()).respondWith(maximal());
+
+      const error = await expectStoryError(service.generate(request(story, { operation, target })), "GENERATION_FAILED");
+
+      expect(error.message).toBe(STORY_ERROR_MESSAGES.GENERATION_FAILED);
+      expect(provider.requests).toHaveLength(2);
+      // The retry is told how much to cut (sizes only, never the text).
+      expect(provider.requests[1].prompt).toContain(
+        `- ${path}: Too long to store: with this answer the story would take ${tooBig} bytes, at most ${STORY_CONTENT_MAX_BYTES}. Shorten it by at least ${tooBig - STORY_CONTENT_MAX_BYTES} bytes (a CJK character takes 3 bytes, a Latin letter 1).`,
+      );
+      expect(store.repo.markCompleted).not.toHaveBeenCalled();
+      const failed = [...store.versions.values()].find((row) => row.id !== current.id)!;
+      expect(failed).toMatchObject({ status: "failed", error_code: "INVALID_OUTPUT", credits_refunded: true, content: null });
+      expect(store.stories.get(story.id)?.current_version_id).toBe(current.id);
+      expect(credits.balance(USER)).toBe(BALANCE);
+      expect(limiter.used("aiFailures", USER)).toBe(1);
+    },
+  );
+
+  it.each(CASES)("still saves a normal-size $operation answer on the same large story", async ({ operation, target, base, normal, apply }) => {
+    const { service, store, provider, limiter } = setup();
+    const { story } = store.seedGenerated(base(), { episode_count: 20 });
+    provider.respondWith(normal());
+
+    const outcome = await service.generate(request(story, { operation, target }));
+
+    expect(outcome.status).toBe("completed");
+    const saved = store.versions.get(outcome.versionId)?.content as unknown as StoryContent;
+    expect(saved).toEqual(apply(base(), normal()));
+    expect(bytes(saved)).toBeLessThanOrEqual(STORY_CONTENT_MAX_BYTES);
+    expect(provider.requests).toHaveLength(1);
+    expect(limiter.used("aiFailures", USER)).toBe(0);
+  });
+
+  it("saves the retry when only the first answer was too large (charged once)", async () => {
+    const { service, store, provider, credits } = setup();
+    const { story } = store.seedGenerated(nearLimit(), { episode_count: 20 });
+    provider.respondWith({ character: cjkCharacter(0) }).respondWith({ character: sampleCharacter("Ines Vale") });
+
+    const outcome = await service.generate(request(story, { operation: "character", target: 0 }));
+
+    expect(outcome.status).toBe("completed");
+    expect(provider.requests).toHaveLength(2);
+    expect(credits.balance(USER)).toBe(BALANCE - CHARACTER_COST);
   });
 });
 

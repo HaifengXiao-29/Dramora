@@ -1,6 +1,7 @@
 import "server-only";
 
 import { track } from "@/lib/analytics";
+import type { StripeMode } from "@/lib/billing/config";
 import type { BillingEvent, BillingGateway } from "@/lib/billing/gateway";
 import { parsePaidPlanKey } from "@/lib/billing/plans";
 import type { BillingRepository } from "@/lib/billing/repository";
@@ -12,6 +13,7 @@ import { logger } from "@/lib/logger";
  * Stripe webhook processing.
  *
  *   verify signature (raw body)
+ *     → check the event's mode (livemode) against the configured key's mode
  *     → claim the event in the database (unique event id + lease)
  *     → run business effects (each idempotent: subscription upsert by id,
  *       credit grants by deterministic reference)
@@ -20,6 +22,11 @@ import { logger } from "@/lib/logger";
  * Responses: 200 processed / duplicate / ignored; 400 bad signature; 409 the
  * same event is being processed by another delivery (Stripe retries later);
  * 500 processing failed (recorded as failed; Stripe retries); 503 not configured.
+ *
+ * An event of the other Stripe mode (a test event reaching a live deployment
+ * or the reverse — only possible with a mismatched STRIPE_WEBHOOK_SECRET) is
+ * never processed: no sync, no credits. It is logged and acknowledged (200),
+ * without being recorded, so Stripe stops retrying it.
  */
 
 export const HANDLED_EVENT_TYPES = [
@@ -49,16 +56,36 @@ export type WebhookDeps = {
   gateway: BillingGateway;
   repo: BillingRepository;
   service: BillingService;
+  /** Mode of the configured Stripe key (lib/billing/config.ts getStripeKey), or null when unusable. */
+  mode: () => StripeMode | null;
 };
 
-/** A short, safe description for logs and the event record (no payloads). */
+/**
+ * A short, safe description for logs and the event record (no payloads).
+ * Keeps Stripe's request id and HTTP status so a failure can be found in
+ * Stripe → Developers → Logs.
+ */
 export function describeError(error: unknown): string {
   if (error instanceof Error) {
-    const withType = error as Error & { type?: string; code?: string };
+    const withType = error as Error & { type?: string; code?: string; statusCode?: unknown; requestId?: unknown };
     const prefix = [error.name, withType.type, withType.code].filter(Boolean).join("/");
-    return `${prefix}: ${error.message}`.slice(0, 500);
+    const details = [
+      typeof withType.statusCode === "number" ? `status ${withType.statusCode}` : null,
+      typeof withType.requestId === "string" ? `request ${withType.requestId}` : null,
+    ].filter(Boolean);
+    const suffix = details.length > 0 ? ` (${details.join(", ")})` : "";
+    return `${prefix}: ${error.message}${suffix}`.slice(0, 500);
   }
   return String(error).slice(0, 500);
+}
+
+/**
+ * Processed outcomes that need a look: a paid invoice that granted nothing,
+ * an event for a customer this app doesn't know, or an event type the
+ * endpoint shouldn't be subscribed to. Stripe won't retry them.
+ */
+function needsAttention(note: string): boolean {
+  return note.startsWith("ignored:") || note.startsWith("no credits:");
 }
 
 function syncNote(result: SyncResult): string {
@@ -128,8 +155,24 @@ async function dispatch(
 /** Processes one verified event exactly once (effects are idempotent on retry). */
 export async function processStripeEvent(
   event: BillingEvent,
-  deps: Pick<WebhookDeps, "repo" | "service">,
+  deps: Pick<WebhookDeps, "repo" | "service" | "mode">,
 ): Promise<WebhookResult> {
+  const mode = deps.mode();
+  if (!mode) {
+    logger.error("billing.webhook_not_configured", { missing: "STRIPE_SECRET_KEY", eventId: event.id });
+    return { httpStatus: 503, body: { received: false } };
+  }
+  if (event.livemode !== (mode === "live")) {
+    // Never processed, so it can never sync state or grant credits.
+    logger.error("billing.webhook_mode_mismatch", {
+      eventId: event.id,
+      type: event.type,
+      eventMode: event.livemode ? "live" : "test",
+      keyMode: mode,
+    });
+    return { httpStatus: 200, body: { received: true, result: "ignored" } };
+  }
+
   let claim;
   try {
     claim = await deps.repo.claimEvent(event.id, event.type);
@@ -158,6 +201,7 @@ export async function processStripeEvent(
       note,
       latencyMs: Math.round(performance.now() - startedAt),
     });
+    if (needsAttention(note)) logger.warn("billing.webhook_ignored", { eventId: event.id, type: event.type, note });
     // Only now: a failed attempt is retried, a processed event never runs again.
     for (const effect of onProcessed) await effect();
     return { httpStatus: 200, body: { received: true, result: "processed" } };
@@ -177,7 +221,11 @@ export async function handleStripeWebhook(
   signature: string | null,
   deps: WebhookDeps,
 ): Promise<WebhookResult> {
-  if (!signature) return { httpStatus: 400, body: { received: false } };
+  if (!signature) {
+    // A misrouted request or a proxy stripping the header: visible in the logs.
+    logger.warn("billing.webhook_missing_signature", {});
+    return { httpStatus: 400, body: { received: false } };
+  }
 
   let event: BillingEvent;
   try {

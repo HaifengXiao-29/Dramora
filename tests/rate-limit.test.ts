@@ -1,0 +1,78 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({ rpc: vi.fn() }));
+vi.mock("server-only", () => ({}));
+vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({ rpc: mocks.rpc }) }));
+vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+
+const { clientAddress, consumeRateLimit, hashSubject, isRateLimited, userSubject } = await import("@/lib/rate-limit");
+const { RATE_LIMITS } = await import("@/lib/config/rate-limits");
+const { logger } = await import("@/lib/logger");
+
+beforeEach(() => vi.clearAllMocks());
+
+describe("subjects", () => {
+  it("hashes client addresses and emails (never stores the raw value) and normalizes emails", () => {
+    const a = hashSubject("email", "  Alice@Example.com ");
+    expect(a).toBe(hashSubject("email", "alice@example.com"));
+    expect(a).toMatch(/^e:[0-9a-f]{40}$/);
+    expect(a).not.toContain("alice");
+    const ip = hashSubject("client", "203.0.113.7");
+    expect(ip).toMatch(/^c:[0-9a-f]{40}$/);
+    expect(ip).not.toContain("203");
+    // Different kinds never collide.
+    expect(hashSubject("client", "x")).not.toBe(hashSubject("email", "x").replace(/^e:/, "c:"));
+    expect(userSubject("u-1")).toBe("u:u-1");
+  });
+
+  it("takes the client address from the first x-forwarded-for entry, then x-real-ip", () => {
+    expect(clientAddress(new Headers({ "x-forwarded-for": "203.0.113.7, 10.0.0.1" }))).toBe("203.0.113.7");
+    expect(clientAddress(new Headers({ "x-real-ip": "198.51.100.2" }))).toBe("198.51.100.2");
+    expect(clientAddress(new Headers())).toBe("unknown");
+  });
+});
+
+describe("consumeRateLimit", () => {
+  it("passes the configured limit and window to the database and reports the result", async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: true, error: null });
+    expect(await consumeRateLimit("aiAttempts", "u:1")).toBe(true);
+    expect(mocks.rpc).toHaveBeenCalledWith("consume_rate_limit", {
+      p_bucket: "ai_attempts",
+      p_subject: "u:1",
+      p_limit: RATE_LIMITS.aiAttempts.limit,
+      p_window_seconds: RATE_LIMITS.aiAttempts.windowSeconds,
+      p_cost: 1,
+    });
+
+    mocks.rpc.mockResolvedValueOnce({ data: false, error: null });
+    expect(await consumeRateLimit("loginPerEmail", "e:abc")).toBe(false);
+    expect(logger.warn).toHaveBeenCalledWith("rate_limit.exceeded", { limit: "loginPerEmail" });
+  });
+
+  it("fails open (and logs) when the limiter can't be reached", async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: "PGRST000", message: "down" } });
+    expect(await consumeRateLimit("signupPerClient", "c:abc")).toBe(true);
+    mocks.rpc.mockRejectedValueOnce(new Error("network"));
+    expect(await consumeRateLimit("signupPerClient", "c:abc")).toBe(true);
+    expect(logger.error).toHaveBeenCalledWith("rate_limit.unavailable", expect.objectContaining({ limit: "signupPerClient" }));
+  });
+});
+
+describe("isRateLimited", () => {
+  it("is true once the window's uses reach the limit, without counting", async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: RATE_LIMITS.aiFailures.limit - 1, error: null });
+    expect(await isRateLimited("aiFailures", "u:1")).toBe(false);
+    mocks.rpc.mockResolvedValueOnce({ data: RATE_LIMITS.aiFailures.limit, error: null });
+    expect(await isRateLimited("aiFailures", "u:1")).toBe(true);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("rate_limit_used", {
+      p_bucket: "ai_failures",
+      p_subject: "u:1",
+      p_window_seconds: RATE_LIMITS.aiFailures.windowSeconds,
+    });
+  });
+
+  it("fails open when the limiter can't be reached", async () => {
+    mocks.rpc.mockRejectedValueOnce(new Error("network"));
+    expect(await isRateLimited("aiFailures", "u:1")).toBe(false);
+  });
+});

@@ -3,6 +3,7 @@ import "server-only";
 import { cache } from "react";
 
 import { getAuthContext, type AuthContext } from "@/lib/auth/session";
+import { USER_ROW_LIMIT_HINTS } from "@/lib/config/limits";
 import { AppError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
 import { isProjectStatus, type ProjectStatus } from "@/lib/projects/constants";
@@ -64,6 +65,13 @@ async function requireAuth(): Promise<AuthContext> {
   }
   return context;
 }
+
+/**
+ * Hint of the error the database raises when a user already has the maximum
+ * number of projects (projects_enforce_user_limit,
+ * supabase/migrations/20261009120000_hardening.sql; lib/config/limits.ts).
+ */
+export const PROJECT_LIMIT_HINT = USER_ROW_LIMIT_HINTS.projects;
 
 function databaseError(
   operation: string,
@@ -139,7 +147,14 @@ export async function createProject(input: CreateProjectInput): Promise<Project>
     .select(PROJECT_COLUMNS)
     .single();
 
-  if (error) throw databaseError("create", error, { userId: user.id });
+  if (error) {
+    if (error.hint === PROJECT_LIMIT_HINT) {
+      // The user is at the cap: expected, not a server failure.
+      logger.warn("projects.limit_reached", { userId: user.id });
+      throw new AppError("PROJECT_LIMIT", { cause: error });
+    }
+    throw databaseError("create", error, { userId: user.id });
+  }
 
   logger.info("project.created", { userId: user.id, projectId: data.id });
   return toProject(data);

@@ -312,7 +312,7 @@ const episode: ToolContent = {
   limits: [
     `${range(EPISODE_LIMITS.scenesMin, EPISODE_LIMITS.scenesMax)} scenes per script and up to ${EPISODE_LIMITS.linesPerSceneMax} action and dialogue lines per scene.`,
     `Screenplay up to ${formatCredits(EPISODE_LIMITS.scriptTextMax)} characters; directions up to ${formatCredits(EPISODE_LIMITS.directionMax)}.`,
-    `Up to ${formatCredits(EPISODE_LIMITS.versionsMax)} versions per episode — every generation, edit and failed attempt counts — after which the episode takes no new changes (restoring still works). One change runs per episode at a time.`,
+    `Up to ${formatCredits(EPISODE_LIMITS.versionsMax)} versions per episode — every generation and edit counts, failed attempts don't — after which the episode takes no new changes (restoring still works). One change runs per episode at a time.`,
     `The version history lists the latest ${EPISODE_VERSION_HISTORY_LIMIT} changes, failed attempts included.`,
     "The episode must be in the story's current outline.",
     "Scripts only — no video, voice, image or music generation.",
@@ -328,7 +328,7 @@ const episode: ToolContent = {
     },
     {
       question: "Can I edit the script myself?",
-      answer: `Yes, for free. Each edit is saved as a new version, as is every rewrite (${credits(SCRIPT_COST)}) or regenerated scene (${credits(SCENE_COST)}). You can restore any recent completed version — the history lists the latest ${EPISODE_VERSION_HISTORY_LIMIT} changes, failed attempts included. An episode holds up to ${formatCredits(EPISODE_LIMITS.versionsMax)} versions, counting every edit, generation and failed attempt; after that it takes no new changes.`,
+      answer: `Yes, for free. Each edit is saved as a new version, as is every rewrite (${credits(SCRIPT_COST)}) or regenerated scene (${credits(SCENE_COST)}). You can restore any recent completed version — the history lists the latest ${EPISODE_VERSION_HISTORY_LIMIT} changes, failed attempts included. An episode holds up to ${formatCredits(EPISODE_LIMITS.versionsMax)} versions, counting every edit and generation (failed attempts don't count); after that it takes no new changes.`,
     },
     {
       question: "Does it generate video, voices or images?",

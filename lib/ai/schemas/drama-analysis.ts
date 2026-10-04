@@ -1,14 +1,15 @@
 import { z } from "zod";
 
+import { optionalText, text } from "@/lib/ai/schemas/text";
+
 /**
  * The Drama Analyzer's output contract (schema version in lib/ai/operations.ts).
  * The model is constrained to this shape where the provider supports it, and
  * every response is validated with it before anything is stored or shown.
- * Every string and list is bounded so a response can't bloat storage or the UI.
+ * Every string and list is bounded so a response can't bloat storage or the UI,
+ * and every string is storable (lib/ai/schemas/text.ts).
  */
 
-const text = (max: number) => z.string().trim().min(1).max(max);
-const optionalText = (max: number) => z.string().trim().max(max).nullable();
 const list = (max: number, itemMax = 300) => z.array(text(itemMax)).max(max);
 
 export const EMOTIONS = [

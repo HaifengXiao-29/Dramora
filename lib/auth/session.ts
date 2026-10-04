@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { cache } from "react";
 
+import { isAnonymousSession, signedInUserId } from "@/lib/auth/claims";
 import { ROUTES } from "@/lib/auth/redirect";
 import { isSupabaseConfigured } from "@/lib/env";
 import { logger } from "@/lib/logger";
@@ -24,7 +25,8 @@ export type AuthContext = {
  *
  * `getClaims()` verifies the session JWT (it does not trust the cookie
  * blindly). Memoized per request with React `cache`, so layouts, pages and
- * data functions can all call it without extra round-trips.
+ * data functions can all call it without extra round-trips. Anonymous
+ * sessions count as signed out.
  */
 export const getAuthContext = cache(async (): Promise<AuthContext | null> => {
   // Auth is per-request by definition: never let a page that depends on the
@@ -44,15 +46,18 @@ export const getAuthContext = cache(async (): Promise<AuthContext | null> => {
   }
 
   const claims = data?.claims;
-  if (!claims?.sub) {
+  const userId = signedInUserId(claims);
+  if (!userId) {
+    // An anonymous session is treated as signed out (lib/auth/claims.ts).
+    if (isAnonymousSession(claims)) logger.warn("auth.anonymous_session_ignored");
     return null;
   }
 
   return {
     supabase,
     user: {
-      id: claims.sub,
-      email: typeof claims.email === "string" ? claims.email : null,
+      id: userId,
+      email: typeof claims?.email === "string" ? claims.email : null,
     },
   };
 });

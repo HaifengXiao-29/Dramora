@@ -2,6 +2,8 @@ import "server-only";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+import { repositoryError, type RunFailure } from "@/lib/ai/paid-operation";
+
 import type { StoryOperation } from "@/lib/config/stories";
 import type { Database, Json } from "@/types/database";
 
@@ -83,15 +85,18 @@ export type StoryRepository = {
     result: { content: Json; model: string; inputTokens: number; outputTokens: number; latencyMs: number },
   ): Promise<boolean>;
   /** processing → failed. False if the row was no longer processing. */
-  markFailed(id: string, failure: { errorCode: string; refunded: boolean; latencyMs?: number }): Promise<boolean>;
+  markFailed(id: string, failure: RunFailure): Promise<boolean>;
   markRefunded(id: string): Promise<void>;
   /** Interrupted (processing since before `staleBefore`) or failed-but-unrefunded generations. */
   findUnsettled(userId: string, staleBefore: Date): Promise<StoryVersionRow[]>;
+  /** How many of this user's generations are processing and started at or after `since` (counted up to `cap`). */
+  countProcessing(userId: string, since: Date, cap: number): Promise<number>;
 };
 
 export function createStoryRepository(db: SupabaseClient<Database>): StoryRepository {
   function fail(operation: string, error: { message?: string; code?: string }): never {
-    throw new Error(`story repository ${operation} failed: ${error.code ?? ""} ${error.message ?? ""}`.trim());
+    // A ContentRejectedError when the database refused the values themselves (see settleSaveFailure).
+    throw repositoryError(`story repository ${operation} failed: ${error.code ?? ""} ${error.message ?? ""}`.trim(), error.code);
   }
 
   return {
@@ -156,6 +161,8 @@ export function createStoryRepository(db: SupabaseClient<Database>): StoryReposi
         .select(VERSION_COLUMNS)
         .eq("user_id", userId)
         .eq("request_id", requestId)
+        // Read again after this request's own writes (its claim, the quota counters): never memoized.
+        .abortSignal(new AbortController().signal)
         .maybeSingle();
       if (error) fail("findByRequest", error);
       return (data as StoryVersionRow | null) ?? null;
@@ -203,6 +210,9 @@ export function createStoryRepository(db: SupabaseClient<Database>): StoryReposi
           error_code: failure.errorCode,
           credits_refunded: failure.refunded,
           latency_ms: failure.latencyMs,
+          // What the provider billed for the failed run, when an answer arrived.
+          ...(failure.inputTokens === undefined ? {} : { input_tokens: failure.inputTokens }),
+          ...(failure.outputTokens === undefined ? {} : { output_tokens: failure.outputTokens }),
         })
         .eq("id", id)
         .eq("status", "processing")
@@ -229,6 +239,19 @@ export function createStoryRepository(db: SupabaseClient<Database>): StoryReposi
         .limit(20);
       if (error) fail("findUnsettled", error);
       return (data as StoryVersionRow[] | null) ?? [];
+    },
+
+    async countProcessing(userId, since, cap) {
+      // Bounded: at most `cap` ids (the unsettled index covers user + processing + updated_at).
+      const { data, error } = await db
+        .from("story_versions")
+        .select("id")
+        .eq("user_id", userId)
+        .eq("status", "processing")
+        .gte("updated_at", since.toISOString())
+        .limit(cap);
+      if (error) fail("countProcessing", error);
+      return data?.length ?? 0;
     },
   };
 }

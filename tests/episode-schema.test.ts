@@ -3,8 +3,10 @@ import { z } from "zod";
 
 import {
   LINE_KINDS,
+  SCREENPLAY_MAX,
   episodeScriptSchema,
   parseEpisodeScript,
+  parseSceneInScript,
   parseSceneRegeneration,
   parseStoredEpisodeScript,
   sceneRegenerationSchema,
@@ -76,8 +78,6 @@ function scriptOfLength(length: number): EpisodeScript {
   expect(renderScreenplay(script)).toHaveLength(length);
   return script;
 }
-
-const SCREENPLAY_MAX = EPISODE_LIMITS.scriptTextMax - 200;
 
 describe("episode output schemas are bounded", () => {
   it("detects unbounded strings and lists (the check itself works)", () => {
@@ -262,6 +262,8 @@ describe("parseEpisodeScript", () => {
 
   it("refuses a script whose screenplay would not fit the stored limit", () => {
     expect(EPISODE_LIMITS.scriptTextMax).toBe(40_000);
+    // The stored limit, less room for the episode heading added when it is stored.
+    expect(SCREENPLAY_MAX).toBe(EPISODE_LIMITS.scriptTextMax - 200);
     const fits = scriptOfLength(SCREENPLAY_MAX);
     expect(parseEpisodeScript(fits).success).toBe(true);
     // Stored with the longest episode heading, it still fits the column.
@@ -270,7 +272,10 @@ describe("parseEpisodeScript", () => {
     const tooLong = scriptOfLength(SCREENPLAY_MAX + 1);
     const result = parseEpisodeScript(tooLong);
     expect(pathsOf(result)).toEqual(["scenes"]);
-    expect(result.error?.issues[0].message).toBe("The script is too long.");
+    // The correction note quotes it: the limit and the length (never the text).
+    expect(result.error?.issues[0].message).toBe(
+      `The script is too long: its screenplay would have ${SCREENPLAY_MAX + 1} characters, at most ${SCREENPLAY_MAX}.`,
+    );
 
     // Every field within its own maximum can still add up to far more than the column holds.
     const maximal = sampleEpisodeScript(EPISODE_LIMITS.scenesMax);
@@ -320,5 +325,48 @@ describe("parseSceneRegeneration", () => {
     expect(pathsOf(parseSceneRegeneration({ scene: long }, 1))).toContain("scene.lines.0.text");
     const many = { ...sampleScene(1), lines: Array.from({ length: 31 }, () => action("Rain.")) };
     expect(pathsOf(parseSceneRegeneration({ scene: many }, 1))).toContain("scene.lines");
+  });
+});
+
+describe("parseSceneInScript", () => {
+  const rewritten = (number: number): Scene => ({ ...sampleScene(number), summary: "Rewritten.", lines: [action("New rain.")] });
+
+  it("returns the episode's full script with the scene replaced", () => {
+    const script = sampleEpisodeScript(3);
+    const result = parseSceneInScript({ scene: rewritten(2) }, script, 2);
+
+    expect(result.success).toBe(true);
+    expect(result.data).toEqual({ ...script, scenes: [script.scenes[0], rewritten(2), script.scenes[2]] });
+  });
+
+  it("paths the scene's own problems against the answer ({ scene })", () => {
+    expect(pathsOf(parseSceneInScript({ scene: rewritten(3) }, sampleEpisodeScript(3), 2))).toEqual(["scene.number"]);
+    const malformed = { ...rewritten(2), lines: [dialogue(null, "Who?")] };
+    expect(pathsOf(parseSceneInScript({ scene: malformed }, sampleEpisodeScript(3), 2))).toEqual(["scene.lines.0.character"]);
+  });
+
+  it("points a screenplay that grows too long at the scene, with the limit and how much to cut", () => {
+    const script = scriptOfLength(SCREENPLAY_MAX - 100);
+    const longer = { ...script.scenes[1], lines: Array.from({ length: EPISODE_LIMITS.linesPerSceneMax }, () => action("y".repeat(400))) };
+    const merged = { ...script, scenes: script.scenes.map((scene, i) => (i === 1 ? longer : scene)) };
+    const length = renderScreenplay(merged).length;
+    expect(length).toBeGreaterThan(SCREENPLAY_MAX);
+    expect(parseSceneRegeneration({ scene: longer }, 2).success).toBe(true);
+
+    const result = parseSceneInScript({ scene: longer }, script, 2);
+
+    expect(pathsOf(result)).toEqual(["scene"]);
+    expect(result.error?.issues[0].message).toBe(
+      `Too long for the episode: with this scene its screenplay would have ${length} characters, at most ${SCREENPLAY_MAX}. Shorten the scene by at least ${length - SCREENPLAY_MAX} characters.`,
+    );
+  });
+
+  it("maps a whole-script problem on the scene's own position to the scene, anything else to the scene as a whole", () => {
+    // Scenes stored out of order (never written by the app): the rewritten scene 2 sits first.
+    const swapped = sampleEpisodeScript(3);
+    swapped.scenes = [swapped.scenes[1], swapped.scenes[0], swapped.scenes[2]];
+    const result = parseSceneInScript({ scene: rewritten(2) }, swapped, 2);
+    expect(pathsOf(result)).toEqual(["scene.number", "scene"]);
+    expect(result.error?.issues[1].message).toBe("Doesn't fit the rest of the episode's script.");
   });
 });

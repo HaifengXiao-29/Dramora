@@ -6,10 +6,12 @@ const mocks = vi.hoisted(() => ({
   getProject: vi.fn(),
   getAnalysis: vi.fn(),
   createStory: vi.fn(),
+  findStoryIdByRequest: vi.fn(),
   listStories: vi.fn(),
   setCurrentVersion: vi.fn(),
   updateStoryBrief: vi.fn(),
   track: vi.fn(),
+  consumeRateLimit: vi.fn(),
   revalidatePath: vi.fn(),
   redirect: vi.fn((url: string) => {
     throw Object.assign(new Error("NEXT_REDIRECT"), { url });
@@ -23,6 +25,7 @@ vi.mock("@/lib/db/projects", () => ({ getProject: mocks.getProject }));
 vi.mock("@/lib/db/analyses", () => ({ getAnalysis: mocks.getAnalysis }));
 vi.mock("@/lib/db/stories", () => ({
   createStory: mocks.createStory,
+  findStoryIdByRequest: mocks.findStoryIdByRequest,
   listStories: mocks.listStories,
   setCurrentVersion: mocks.setCurrentVersion,
   updateStoryBrief: mocks.updateStoryBrief,
@@ -31,6 +34,10 @@ vi.mock("next/navigation", () => ({ redirect: mocks.redirect }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("@/lib/analytics", () => ({ track: mocks.track }));
+vi.mock("@/lib/rate-limit", () => ({
+  consumeRateLimit: mocks.consumeRateLimit,
+  userSubject: (userId: string) => `u:${userId}`,
+}));
 
 import { AppError, ERROR_MESSAGES } from "@/lib/errors";
 import { logger } from "@/lib/logger";
@@ -118,6 +125,8 @@ beforeEach(() => {
   mocks.getProject.mockResolvedValue(null);
   mocks.getAnalysis.mockResolvedValue(null);
   mocks.createStory.mockResolvedValue({ id: STORY_ID, created: true });
+  mocks.findStoryIdByRequest.mockResolvedValue(null);
+  mocks.consumeRateLimit.mockResolvedValue(true);
   mocks.updateStoryBrief.mockResolvedValue(true);
   mocks.setCurrentVersion.mockResolvedValue("restored");
   mocks.listStories.mockResolvedValue({ items: [], nextCursor: null });
@@ -303,11 +312,20 @@ describe("createStoryAction", () => {
 
   it("finds the same story again for a resubmitted form and lets the service replay the generation", async () => {
     signedIn();
-    mocks.createStory.mockResolvedValue({ id: STORY_ID, created: false });
+    mocks.findStoryIdByRequest.mockResolvedValue(STORY_ID);
     mocks.generate.mockResolvedValue({ versionId: VERSION_ID, storyId: STORY_ID, status: "processing", replayed: true });
 
     expect(await createRedirect(createForm())).toBe(`/dashboard/stories/${STORY_ID}?notice=story-created`);
+    expect(mocks.findStoryIdByRequest).toHaveBeenCalledWith({ ...PARSED_BRIEF, requestId: REQUEST_ID, intent: "generate" });
+    expect(mocks.createStory).not.toHaveBeenCalled();
     expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ requestId: REQUEST_ID, storyId: STORY_ID }));
+  });
+
+  it("finds the story a twin submission created between its lookup and the insert", async () => {
+    signedIn();
+    mocks.createStory.mockResolvedValue({ id: STORY_ID, created: false });
+
+    expect(await createRedirect(createForm({ intent: "save" }))).toBe(`/dashboard/stories/${STORY_ID}?notice=story-saved`);
   });
 
   it("keeps the story and says so when there aren't enough credits to generate it", async () => {
@@ -341,6 +359,83 @@ describe("createStoryAction", () => {
       "stories.create_generate_failed",
       expect.objectContaining({ userId: USER, storyId: STORY_ID }),
     );
+  });
+
+  it("counts each new story toward the user's daily creation limit before creating it (not a replayed one)", async () => {
+    signedIn();
+
+    await createRedirect(createForm({ intent: "save" }));
+    expect(mocks.consumeRateLimit).toHaveBeenCalledExactlyOnceWith("contentCreates", `u:${USER}`);
+    // Counted first (an atomic check-and-count), so parallel submissions can't all get past the limit.
+    expect(mocks.consumeRateLimit.mock.invocationCallOrder[0]).toBeLessThan(mocks.createStory.mock.invocationCallOrder[0]);
+
+    // The same submission again finds the story it created: not counted, not created again.
+    mocks.findStoryIdByRequest.mockResolvedValueOnce(STORY_ID);
+    expect(await createRedirect(createForm({ intent: "save" }))).toBe(`/dashboard/stories/${STORY_ID}?notice=story-saved`);
+    expect(mocks.consumeRateLimit).toHaveBeenCalledTimes(1);
+    expect(mocks.createStory).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses to create a story once the daily creation limit is used up, creating and generating nothing", async () => {
+    signedIn();
+    mocks.consumeRateLimit.mockResolvedValue(false);
+
+    const result = await createStoryAction(idle, createForm());
+
+    expect(result).toEqual({ status: "error", message: STORY_ERROR_MESSAGES.CREATE_LIMIT, values: echoed() });
+    expect(mocks.consumeRateLimit).toHaveBeenCalledExactlyOnceWith("contentCreates", `u:${USER}`);
+    expect(mocks.createStory).not.toHaveBeenCalled();
+    expect(mocks.generate).not.toHaveBeenCalled();
+  });
+
+  it("never refuses a replayed submission, even with the daily creation limit used up", async () => {
+    signedIn();
+    mocks.consumeRateLimit.mockResolvedValue(false);
+    mocks.findStoryIdByRequest.mockResolvedValue(STORY_ID);
+    mocks.generate.mockResolvedValue({ versionId: VERSION_ID, storyId: STORY_ID, status: "completed", replayed: true });
+
+    expect(await createRedirect(createForm())).toBe(`/dashboard/stories/${STORY_ID}?notice=story-created`);
+    expect(mocks.consumeRateLimit).not.toHaveBeenCalled();
+    expect(mocks.createStory).not.toHaveBeenCalled();
+  });
+
+  it("replays a twin submission that created the story and used the last of the limit after this one's lookup", async () => {
+    signedIn();
+    // Not there at the first lookup; the twin then creates it and uses up the limit.
+    mocks.findStoryIdByRequest.mockResolvedValueOnce(null).mockResolvedValueOnce(STORY_ID);
+    mocks.consumeRateLimit.mockResolvedValue(false);
+
+    expect(await createRedirect(createForm({ intent: "save" }))).toBe(`/dashboard/stories/${STORY_ID}?notice=story-saved`);
+    expect(mocks.findStoryIdByRequest).toHaveBeenCalledTimes(2);
+    expect(mocks.createStory).not.toHaveBeenCalled();
+  });
+
+  it("holds the daily creation limit under a burst of different submissions", async () => {
+    signedIn();
+    // An atomic counter with one creation left.
+    let left = 1;
+    mocks.consumeRateLimit.mockImplementation(async () => left-- > 0);
+
+    const results = await Promise.all(
+      ["a", "b", "c"].map((suffix) =>
+        createStoryAction(idle, createForm({ intent: "save", requestId: `${REQUEST_ID.slice(0, -1)}${suffix}` })).then(
+          (state) => state,
+          (caught: { url?: string }) => caught.url,
+        ),
+      ),
+    );
+
+    expect(mocks.createStory).toHaveBeenCalledTimes(1);
+    expect(results.filter((result) => result === `/dashboard/stories/${STORY_ID}?notice=story-saved`)).toHaveLength(1);
+    expect(results.filter((result) => typeof result === "object" && result.message === STORY_ERROR_MESSAGES.CREATE_LIMIT)).toHaveLength(2);
+  });
+
+  it("shows a user-facing AppError's own message (e.g. a limit the database enforces)", async () => {
+    signedIn();
+    mocks.createStory.mockRejectedValueOnce(new AppError("NOT_FOUND"));
+
+    expect(await createStoryAction(idle, createForm())).toEqual({ status: "error", message: ERROR_MESSAGES.NOT_FOUND, values: echoed() });
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
   it("shows the generic database message when the story can't be created, and never generates", async () => {
@@ -481,6 +576,9 @@ describe("generateStoryAction", () => {
     ["GENERATION_IN_PROGRESS", false],
     ["STORY_NOT_FOUND", false],
     ["STORY_CHANGED", false],
+    ["RUNNING_LIMIT", false],
+    ["FAILURE_LIMIT", false],
+    ["ATTEMPT_LIMIT", false],
   ])("shows the %s message (retryable: %s) and keeps the input", async (code, retryable) => {
     signedIn();
     mocks.generate.mockRejectedValue(new StoryError(code));
@@ -543,6 +641,56 @@ describe("story analytics", () => {
       properties: { operation: "outline", reason: "INTERNAL" },
     });
     expect(mocks.track).toHaveBeenCalledTimes(2);
+  });
+
+  /** Refusals the service makes before claiming (or with the claim undone at once): nothing charged or generated. */
+  const PRE_CLAIM_REFUSALS: StoryErrorCode[] = [
+    "GENERATOR_UNAVAILABLE",
+    "STORY_NOT_FOUND",
+    "STORY_CHANGED",
+    "NOT_READY",
+    "TARGET_NOT_FOUND",
+    "GENERATION_IN_PROGRESS",
+    "RUNNING_LIMIT",
+    "FAILURE_LIMIT",
+    "ATTEMPT_LIMIT",
+  ];
+
+  it.each(PRE_CLAIM_REFUSALS)("records nothing for a %s refusal of a generation, however often it's resubmitted", async (code) => {
+    signedIn();
+    mocks.generate.mockRejectedValue(new StoryError(code));
+    for (let i = 0; i < 5; i += 1) {
+      const result = await generateStoryAction(
+        idleGenerate,
+        generateForm({ operation: "outline", requestId: crypto.randomUUID(), storyId: crypto.randomUUID() }),
+      );
+      expect(result).toMatchObject({ status: "error", message: STORY_ERROR_MESSAGES[code] });
+    }
+    expect(mocks.generate).toHaveBeenCalledTimes(5);
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+
+  it.each(PRE_CLAIM_REFUSALS)("records nothing for a %s refusal of a new story's generation (the story is still saved)", async (code) => {
+    signedIn();
+    mocks.generate.mockRejectedValue(new StoryError(code));
+    // The same submission again replays the saved story and asks the service again.
+    mocks.findStoryIdByRequest.mockResolvedValue(STORY_ID);
+    for (let i = 0; i < 3; i += 1) {
+      expect(await createRedirect(createForm())).toBe(`/dashboard/stories/${STORY_ID}?notice=story-saved`);
+    }
+    expect(mocks.generate).toHaveBeenCalledTimes(3);
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+
+  it.each<StoryErrorCode>(["GENERATION_FAILED", "GENERATOR_BUSY"])("still records a run that failed with %s", async (code) => {
+    signedIn();
+    mocks.generate.mockRejectedValue(new StoryError(code));
+    await generateStoryAction(idleGenerate, generateForm({ operation: "outline" }));
+    await createRedirect(createForm());
+    expect(mocks.track.mock.calls).toEqual([
+      ["story_generation_failed", { userId: USER, properties: { operation: "outline", reason: code } }],
+      ["story_generation_failed", { userId: USER, properties: { operation: "story", reason: code } }],
+    ]);
   });
 
   it("records each new generation with its operation", async () => {

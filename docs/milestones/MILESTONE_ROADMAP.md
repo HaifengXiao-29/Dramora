@@ -182,10 +182,13 @@ Do not unnecessarily lock the product to a specific video/audio provider.
 
 ## M8 — Product Polish / SEO / Analytics
 
-Status: COMPLETE — password reset, onboarding guide, UX/accessibility fixes,
-first-party analytics (event catalog, funnel view, cookieless aggregate visits),
-PII-free error logging, SEO infrastructure and public tool pages. No
-third-party analytics or monitoring provider (needs product-owner approval).
+Status: COMPLETE (commit d52a085) — password reset, onboarding guide,
+UX/accessibility fixes, first-party analytics (event catalog, funnel view,
+cookieless aggregate visits), structured server-error logging (one
+`request.error` line with the message truncated and emails redacted; Next.js
+also prints the full error to stderr, so runtime logs are not PII-free), SEO
+infrastructure and public tool pages. No third-party analytics or monitoring
+provider (needs product-owner approval).
 
 Specification:
 
@@ -211,6 +214,28 @@ Do not introduce major new product capabilities.
 ---
 
 ## M9 — Production Hardening
+
+Status: COMPLETE (commit: pending) — server-side rate limits (auth throttles,
+per-user AI quotas, content and edit limits), database hardening (explicit
+service-role grants, length bounds, per-user row caps, anonymous-session guard,
+schema-wide privilege tests), Stripe test/live mode separation
+(`STRIPE_EXPECTED_MODE`, `livemode` on stored billing rows), a maintenance cron
+that settles interrupted AI runs and pending refunds across users
+(`CRON_SECRET`), ops views, redacted structured logging with a `config.status`
+startup line, security headers/CSP, a pull-request CI workflow, a rewritten
+`.env.example` and the production checklist (`docs/PRODUCTION_CHECKLIST.md`).
+A final security review was done and its fixes landed: email confirmation
+never leaves the browser signed in (users sign in after confirming), sign-up
+answers Supabase's email-send limit exactly like a sent confirmation, AI output
+strings must be storable (schemas v2) and results the database refuses count
+toward the failure budget, story snapshots are size-checked before saving, and
+refusals that started nothing record no analytics (a cutover against M8 data),
+with a per-user daily cap on stored events. The review added two
+product-owner decisions: analytics retention and an optional cleanup of
+unconfirmed users (checklist §11). Nothing has been deployed. Live Stripe mode, production email (SMTP) and
+database backups/PITR are not verified: backups depend on the Supabase plan and
+must be checked in the Supabase dashboard. The 15-minute cron schedule needs a
+Vercel plan that allows it (product-owner decision).
 
 Specification:
 
@@ -240,6 +265,8 @@ Production deployment itself requires explicit Product Owner authorization.
 ---
 
 ## M10 — Launch / Growth Infrastructure
+
+Status: NOT STARTED
 
 Specification:
 

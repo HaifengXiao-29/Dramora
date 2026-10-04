@@ -23,6 +23,20 @@ export type AnalyzeFormState = FormState<AnalyzeFormField> & {
   retryable?: boolean;
 };
 
+/**
+ * Refusals by the per-user limits: nothing was claimed or charged, and
+ * resubmitting right away would only be refused again.
+ */
+const NOT_RETRYABLE: readonly AnalyzerErrorCode[] = ["RUNNING_LIMIT", "FAILURE_LIMIT", "ATTEMPT_LIMIT"];
+
+/**
+ * Refusals that started nothing — no run claimed (or the claim undone at
+ * once), nothing charged, no AI call — so they record no analytics: a client
+ * resubmitting them can't write rows. INSUFFICIENT_CREDITS is still recorded
+ * (a funnel signal); each one used an attempt, so the hourly limit bounds it.
+ */
+const PRE_CLAIM: readonly AnalyzerErrorCode[] = ["ANALYZER_UNAVAILABLE", ...NOT_RETRYABLE];
+
 function readForm(formData: FormData) {
   return {
     requestId: getFormString(formData, "requestId"),
@@ -34,7 +48,7 @@ function readForm(formData: FormData) {
   };
 }
 
-/** Analytics for a new (not replayed) analysis: started, then completed or failed. No content. */
+/** Analytics for a new (not replayed, not refused) analysis: started, then completed or failed. No content. */
 async function trackAnalysis(
   userId: string,
   input: { sourceKind: string; projectId: string | null },
@@ -87,11 +101,13 @@ export async function analyzeDrama(_prev: AnalyzeFormState, formData: FormData):
     analysisId = outcome.analysisId;
     if (!outcome.replayed) await trackAnalysis(context.user.id, input, null);
   } catch (error) {
-    await trackAnalysis(context.user.id, input, isAnalyzerError(error) ? error.code : "INTERNAL");
+    if (!(isAnalyzerError(error) && PRE_CLAIM.includes(error.code))) {
+      await trackAnalysis(context.user.id, input, isAnalyzerError(error) ? error.code : "INTERNAL");
+    }
     // Credits changed (charged and refunded) or not; either way refresh the balance shown.
     revalidatePath("/dashboard", "layout");
     if (isAnalyzerError(error)) {
-      return { status: "error", message: error.message, values: echo, retryable: error.code !== "ANALYSIS_IN_PROGRESS" };
+      return { status: "error", message: error.message, values: echo, retryable: !NOT_RETRYABLE.includes(error.code) };
     }
     logger.error("analyzer.action_failed", { userId: context.user.id, error });
     return { status: "error", message: ANALYZER_ERROR_MESSAGES.ANALYSIS_FAILED, values: echo, retryable: true };

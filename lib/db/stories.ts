@@ -4,6 +4,7 @@ import { cache } from "react";
 
 import { parseStoryContent, type StoryContent } from "@/lib/ai/schemas/story";
 import { requireUser } from "@/lib/auth/session";
+import { USER_ROW_LIMIT_HINTS } from "@/lib/config/limits";
 import { STORY_LIST_PAGE_SIZE, STORY_VERSION_HISTORY_LIMIT, type StoryOperation } from "@/lib/config/stories";
 import { AppError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
@@ -154,6 +155,13 @@ function toVersion(row: VersionRow): StoryVersionSummary {
   };
 }
 
+/**
+ * Hint of the error the database raises when a user already has the maximum
+ * number of stories (stories_enforce_user_limit,
+ * supabase/migrations/20261009120000_hardening.sql; lib/config/limits.ts).
+ */
+export const STORY_LIMIT_HINT = USER_ROW_LIMIT_HINTS.stories;
+
 function databaseError(operation: string, error: unknown, context: Record<string, unknown>): AppError {
   logger.error(`stories.${operation}_failed`, { ...context, error });
   return new AppError("DATABASE", { cause: error });
@@ -273,12 +281,38 @@ function briefColumns(input: StoryBriefInput) {
   };
 }
 
+type UserContext = Awaited<ReturnType<typeof requireUser>>;
+
+/** The id of the story this user created with `requestId`, if any. */
+async function storyIdByRequest({ supabase, user }: UserContext, requestId: string): Promise<string | null> {
+  const { data, error } = await supabase
+    .from("stories")
+    .select("id")
+    .eq("user_id", user.id)
+    .eq("request_id", requestId)
+    // Read again after this request's own writes (the create, the limit counter): never memoized.
+    .abortSignal(new AbortController().signal)
+    .maybeSingle();
+  if (error) throw databaseError("create_lookup", error, { userId: user.id });
+  return data?.id ?? null;
+}
+
+/**
+ * The story an earlier submission of the create form (same, validated
+ * requestId) created, if any — a replay gets it back without creating or
+ * counting anything. Null when no submission with this id created one.
+ */
+export async function findStoryIdByRequest(input: Pick<CreateStoryInput, "requestId">): Promise<string | null> {
+  return storyIdByRequest(await requireUser(), input.requestId);
+}
+
 /**
  * Creates the user's story from a brief. Idempotent per requestId: a retried
  * or double-submitted form gets the same story back.
  */
 export async function createStory(input: CreateStoryInput): Promise<{ id: string; created: boolean }> {
-  const { supabase, user } = await requireUser();
+  const context = await requireUser();
+  const { supabase, user } = context;
 
   const { data, error } = await supabase
     .from("stories")
@@ -290,14 +324,13 @@ export async function createStory(input: CreateStoryInput): Promise<{ id: string
 
   if (error.code === "23505") {
     // Same submission again: return the story it created.
-    const { data: existing, error: lookupError } = await supabase
-      .from("stories")
-      .select("id")
-      .eq("user_id", user.id)
-      .eq("request_id", input.requestId)
-      .maybeSingle();
-    if (lookupError) throw databaseError("create_lookup", lookupError, { userId: user.id });
-    if (existing) return { id: existing.id, created: false };
+    const existing = await storyIdByRequest(context, input.requestId);
+    if (existing) return { id: existing, created: false };
+  }
+  if (error.hint === STORY_LIMIT_HINT) {
+    // The user is at the cap (stories_enforce_user_limit): expected, not a server failure.
+    logger.warn("stories.limit_reached", { userId: user.id });
+    throw new AppError("STORY_LIMIT", { cause: error });
   }
   throw databaseError("create", error, { userId: user.id });
 }

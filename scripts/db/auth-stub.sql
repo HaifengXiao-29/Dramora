@@ -34,9 +34,34 @@ $$;
 
 grant execute on function auth.uid() to anon, authenticated, service_role;
 
--- Supabase grants broad table privileges by default; migrations must narrow
--- them explicitly. Reproduce that here so the tests exercise those revokes.
+-- Mirrors Supabase's auth.jwt(): the request JWT's claims (e.g. is_anonymous,
+-- read by the anonymous-session guard policies).
+create function auth.jwt()
+returns jsonb
+language sql
+stable
+as $$
+  select coalesce(
+    nullif(current_setting('request.jwt.claim', true), ''),
+    nullif(current_setting('request.jwt.claims', true), '')
+  )::jsonb
+$$;
+
+grant execute on function auth.jwt() to anon, authenticated, service_role;
+
+-- Supabase's default privileges for objects `postgres` creates in public give
+-- the API roles everything: ALL on tables (and views), ALL (USAGE, SELECT,
+-- UPDATE) on sequences and EXECUTE on functions. Reproduce them for anon and
+-- authenticated, so the suites exercise every revoke the migrations must make
+-- (scripts/db/privileges-test.sql checks the result schema-wide).
+--
+-- service_role deliberately gets NO default privileges here: a hosted project
+-- with "Default privileges for new entities" turned off gives it none either,
+-- so every privilege the server needs must be granted by a migration. The
+-- suites run as service_role and fail on any grant a migration forgot.
 alter default privileges in schema public
-  grant all on tables to anon, authenticated, service_role;
+  grant all on tables to anon, authenticated;
 alter default privileges in schema public
-  grant all on functions to anon, authenticated, service_role;
+  grant all on sequences to anon, authenticated;
+alter default privileges in schema public
+  grant all on functions to anon, authenticated;

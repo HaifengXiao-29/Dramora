@@ -9,9 +9,11 @@ vi.mock("@/lib/logger", () => ({
 
 import type { AIErrorCode } from "@/lib/ai/errors";
 import { AI_OPERATIONS } from "@/lib/ai/operations";
+import { repositoryError } from "@/lib/ai/paid-operation";
 import { EPISODE_SYSTEM_PROMPT, buildEpisodeScriptPrompt, buildScenePrompt } from "@/lib/ai/prompts/episode";
 import type { StructuredRequest, StructuredResponse } from "@/lib/ai/provider";
 import {
+  SCREENPLAY_MAX,
   episodeScriptSchema,
   parseEpisodeScript,
   parseSceneRegeneration,
@@ -21,12 +23,14 @@ import {
   type ScriptLine,
 } from "@/lib/ai/schemas/episode";
 import type { StoryContent } from "@/lib/ai/schemas/story";
+import { STORABLE_TEXT_MESSAGE } from "@/lib/ai/schemas/text";
 import { CREDIT_COSTS } from "@/lib/config/credits";
 import { EPISODE_GENERATION_STALE_AFTER_MS, EPISODE_LIMITS, episodeOperationCost } from "@/lib/config/episodes";
+import { RATE_LIMITS } from "@/lib/config/rate-limits";
 import { CreditError } from "@/lib/credits/errors";
 import type { deductCredits, refundCredits } from "@/lib/credits/service";
 import type { CreditOperationResult } from "@/lib/credits/types";
-import { EpisodeError, type EpisodeErrorCode } from "@/lib/episodes/errors";
+import { EPISODE_ERROR_MESSAGES, EpisodeError, type EpisodeErrorCode } from "@/lib/episodes/errors";
 import {
   EPISODE_BUSY,
   EPISODE_FULL,
@@ -46,6 +50,7 @@ import { toStoryBrief } from "@/lib/stories/service";
 import type { Json } from "@/types/database";
 import {
   FakeAIProvider,
+  createFakeQuota,
   sampleEpisodeOutline,
   sampleEpisodeScript,
   sampleScene,
@@ -255,6 +260,8 @@ function createFakeStore(now: () => Date) {
         error_code: failure.errorCode,
         credits_refunded: failure.refunded,
         latency_ms: failure.latencyMs ?? null,
+        input_tokens: failure.inputTokens ?? null,
+        output_tokens: failure.outputTokens ?? null,
         updated_at: stamp(),
       });
       return true;
@@ -272,6 +279,18 @@ function createFakeStore(now: () => Date) {
               (row.status === "failed" && !row.credits_refunded)),
         )
         .map(view),
+    ),
+    countProcessing: vi.fn<EpisodeRepository["countProcessing"]>(async (userId, since, cap) =>
+      Math.min(
+        cap,
+        [...versions.values()].filter(
+          (row) =>
+            row.user_id === userId &&
+            row.status === "processing" &&
+            row.kind !== "edit" &&
+            new Date(row.updated_at).getTime() >= since.getTime(),
+        ).length,
+      ),
     ),
   } satisfies EpisodeRepository;
 
@@ -470,15 +489,25 @@ function setup(options: { balance?: number; provider?: HookedProvider | null } =
   const provider = options.provider === undefined ? new HookedProvider() : options.provider;
   const store = createFakeStore(now);
   const credits = createFakeCredits(options.balance ?? BALANCE);
+  // Running runs: this user's processing script changes (not stale) plus runs of the other tools.
+  const running = { other: 0 };
+  const { quota, limiter } = createFakeQuota({
+    countRunning: async (userId, cap) =>
+      Math.min(
+        cap,
+        running.other + (await store.repo.countProcessing(userId, new Date(clock.time - EPISODE_GENERATION_STALE_AFTER_MS), cap)),
+      ),
+  });
   const service = createEpisodeService({
     provider: () => provider,
     repo: store.repo,
     stories: store.storyRepo,
     deductCredits: credits.deduct,
     refundCredits: credits.refund,
+    quota,
     now,
   });
-  return { service, provider: provider as HookedProvider, store, credits, clock };
+  return { service, provider: provider as HookedProvider, store, credits, clock, limiter, running };
 }
 
 async function expectEpisodeError(promise: Promise<unknown>, code: EpisodeErrorCode) {
@@ -691,7 +720,9 @@ describe("generate — episode script", () => {
 
     expect(outcome.status).toBe("completed");
     expect(provider.requests).toHaveLength(2);
-    expect(provider.requests[1].prompt).toBe(provider.requests[0].prompt);
+    // The retry is the same prompt plus a note naming what was wrong (paths and rules, no content).
+    expect(provider.requests[1].prompt.startsWith(`${provider.requests[0].prompt}\n\n`)).toBe(true);
+    expect(provider.requests[1].prompt).toContain("scenes[2].number: Scenes must be numbered in order.");
     expect(store.versions.get(outcome.versionId)).toMatchObject({
       content: sampleEpisodeScript(3),
       input_tokens: 2400,
@@ -699,7 +730,10 @@ describe("generate — episode script", () => {
     });
     expect(credits.deduct).toHaveBeenCalledTimes(1);
     expect(credits.refund).not.toHaveBeenCalled();
-    expect(logger.warn).toHaveBeenCalledWith("episodes.invalid_output", { attempt: 1, issues: ["scenes.2.number"] });
+    expect(logger.warn).toHaveBeenCalledWith(
+      "episodes.invalid_output",
+      expect.objectContaining({ attempt: 1, issues: ["scenes[2].number"] }),
+    );
   });
 
   it("refunds a script that is invalid twice (dialogue without a speaker, then too few scenes)", async () => {
@@ -731,8 +765,14 @@ describe("generate — episode script", () => {
     });
     expect(store.currentOf(story.id)).toBeNull();
     expect(credits.balance(USER)).toBe(BALANCE);
-    expect(logger.warn).toHaveBeenCalledWith("episodes.invalid_output", { attempt: 1, issues: ["scenes.0.lines.1.character"] });
-    expect(logger.warn).toHaveBeenCalledWith("episodes.invalid_output", { attempt: 2, issues: expect.arrayContaining(["scenes"]) });
+    expect(logger.warn).toHaveBeenCalledWith(
+      "episodes.invalid_output",
+      expect.objectContaining({ attempt: 1, issues: ["scenes[0].lines[1].character"] }),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      "episodes.invalid_output",
+      expect.objectContaining({ attempt: 2, issues: expect.arrayContaining(["scenes"]) }),
+    );
   });
 
   it("refunds a script whose screenplay would be too long to store (both attempts)", async () => {
@@ -751,7 +791,14 @@ describe("generate — episode script", () => {
     expect(store.repo.markCompleted).not.toHaveBeenCalled();
     expect(store.currentOf(story.id)).toBe(base.id);
     expect(credits.balance(USER)).toBe(BALANCE);
-    expect(logger.warn).toHaveBeenCalledWith("episodes.invalid_output", { attempt: 2, issues: ["scenes"] });
+    expect(logger.warn).toHaveBeenCalledWith(
+      "episodes.invalid_output",
+      expect.objectContaining({ attempt: 2, issues: ["scenes"] }),
+    );
+    // The retry is told the limit and how long the screenplay came out.
+    expect(provider.requests[1].prompt).toContain(
+      `- scenes: The script is too long: its screenplay would have ${renderScreenplay(tooLong).length} characters, at most ${SCREENPLAY_MAX}.`,
+    );
   });
 
   it("writes the outline's last episode (and any other in it)", async () => {
@@ -934,8 +981,14 @@ describe("generate — scene regeneration", () => {
     expect(credits.refundedReferences()).toEqual([`episode:${failed.id}`]);
     expect(store.currentOf(story.id)).toBe(v1.id);
     expect(credits.balance(USER)).toBe(BALANCE);
-    expect(logger.warn).toHaveBeenCalledWith("episodes.invalid_output", { attempt: 1, issues: ["scene.number"] });
-    expect(logger.warn).toHaveBeenCalledWith("episodes.invalid_output", { attempt: 2, issues: ["scene.lines.0.character"] });
+    expect(logger.warn).toHaveBeenCalledWith(
+      "episodes.invalid_output",
+      expect.objectContaining({ attempt: 1, issues: ["scene.number"] }),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      "episodes.invalid_output",
+      expect.objectContaining({ attempt: 2, issues: ["scene.lines[0].character"] }),
+    );
   });
 
   it("retries, then refunds, a scene that would make the whole script too long", async () => {
@@ -954,8 +1007,22 @@ describe("generate — scene regeneration", () => {
     expect(store.repo.markCompleted).not.toHaveBeenCalled();
     expect(store.currentOf(story.id)).toBe(v1.id);
     expect(credits.balance(USER)).toBe(BALANCE);
-    expect(logger.warn).toHaveBeenCalledWith("episodes.invalid_output", { attempt: 1, issues: ["scenes"] });
-    expect(logger.warn).toHaveBeenCalledWith("episodes.invalid_output", { attempt: 2, issues: ["scenes"] });
+    // Pathed against what the model wrote ({ scene }), not the whole script.
+    expect(logger.warn).toHaveBeenCalledWith(
+      "episodes.invalid_output",
+      expect.objectContaining({ attempt: 1, issues: ["scene"] }),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      "episodes.invalid_output",
+      expect.objectContaining({ attempt: 2, issues: ["scene"] }),
+    );
+    // The retry is told which constraint the scene broke, and by how much.
+    const merged = { ...current, scenes: current.scenes.map((scene) => (scene.number === 2 ? longScene(2) : scene)) };
+    const length = renderScreenplay(merged).length;
+    expect(provider.requests[1].prompt).toContain(
+      `- scene: Too long for the episode: with this scene its screenplay would have ${length} characters, at most ${SCREENPLAY_MAX}. Shorten the scene by at least ${length - SCREENPLAY_MAX} characters.`,
+    );
+    expect(provider.requests[1].prompt).not.toContain("- scenes");
   });
 
   it("saves the retry when only the first scene was too long (charged once)", async () => {
@@ -1365,6 +1432,88 @@ describe("generate — failures after charging are refunded", () => {
     await service.settleUnfinished(USER);
     expect(row).toMatchObject({ status: "failed", error_code: "INTERRUPTED", credits_refunded: true });
     expect(credits.balance(USER)).toBe(BALANCE);
+  });
+});
+
+describe("generate — output the database can't store", () => {
+  /** The sample script with `bad` in a line of dialogue (as JSON's \u escapes can carry it). */
+  const unstorableScript = (bad: string) => {
+    const script = sampleEpisodeScript(3);
+    script.scenes[1].lines[1].text = `You signed it${bad} after she died.`;
+    return script;
+  };
+
+  it.each([
+    ["U+0000", "\u0000"],
+    ["a lone surrogate", "\ud800"],
+  ])("fails a script containing %s as INVALID_OUTPUT after the retry: refunded, counted, nothing saved", async (_name, bad) => {
+    const { service, provider, store, credits, limiter } = setup();
+    const story = store.seedStory();
+    provider.respondWith(unstorableScript(bad)).respondWith(unstorableScript(bad));
+
+    const error = await expectEpisodeError(service.generate(store.generation(story)), "GENERATION_FAILED");
+
+    expect(error.message).toBe(EPISODE_ERROR_MESSAGES.GENERATION_FAILED);
+    expect(provider.requests).toHaveLength(2);
+    expect(provider.requests[1].prompt).toContain(`- scenes[1].lines[1].text: ${STORABLE_TEXT_MESSAGE}`);
+    expect(store.repo.markCompleted).not.toHaveBeenCalled();
+    expect([...store.versions.values()]).toEqual([
+      expect.objectContaining({ status: "failed", error_code: "INVALID_OUTPUT", credits_refunded: true, content: null, script_text: null }),
+    ]);
+    expect(store.currentOf(story.id)).toBeNull();
+    expect(credits.balance(USER)).toBe(BALANCE);
+    expect(limiter.used("aiFailures", USER)).toBe(1);
+  });
+
+  it("fails a regenerated scene containing U+0000 the same way, pathed at the scene the model wrote", async () => {
+    const { service, provider, store, credits, limiter } = setup();
+    const { story, version: base } = store.seedScripted();
+    const scene = { ...sampleScene(2), audioDirection: "Low foghorn\u0000" };
+    provider.respondWith({ scene }).respondWith({ scene });
+
+    await expectEpisodeError(service.generate(store.generation(story, { operation: "scene", target: 2 })), "GENERATION_FAILED");
+
+    expect(provider.requests[1].prompt).toContain(`- scene.audioDirection: ${STORABLE_TEXT_MESSAGE}`);
+    expect(store.repo.markCompleted).not.toHaveBeenCalled();
+    const failed = [...store.versions.values()].find((row) => row.id !== base.id)!;
+    expect(failed).toMatchObject({ status: "failed", error_code: "INVALID_OUTPUT", credits_refunded: true });
+    expect(store.currentOf(story.id)).toBe(base.id);
+    expect(credits.balance(USER)).toBe(BALANCE);
+    expect(limiter.used("aiFailures", USER)).toBe(1);
+  });
+
+  it.each(["22P05", "22P02", "PGRST102", "22001", "23514"])(
+    "refunds a result the database refused (%s) as SAVE_FAILED, and counts it toward the failure budget",
+    async (code) => {
+      const { service, provider, store, credits, limiter } = setup();
+      const story = store.seedStory();
+      provider.respondWith(sampleEpisodeScript());
+      store.repo.markCompleted.mockRejectedValueOnce(repositoryError(`episode repository markCompleted failed: ${code} refused`, code));
+
+      const error = await expectEpisodeError(service.generate(store.generation(story)), "GENERATION_FAILED");
+
+      expect(error.message).toBe(EPISODE_ERROR_MESSAGES.GENERATION_FAILED);
+      expect([...store.versions.values()][0]).toMatchObject({ status: "failed", error_code: "SAVE_FAILED", credits_refunded: true });
+      expect(store.currentOf(story.id)).toBeNull();
+      expect(credits.balance(USER)).toBe(BALANCE);
+      expect(limiter.used("aiFailures", USER)).toBe(1);
+    },
+  );
+
+  it.each([
+    ["an outage", () => repositoryError("episode repository markCompleted failed: 57014 canceling statement due to statement timeout", "57014")],
+    ["a network failure", () => new TypeError("fetch failed")],
+  ])("refunds a save that failed because of %s, without counting it", async (_name, saveError) => {
+    const { service, provider, store, credits, limiter } = setup();
+    const story = store.seedStory();
+    provider.respondWith(sampleEpisodeScript());
+    store.repo.markCompleted.mockRejectedValueOnce(saveError());
+
+    await expectEpisodeError(service.generate(store.generation(story)), "GENERATION_FAILED");
+
+    expect([...store.versions.values()][0]).toMatchObject({ status: "failed", error_code: "SAVE_FAILED", credits_refunded: true });
+    expect(credits.balance(USER)).toBe(BALANCE);
+    expect(limiter.used("aiFailures", USER)).toBe(0);
   });
 });
 
@@ -1786,6 +1935,186 @@ describe("saveEdit", () => {
 
     expect(store.repo.claimVersion).not.toHaveBeenCalled();
     expect(loggedEvents("error")).toContain("episodes.base_version_invalid");
+  });
+});
+
+describe("per-user limits", () => {
+  it("refuses a script change while the user has the maximum running (any tool), before claiming or charging", async () => {
+    const { service, store, provider, credits, running } = setup();
+    const story = store.seedStory();
+    running.other = RATE_LIMITS.aiInFlight.limit;
+
+    const error = await expectEpisodeError(service.generate(store.generation(story)), "RUNNING_LIMIT");
+
+    expect(error.message).toBe(EPISODE_ERROR_MESSAGES.RUNNING_LIMIT);
+    expect(store.repo.claimVersion).not.toHaveBeenCalled();
+    expect(provider.requests).toHaveLength(0);
+    expect(credits.deduct).not.toHaveBeenCalled();
+  });
+
+  it("counts the user's other running script changes, but not edits", async () => {
+    const { service, store, provider, running } = setup();
+    running.other = RATE_LIMITS.aiInFlight.limit - 2;
+    const { story, episode } = store.seedScripted({ episodeNumber: 5 });
+    store.seedVersion(episode, { status: "processing", kind: "edit" });
+    store.seedVersion(store.seedEpisode(story, 6), { status: "processing", kind: "episode" });
+
+    // One slot left: the edit doesn't take it.
+    provider.respondWith(sampleEpisodeScript(3));
+    await expect(service.generate(store.generation(store.seedStory()))).resolves.toMatchObject({ status: "completed" });
+
+    store.seedVersion(store.seedEpisode(story, 7), { status: "processing", kind: "scene" });
+    await expectEpisodeError(service.generate(store.generation(store.seedStory())), "RUNNING_LIMIT");
+  });
+
+  it("holds the running limit under a burst: claims past it are undone uncharged", async () => {
+    const { service, store, provider, credits, running } = setup();
+    running.other = RATE_LIMITS.aiInFlight.limit - 1;
+    provider.latencyMs = 20;
+    const story = store.seedStory();
+
+    const results = await Promise.allSettled([
+      service.generate(store.generation(story, { episodeNumber: 1 })),
+      service.generate(store.generation(story, { episodeNumber: 2 })),
+    ]);
+
+    expect(results.map((result) => (result.status === "rejected" ? result.reason.code : "ok"))).toEqual(["RUNNING_LIMIT", "RUNNING_LIMIT"]);
+    expect(store.versions.size).toBe(0);
+    expect(credits.deduct).not.toHaveBeenCalled();
+    expect(provider.requests).toHaveLength(0);
+  });
+
+  it("refuses when today's failure budget or the hourly attempt limit is used up; nothing is claimed", async () => {
+    for (const [limit, code] of [
+      ["aiFailures", "FAILURE_LIMIT"],
+      ["aiAttempts", "ATTEMPT_LIMIT"],
+    ] as const) {
+      const { service, store, provider, credits, limiter } = setup();
+      limiter.setUsed(limit, USER, RATE_LIMITS[limit].limit);
+
+      await expectEpisodeError(service.generate(store.generation(store.seedStory())), code);
+
+      expect(store.versions.size).toBe(0);
+      expect(provider.requests).toHaveLength(0);
+      expect(credits.deduct).not.toHaveBeenCalled();
+    }
+  });
+
+  it("still replays a submitted change when the limits are used up", async () => {
+    const { service, store, provider, credits, limiter, running } = setup();
+    const story = store.seedStory();
+    const input = store.generation(story);
+    provider.respondWith(sampleEpisodeScript(3));
+    const first = await service.generate(input);
+    limiter.setUsed("aiAttempts", USER, RATE_LIMITS.aiAttempts.limit).setUsed("aiFailures", USER, RATE_LIMITS.aiFailures.limit);
+    running.other = RATE_LIMITS.aiInFlight.limit;
+
+    await expect(service.generate({ ...input })).resolves.toMatchObject({ versionId: first.versionId, replayed: true });
+    expect(credits.deduct).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["RUNNING_LIMIT", "ATTEMPT_LIMIT", "FAILURE_LIMIT"] as const)(
+    "replays a twin submission claimed after this one's replay check instead of refusing it (%s)",
+    async (code) => {
+      const { service, store, provider, credits, limiter, running } = setup();
+      const story = store.seedStory();
+      const input = store.generation(story);
+      // The twin (same requestId: another tab, a network retry) created the
+      // episode and claimed right after this request's replay check, taking the
+      // last slot or attempt.
+      store.repo.findByRequest.mockResolvedValueOnce(null);
+      const twin = store.seedVersion(store.seedEpisode(story, 3), { status: "processing", request_id: input.requestId });
+      if (code === "RUNNING_LIMIT") running.other = RATE_LIMITS.aiInFlight.limit - 1;
+      if (code === "ATTEMPT_LIMIT") limiter.setUsed("aiAttempts", USER, RATE_LIMITS.aiAttempts.limit);
+      if (code === "FAILURE_LIMIT") limiter.setUsed("aiFailures", USER, RATE_LIMITS.aiFailures.limit);
+
+      await expect(service.generate(input)).resolves.toEqual({
+        versionId: twin.id,
+        episodeId: twin.episode_id,
+        status: "processing",
+        replayed: true,
+      });
+
+      expect(logger.warn).toHaveBeenCalledWith("ai_quota.refused", { userId: USER, reason: code });
+      expect(store.repo.claimVersion).not.toHaveBeenCalled();
+      expect(store.versions.size).toBe(1);
+      expect(credits.deduct).not.toHaveBeenCalled();
+      expect(provider.requests).toHaveLength(0);
+    },
+  );
+
+  it("replays a twin edit that used the last free edit after this one's replay check", async () => {
+    const { service, store, limiter } = setup();
+    const { story, episode } = store.seedScripted();
+    const input = store.edit(story);
+    store.repo.findByRequest.mockResolvedValueOnce(null);
+    const twin = store.seedVersion(episode, { status: "processing", kind: "edit", request_id: input.requestId });
+    limiter.setUsed("episodeEdits", USER, RATE_LIMITS.episodeEdits.limit);
+
+    await expect(service.saveEdit(input)).resolves.toEqual({
+      versionId: twin.id,
+      episodeId: episode.id,
+      status: "processing",
+      replayed: true,
+    });
+
+    expect(logger.warn).toHaveBeenCalledWith("ai_quota.refused", { userId: USER, reason: "EDIT_LIMIT" });
+    expect(store.repo.claimVersion).not.toHaveBeenCalled();
+  });
+
+  it("uses the failure budget for a run that timed out, and stores what an invalid script cost", async () => {
+    const { service, store, provider, limiter } = setup();
+    provider.failWith("TIMEOUT");
+    await expectEpisodeError(service.generate(store.generation(store.seedStory())), "GENERATION_FAILED");
+    expect(limiter.used("aiFailures", USER)).toBe(1);
+
+    provider.respondWith({}).respondWith({});
+    await expectEpisodeError(service.generate(store.generation(store.seedStory())), "GENERATION_FAILED");
+    expect(limiter.used("aiFailures", USER)).toBe(2);
+    const failed = [...store.versions.values()].filter((row) => row.status === "failed");
+    expect(failed.map((row) => [row.error_code, row.input_tokens, row.output_tokens])).toEqual([
+      ["TIMEOUT", null, null],
+      ["INVALID_OUTPUT", 2400, 1800],
+    ]);
+  });
+
+  it("limits free edits per day: refused before claiming once used up, and a replay still replays", async () => {
+    const { service, store, limiter } = setup();
+    const { story } = store.seedScripted();
+    limiter.limits.episodeEdits = 1;
+    const input = store.edit(story, { scriptText: "First text." });
+
+    const first = await service.saveEdit(input);
+    expect(limiter.used("episodeEdits", USER)).toBe(1);
+
+    // The same edit again replays (not refused, not counted).
+    await expect(service.saveEdit({ ...input })).resolves.toMatchObject({ versionId: first.versionId, replayed: true });
+
+    const error = await expectEpisodeError(
+      service.saveEdit(store.edit(story, { scriptText: "Second text.", baseVersionId: first.versionId })),
+      "EDIT_LIMIT",
+    );
+    expect(error.message).toBe(EPISODE_ERROR_MESSAGES.EDIT_LIMIT);
+    expect(store.repo.claimVersion).toHaveBeenCalledTimes(1);
+    expect(limiter.used("episodeEdits", USER)).toBe(1);
+  });
+
+  it("doesn't count an edit that changes nothing", async () => {
+    const { service, store, limiter } = setup();
+    const { story, version } = store.seedScripted();
+
+    await expectEpisodeError(service.saveEdit(store.edit(story, { scriptText: version.script_text ?? "" })), "NO_CHANGES");
+
+    expect(limiter.used("episodeEdits", USER)).toBe(0);
+  });
+
+  it("doesn't use the AI limits for edits", async () => {
+    const { service, store, limiter, running } = setup();
+    const { story } = store.seedScripted();
+    limiter.setUsed("aiAttempts", USER, RATE_LIMITS.aiAttempts.limit).setUsed("aiFailures", USER, RATE_LIMITS.aiFailures.limit);
+    running.other = RATE_LIMITS.aiInFlight.limit;
+
+    await expect(service.saveEdit(store.edit(story))).resolves.toMatchObject({ status: "completed" });
   });
 });
 

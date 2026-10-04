@@ -8,7 +8,8 @@ import { ERROR_MESSAGES } from "@/lib/errors";
  * messages never reach users.
  */
 export const PASSWORD_RESET_MESSAGES = {
-  RATE_LIMITED: "Too many attempts. Please wait a moment and try again.",
+  /** Limits that are the same for every address (per client, or Supabase's own). */
+  RATE_LIMITED: "Too many requests. Please try again later.",
   INVALID_EMAIL: "Enter a valid email address.",
   LINK_EXPIRED: "Your password reset link has expired. Request a new one to continue.",
   SAME_PASSWORD: "Choose a password that's different from your current one.",
@@ -17,8 +18,9 @@ export const PASSWORD_RESET_MESSAGES = {
 
 /**
  * Shown for every accepted reset request — whether or not the account exists,
- * and whether or not Supabase actually sent an email — so the form can't be
- * used to find out which addresses have accounts.
+ * whether or not Supabase actually sent an email, and when the per-address
+ * limit held the email back — so the form can't be used to find out which
+ * addresses have accounts.
  */
 export function resetEmailSentMessage(email: string): string {
   return (
@@ -39,7 +41,10 @@ type AuthErrorLike = Pick<AuthError, "code">;
  */
 export function resetRequestErrorMessage(error: AuthErrorLike): string | null {
   switch (error.code) {
-    // Per-IP request limit, applied before any account lookup.
+    // Supabase's per-IP request limit, applied before any account lookup. All
+    // auth calls come from this server, so it counts the server's IP (every
+    // user together): the app's own per-client limit (lib/auth/throttle.ts)
+    // is what stops a single client.
     case "over_request_rate_limit":
       return PASSWORD_RESET_MESSAGES.RATE_LIMITED;
     // The address itself was refused (format/domain), before any lookup.

@@ -5,13 +5,14 @@ import type { z } from "zod";
 import { getAIProvider } from "@/lib/ai";
 import { isAIError } from "@/lib/ai/errors";
 import { AI_OPERATIONS, type AIOperationConfig } from "@/lib/ai/operations";
-import { createSettlement, generateValidated } from "@/lib/ai/paid-operation";
+import { createSettlement, generateValidated, type AIQuota } from "@/lib/ai/paid-operation";
 import { EPISODE_SYSTEM_PROMPT, buildEpisodeScriptPrompt, buildScenePrompt } from "@/lib/ai/prompts/episode";
 import type { AIProvider } from "@/lib/ai/provider";
+import { getAIQuota } from "@/lib/ai/quota";
 import {
   episodeScriptSchema,
   parseEpisodeScript,
-  parseSceneRegeneration,
+  parseSceneInScript,
   parseStoredEpisodeScript,
   sceneRegenerationSchema,
   type EpisodeScript,
@@ -42,6 +43,9 @@ import type { Json } from "@/types/database";
  *   load the story, its outline and the episode (the user's own, server-side)
  *     → check it fits (the outline has the episode, a scene exists, the
  *       page wasn't stale) — nothing is charged otherwise
+ *     → per-user limits (runs at once, failures today, attempts per hour;
+ *       a replayed request never gets here) — refused before the claim,
+ *       unless a twin of the request was claimed meanwhile (it replays)
  *   claim (unique per user + requestId; one change per episode at a time)
  *     → deduct (reference "episode:{version id}", server-side cost)
  *     → generate (bounded retry, time budget) → validate → save the package
@@ -49,7 +53,8 @@ import type { Json } from "@/types/database";
  *       the database; earlier versions never change)
  *   on any failure → mark failed (guarded) → refund → mark refunded
  *
- * Edits of the screenplay text are free versions built on the current one.
+ * Edits of the screenplay text are free versions built on the current one
+ * (limited per user per day).
  * Interrupted changes and pending refunds are settled by settleUnfinished().
  */
 
@@ -90,6 +95,8 @@ export type EpisodeServiceDeps = {
   stories: Pick<StoryRepository, "findStory" | "findVersionContent">;
   deductCredits: typeof deductCredits;
   refundCredits: typeof refundCredits;
+  /** Per-user AI limits, and the daily limit of free edits (lib/ai/quota.ts in production). */
+  quota: AIQuota;
   now: () => Date;
 };
 
@@ -112,12 +119,12 @@ type GenerationPlan = {
   prompt: string;
   schema: z.ZodType;
   /** Validates the output and returns the episode's full new script. */
-  validate: (output: unknown) => z.ZodSafeParseResult<EpisodeScript> | z.ZodSafeParseResult<unknown>;
+  validate: (output: unknown) => z.ZodSafeParseResult<EpisodeScript>;
 };
 
 export function createEpisodeService(deps: EpisodeServiceDeps) {
   const { repo } = deps;
-  const { refund, settleFailure } = createSettlement({
+  const { refund, settleFailure, settleSaveFailure } = createSettlement({
     store: repo,
     refundCredits: deps.refundCredits,
     reference: creditReference,
@@ -127,6 +134,7 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
     logPrefix: "episodes",
     now: deps.now,
     chargeSettledAfterMs: EPISODE_GENERATION_STALE_AFTER_MS,
+    quota: deps.quota,
   });
 
   /** The story's current version (bible + outline), validated; null when it has none. */
@@ -163,10 +171,15 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
   ): Promise<void> {
     const now = await repo.findEpisode(userId, storyId, episodeNumber);
     if ((now?.current_version_id ?? null) === baseVersionId) return;
-    await repo.deleteUnstarted(claimedId).catch((error: unknown) => {
-      logger.error("episodes.delete_unstarted_failed", { versionId: claimedId, error });
-    });
+    await deleteUnstarted(claimedId);
     throw new EpisodeError("EPISODE_CHANGED");
+  }
+
+  /** Undoes a claim that never started (nothing was charged). */
+  async function deleteUnstarted(versionId: string): Promise<void> {
+    await repo.deleteUnstarted(versionId).catch((error: unknown) => {
+      logger.error("episodes.delete_unstarted_failed", { versionId, error });
+    });
   }
 
   async function replayed(userId: string, requestId: string): Promise<EpisodeOutcome | null> {
@@ -244,15 +257,18 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
         }),
         schema: sceneRegenerationSchema,
         // The scene must be valid on its own and the whole script with it (e.g. its length).
-        validate: (output) => {
-          const scene = parseSceneRegeneration(output, sceneNumber);
-          if (!scene.success) return scene;
-          return parseEpisodeScript({
-            ...current,
-            scenes: current.scenes.map((s) => (s.number === sceneNumber ? scene.data.scene : s)),
-          });
-        },
+        validate: (output) => parseSceneInScript(output, current, sceneNumber),
       };
+    }
+
+    // Per-user limits, before anything is written (not even the episode row).
+    const refusal = await deps.quota.admit(request.userId);
+    if (refusal) {
+      // A twin of this submission (another tab, a network retry) may have been
+      // claimed since the check above — and counted by admit(): replay it.
+      const twin = await replayed(request.userId, request.requestId);
+      if (twin) return twin;
+      throw new EpisodeError(refusal);
     }
 
     const target = await (episode ? Promise.resolve(episode) : repo.ensureEpisode(request.userId, story.id, number));
@@ -282,6 +298,12 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
       throw new EpisodeError(claimed === EPISODE_BUSY ? "GENERATION_IN_PROGRESS" : "GENERATION_FAILED");
     }
     await ensureStillCurrent(request.userId, story.id, number, request.baseVersionId, claimed.id);
+    // Concurrent requests may all have passed admit(); counted with this claim, the limit holds.
+    const overLimit = await deps.quota.confirm(request.userId);
+    if (overLimit) {
+      await deleteUnstarted(claimed.id);
+      throw new EpisodeError(overLimit);
+    }
 
     const versionId = claimed.id;
     const claimedAt = claimed.created_at;
@@ -296,9 +318,7 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
       });
     } catch (error) {
       if (isCreditError(error) && error.code === "INSUFFICIENT_CREDITS") {
-        await repo.deleteUnstarted(versionId).catch((deleteError: unknown) => {
-          logger.error("episodes.delete_unstarted_failed", { versionId, error: deleteError });
-        });
+        await deleteUnstarted(versionId);
         throw new EpisodeError("INSUFFICIENT_CREDITS");
       }
       logger.error("episodes.charge_failed", { versionId, error });
@@ -323,7 +343,8 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
     } catch (error) {
       const code: EpisodeFailureCode = isAIError(error) ? error.code : "INTERNAL";
       if (!isAIError(error)) logger.error("episodes.generate_crashed", { versionId, error });
-      await settleFailure(request.userId, versionId, code, claimedAt, deps.now().getTime() - startedAt);
+      const usage = isAIError(error) ? error.usage : undefined;
+      await settleFailure(request.userId, versionId, code, claimedAt, deps.now().getTime() - startedAt, usage);
       throw new EpisodeError(code === "RATE_LIMITED" || code === "UNAVAILABLE" ? "GENERATOR_BUSY" : "GENERATION_FAILED", {
         cause: error,
       });
@@ -332,6 +353,7 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
     const latencyMs = deps.now().getTime() - startedAt;
     const script = result.output as EpisodeScript;
     let saved = false;
+    let saveError: unknown = null;
     try {
       saved = await repo.markCompleted(versionId, {
         content: script as unknown as Json,
@@ -342,12 +364,14 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
         latencyMs,
       });
     } catch (error) {
+      saveError = error;
       logger.error("episodes.save_failed", { versionId, error });
     }
     if (!saved) {
       // The user didn't get a result, so they don't pay for it — unless the
-      // save did go through and only its response was lost.
-      const settled = await settleFailure(request.userId, versionId, "SAVE_FAILED", claimedAt, latencyMs);
+      // save did go through and only its response was lost. Counted toward
+      // the failure budget when the database refused the content itself.
+      const settled = await settleSaveFailure(request.userId, versionId, saveError, claimedAt, latencyMs, result.usage);
       if (!settled) {
         const row = await repo.findById(request.userId, versionId).catch(() => null);
         if (row?.status === "completed") return { versionId, episodeId: target.id, status: "completed", replayed: false };
@@ -396,6 +420,15 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
     }
     // Saving the same text again would only add a version.
     if (stored?.scriptText?.trim() === request.scriptText.trim()) throw new EpisodeError("NO_CHANGES");
+
+    // Edits are free, so they are limited per day instead (each stores a full version).
+    const editRefusal = await deps.quota.admitEdit(request.userId);
+    if (editRefusal) {
+      // A twin of this edit (same requestId) may have used the last one since the check above: replay it.
+      const twin = await replayed(request.userId, request.requestId);
+      if (twin) return twin;
+      throw new EpisodeError(editRefusal);
+    }
 
     const claimed = await repo.claimVersion({
       userId: request.userId,
@@ -457,6 +490,7 @@ export function getEpisodeService(): EpisodeService {
       stories: createStoryRepository(admin),
       deductCredits,
       refundCredits,
+      quota: getAIQuota(),
       now: () => new Date(),
     });
   }

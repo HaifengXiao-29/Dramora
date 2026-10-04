@@ -1,19 +1,18 @@
 import { z } from "zod";
 
+import { optionalText, text } from "@/lib/ai/schemas/text";
 import { STORY_LIMITS } from "@/lib/config/stories";
 
 /**
  * The Story Generator's output contracts (schema versions in
  * lib/ai/operations.ts). The model is constrained to these shapes where the
  * provider supports it, and every response is validated before anything is
- * stored or shown. Every string and list is bounded.
+ * stored or shown. Every string and list is bounded, and every string is
+ * storable (lib/ai/schemas/text.ts).
  *
  * A completed story version stores { bible, outline } (storyContentSchema):
  * regenerating one part replaces just that part in a new version.
  */
-
-const text = (max: number) => z.string().trim().min(1).max(max);
-const optionalText = (max: number) => z.string().trim().max(max).nullable();
 
 export const CHARACTER_ROLES = [
   "protagonist",

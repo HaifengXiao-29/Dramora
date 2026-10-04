@@ -5,13 +5,22 @@ import { redirect } from "next/navigation";
 
 import { track } from "@/lib/analytics";
 import { getAuthContext } from "@/lib/auth/session";
+import type { StoryOperation } from "@/lib/config/stories";
 import { getAnalysis } from "@/lib/db/analyses";
 import { getProject } from "@/lib/db/projects";
-import { createStory, listStories, setCurrentVersion, updateStoryBrief, type StoryPage } from "@/lib/db/stories";
+import {
+  createStory,
+  findStoryIdByRequest,
+  listStories,
+  setCurrentVersion,
+  updateStoryBrief,
+  type StoryPage,
+} from "@/lib/db/stories";
 import { ERROR_MESSAGES, isAppError } from "@/lib/errors";
 import { getFormString, validationErrorState, type FormState } from "@/lib/forms";
 import { logger } from "@/lib/logger";
 import { withNotice, type NoticeCode } from "@/lib/notices";
+import { consumeRateLimit, userSubject } from "@/lib/rate-limit";
 import { STORY_ERROR_MESSAGES, isStoryError, type StoryErrorCode } from "@/lib/stories/errors";
 import { getStoryService } from "@/lib/stories/service";
 import {
@@ -21,6 +30,7 @@ import {
   storyCursorSchema,
   storyIdSchema,
   updateStoryBriefSchema,
+  type CreateStoryInput,
   type GenerateStoryField,
   type StoryBriefField,
   type StoryBriefInput,
@@ -63,6 +73,44 @@ function readBrief(formData: FormData) {
 
 const storyPath = (id: string) => `/dashboard/stories/${id}`;
 
+/**
+ * Failures a fresh retry wouldn't fix: the story is busy, gone or changed,
+ * or a per-user limit refused the run (nothing was claimed or charged).
+ */
+const NOT_RETRYABLE: readonly StoryErrorCode[] = [
+  "GENERATION_IN_PROGRESS",
+  "STORY_NOT_FOUND",
+  "STORY_CHANGED",
+  "RUNNING_LIMIT",
+  "FAILURE_LIMIT",
+  "ATTEMPT_LIMIT",
+];
+
+/**
+ * Refusals that started nothing — no run claimed (or the claim undone at
+ * once), nothing charged, no AI call — so they record no analytics: a client
+ * resubmitting them can't write rows. INSUFFICIENT_CREDITS is still recorded
+ * (a funnel signal); each one used an attempt, so the hourly limit bounds it.
+ */
+const PRE_CLAIM: readonly StoryErrorCode[] = [
+  "GENERATOR_UNAVAILABLE",
+  "STORY_NOT_FOUND",
+  "STORY_CHANGED",
+  "NOT_READY",
+  "TARGET_NOT_FOUND",
+  "GENERATION_IN_PROGRESS",
+  "RUNNING_LIMIT",
+  "FAILURE_LIMIT",
+  "ATTEMPT_LIMIT",
+];
+
+/** Records a failed generation, unless it was a refusal that started nothing (PRE_CLAIM). */
+async function trackGenerationFailure(userId: string, operation: StoryOperation, error: unknown): Promise<void> {
+  if (isStoryError(error) && PRE_CLAIM.includes(error.code)) return;
+  const reason = isStoryError(error) ? error.code : "INTERNAL";
+  await track("story_generation_failed", { userId, properties: { operation, reason } });
+}
+
 /** Ownership of the brief's project and analysis, through the user's RLS client. */
 async function checkBriefReferences(input: StoryBriefInput): Promise<StoryErrorCode | null> {
   if (input.projectId && !(await getProject(input.projectId))) return "PROJECT_NOT_FOUND";
@@ -71,6 +119,25 @@ async function checkBriefReferences(input: StoryBriefInput): Promise<StoryErrorC
     if (analysis?.status !== "completed") return "ANALYSIS_NOT_FOUND";
   }
   return null;
+}
+
+/**
+ * The story of this create submission: the one an earlier submission of it
+ * (same request id: a double click, a retry, another tab) created — never
+ * refused or counted again — or a new one within the user's daily creation
+ * limit. Null when the limit is used up.
+ */
+async function createOrReplayStory(userId: string, input: CreateStoryInput): Promise<string | null> {
+  const previous = await findStoryIdByRequest(input);
+  if (previous) return previous;
+  // Creating is free, so it's limited per day (the database caps the total as
+  // a backstop). Counted before creating: atomic, so a burst can't get past it together.
+  if (!(await consumeRateLimit("contentCreates", userSubject(userId)))) {
+    // A twin of this submission may have created the story (and used the last one) since the lookup.
+    return findStoryIdByRequest(input);
+  }
+  // A twin that created the story since the lookup is found by createStory's replay path.
+  return (await createStory(input)).id;
 }
 
 /** Field errors for a hidden field are reported at the form level. */
@@ -103,10 +170,13 @@ export async function createStoryAction(_prev: StoryFormState, formData: FormDat
   try {
     const referenceError = await checkBriefReferences(input);
     if (referenceError) return { status: "error", message: STORY_ERROR_MESSAGES[referenceError], values };
-    storyId = (await createStory(input)).id;
+    const id = await createOrReplayStory(context.user.id, input);
+    if (!id) return { status: "error", message: STORY_ERROR_MESSAGES.CREATE_LIMIT, values };
+    storyId = id;
   } catch (error) {
     if (!isAppError(error)) logger.error("stories.create_action_failed", { userId: context.user.id, error });
-    return { status: "error", message: ERROR_MESSAGES.DATABASE, values };
+    // AppError messages are user-facing (lib/errors.ts), e.g. a limit the database enforces.
+    return { status: "error", message: isAppError(error) ? error.message : ERROR_MESSAGES.DATABASE, values };
   }
 
   if (input.intent === "save") {
@@ -130,8 +200,7 @@ export async function createStoryAction(_prev: StoryFormState, formData: FormDat
     });
     if (!outcome.replayed) await track("story_generated", { userId: context.user.id, properties: { operation: "story", new_story: true } });
   } catch (error) {
-    const reason = isStoryError(error) ? error.code : "INTERNAL";
-    await track("story_generation_failed", { userId: context.user.id, properties: { operation: "story", reason } });
+    await trackGenerationFailure(context.user.id, "story", error);
     notice = isStoryError(error) && error.code === "INSUFFICIENT_CREDITS" ? "story-saved-no-credits" : "story-saved";
     if (!isStoryError(error)) logger.error("stories.create_generate_failed", { userId: context.user.id, storyId, error });
   }
@@ -175,8 +244,7 @@ export async function generateStoryAction(_prev: GenerateStoryState, formData: F
       baseVersionId: input.baseVersionId,
     });
   } catch (error) {
-    const reason = isStoryError(error) ? error.code : "INTERNAL";
-    await track("story_generation_failed", { userId: context.user.id, properties: { operation: input.operation, reason } });
+    await trackGenerationFailure(context.user.id, input.operation, error);
     // Credits changed (charged and refunded) or not; either way refresh what's shown.
     revalidatePath("/dashboard", "layout");
     if (isStoryError(error)) {
@@ -184,7 +252,7 @@ export async function generateStoryAction(_prev: GenerateStoryState, formData: F
         status: "error",
         message: error.message,
         values,
-        retryable: !["GENERATION_IN_PROGRESS", "STORY_NOT_FOUND", "STORY_CHANGED"].includes(error.code),
+        retryable: !NOT_RETRYABLE.includes(error.code),
       };
     }
     logger.error("stories.generate_action_failed", { userId: context.user.id, error });

@@ -1,3 +1,6 @@
+import { AI_QUOTA_MESSAGES } from "@/lib/ai/quota-messages";
+import { EPISODE_LIMITS } from "@/lib/config/episodes";
+
 /**
  * Episode Generator errors and their user-facing messages. Provider and
  * database failures are logged server-side and mapped to these.
@@ -22,8 +25,13 @@ export const EPISODE_ERROR_MESSAGES = {
   GENERATION_IN_PROGRESS: "This episode's script is already being changed. Wait for it to finish, then try again.",
   SAVE_FAILED: "Your edit couldn't be saved. Please try again.",
   NO_CHANGES: "There are no changes to save.",
-  VERSION_LIMIT:
-    "This episode has reached its limit of 100 versions. Restore or keep working from the current version. You haven't been charged.",
+  /** Generations and edits count toward the limit; failed attempts don't (EPISODE_LIMITS.versionsMax). */
+  VERSION_LIMIT: `This episode has reached its limit of ${EPISODE_LIMITS.versionsMax} versions. Restore or keep working from the current version. You haven't been charged.`,
+  /** Free screenplay edits saved per day (RATE_LIMITS.episodeEdits). */
+  EDIT_LIMIT:
+    "You've saved a lot of edits today, so saving is paused until tomorrow (midnight UTC). Copy your changes somewhere safe so they aren't lost.",
+  /** Per-user AI limits, refused before anything is claimed or charged. */
+  ...AI_QUOTA_MESSAGES,
 } as const;
 
 export type EpisodeErrorCode = keyof typeof EPISODE_ERROR_MESSAGES;

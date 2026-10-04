@@ -20,6 +20,22 @@ export const STORY_LIMITS = {
   episodesMax: 20,
 } as const;
 
+/**
+ * The largest story snapshot ({ bible, outline }) a generation may save: the
+ * UTF-8 bytes of its JSON. story_versions_content_size allows
+ * pg_column_size(content) <= 300000, and the schema's per-field limits alone
+ * allow more (a maximal CJK snapshot is ~330 KB, 3 bytes a character), so the
+ * Story Generator checks every merged snapshot against this before saving.
+ * The margin covers jsonb's own overhead over the JSON text, which depends on
+ * the snapshot's structure (entries and nesting), not its text — JSON's
+ * escapes only make the text longer than jsonb's raw strings. Measured on
+ * local Postgres for snapshots with every list at its maximum: 1.7–2.0 KB,
+ * CJK or Latin, full or nearly empty (e.g. 289,377 JSON bytes → 291,275
+ * bytes of jsonb; the fully maximal 330,126 → 331,832, refused by the check),
+ * so anything within this limit stays ~8 KB under the check.
+ */
+export const STORY_CONTENT_MAX_BYTES = 290_000;
+
 export const DEFAULT_EPISODE_COUNT = 10;
 
 export const STORY_PLATFORMS = [

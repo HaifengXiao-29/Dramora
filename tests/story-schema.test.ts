@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
@@ -15,8 +17,10 @@ import {
   storyContentSchema,
   type StoryBible,
 } from "@/lib/ai/schemas/story";
-import { STORY_LIMITS } from "@/lib/config/stories";
+import { STORY_CONTENT_MAX_BYTES, STORY_LIMITS } from "@/lib/config/stories";
 import {
+  cjkEpisodeOutline,
+  cjkStoryBible,
   sampleCharacter,
   sampleEpisodeOutline,
   sampleOutlineEpisode,
@@ -388,5 +392,29 @@ describe("parseStoryContent", () => {
       "outline.episodes",
     );
     for (const value of [null, "text", [], {}]) expect(parseStoryContent(value).success).toBe(false);
+  });
+});
+
+describe("the stored size of a story (STORY_CONTENT_MAX_BYTES)", () => {
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
+
+  it("stays below the database's size check, with room for jsonb's overhead over the JSON text (~2 KB measured)", () => {
+    const migration = readFileSync("supabase/migrations/20261006120000_stories.sql", "utf8");
+    const check = Number(/story_versions_content_size\s+check \(content is null or pg_column_size\(content\) <= (\d+)\)/.exec(migration)?.[1]);
+    expect(check).toBe(300_000);
+    expect(STORY_CONTENT_MAX_BYTES).toBeLessThanOrEqual(check - 8_000);
+  });
+
+  it("is smaller than what the schema's per-field limits allow, so the Story Generator must check every snapshot", () => {
+    const maximal = { bible: cjkStoryBible(), outline: cjkEpisodeOutline(STORY_LIMITS.episodesMax) };
+
+    expect(parseStoryContent(maximal).success).toBe(true);
+    expect(parseStoryBible(maximal.bible).success).toBe(true);
+    expect(parseEpisodeOutline(maximal.outline, STORY_LIMITS.episodesMax).success).toBe(true);
+    expect(bytes(maximal)).toBeGreaterThan(STORY_CONTENT_MAX_BYTES);
+  });
+
+  it("is never reached by a bible alone (a new bible starts without an outline)", () => {
+    expect(bytes({ bible: cjkStoryBible(), outline: null })).toBeLessThan(STORY_CONTENT_MAX_BYTES / 2);
   });
 });

@@ -28,15 +28,18 @@ vi.mock("@/lib/auth/session", () => ({
 }));
 
 import { AI_OPERATIONS } from "@/lib/ai/operations";
+import { getAIQuota } from "@/lib/ai/quota";
 import { inspirationDigest } from "@/lib/ai/prompts/story";
 import type { StoryContent } from "@/lib/ai/schemas/story";
 import { createAnalyzerRepository } from "@/lib/analyzer/repository";
 import { listAnalyses } from "@/lib/db/analyses";
 import { CREDIT_COSTS, FREE_SIGNUP_CREDITS } from "@/lib/config/credits";
+import { RATE_LIMITS } from "@/lib/config/rate-limits";
 import { STORY_GENERATION_STALE_AFTER_MS } from "@/lib/config/stories";
 import { deductCredits, getBalance, grantCredits, initializeCredits, refundCredits } from "@/lib/credits/service";
 import {
   createStory,
+  findStoryIdByRequest,
   listStories,
   listStoryVersions,
   readStory,
@@ -45,6 +48,7 @@ import {
   updateStoryBrief,
 } from "@/lib/db/stories";
 import { AppError } from "@/lib/errors";
+import { userSubject } from "@/lib/rate-limit";
 import { StoryError } from "@/lib/stories/errors";
 import { createStoryRepository, type StoryRepository } from "@/lib/stories/repository";
 import { createStoryService, type GenerateStoryRequest } from "@/lib/stories/service";
@@ -146,6 +150,8 @@ describe.skipIf(!runnable)("story generator integration (local Supabase + fake A
       findAnalysis: (userId, analysisId) => analyses.findCompletedAnalysis(userId, analysisId),
       deductCredits,
       refundCredits,
+      // The production quota: running runs counted in the database, budgets in rate_limit_counters.
+      quota: getAIQuota(),
       now: () => new Date(),
     });
     return {
@@ -442,6 +448,22 @@ describe.skipIf(!runnable)("story generator integration (local Supabase + fake A
       expect(stories).toEqual([{ id: created.id, title: "The Lighthouse Ledger" }]);
     });
 
+    it("finds the story a create submission made by its request id — only the user's own", async () => {
+      const user = await createUser();
+      const other = await createUser();
+      await signIn(user);
+      const input = brief();
+
+      expect(await findStoryIdByRequest(input)).toBeNull();
+      const created = await createStory(input);
+      expect(await findStoryIdByRequest(input)).toBe(created.id);
+      expect(await findStoryIdByRequest({ requestId: randomUUID() })).toBeNull();
+
+      // Another user with the same request id sees nothing of it (RLS and the user filter).
+      await signIn(other);
+      expect(await findStoryIdByRequest(input)).toBeNull();
+    });
+
     it("charges 40 credits for an outline of more than 10 episodes", async () => {
       const user = await createUser();
       const storyId = await createUserStory(user, { episodeCount: 12 });
@@ -711,6 +733,39 @@ describe.skipIf(!runnable)("story generator integration (local Supabase + fake A
   });
 
   // ---------------------------------------------------------------- security
+
+  describe("per-user limits (real counters)", () => {
+    it("counts the user's running analyses and other stories' generations together, refusing past the limit uncharged", async () => {
+      const user = await createUser();
+      const other = await createUserStory(user);
+      await insertVersion(user, other, { status: "processing" });
+      for (let i = 0; i < RATE_LIMITS.aiInFlight.limit - 1; i++) await insertAnalysis(user, "processing");
+      const storyId = await createUserStory(user);
+      const before = await balanceOf(user.id);
+      const ai = new FakeAIProvider().respondWith(sampleStoryBible());
+
+      const error = await caught(makeService(ai).generate(generation(user, storyId)));
+
+      expect(error).toBeInstanceOf(StoryError);
+      expect(error).toMatchObject({ code: "RUNNING_LIMIT" });
+      expect(ai.requests).toHaveLength(0);
+      expect(await versionsOf(storyId)).toEqual([]);
+      expect(await balanceOf(user.id)).toBe(before);
+    });
+
+    it("stores the tokens of a failed generation and counts it toward the failure budget", async () => {
+      const user = await createUser();
+      const storyId = await createUserStory(user);
+      const ai = new FakeAIProvider().failWith("REFUSED", { inputTokens: 2500, outputTokens: 30 });
+
+      expect(await caught(makeService(ai).generate(generation(user, storyId)))).toMatchObject({ code: "GENERATION_FAILED" });
+
+      const [failed] = await versionsOf(storyId);
+      expect(failed).toMatchObject({ status: "failed", error_code: "REFUSED", credits_refunded: true, input_tokens: 2500, output_tokens: 30 });
+      const { data } = await admin.from("rate_limit_counters").select("bucket, count").eq("subject", userSubject(user.id));
+      expect(Object.fromEntries((data ?? []).map((row) => [row.bucket, row.count]))).toMatchObject({ ai_attempts: 1, ai_failures: 1 });
+    });
+  });
 
   describe("security (signed-in users via the Data API)", () => {
     it("another user can't read, change, restore or generate on someone else's story", async () => {

@@ -35,8 +35,8 @@ describe("Episode Generator credit costs", () => {
 
 describe("Episode Generator AI operations", () => {
   it("have their own prompt versions and share the package schema version", () => {
-    expect(AI_OPERATIONS.generateEpisodeScript.promptVersion).toBe("episode-script-v1");
-    expect(AI_OPERATIONS.regenerateEpisodeScene.promptVersion).toBe("episode-scene-v1");
+    expect(AI_OPERATIONS.generateEpisodeScript.promptVersion).toBe("episode-script-v2");
+    expect(AI_OPERATIONS.regenerateEpisodeScene.promptVersion).toBe("episode-scene-v2");
     // A regenerated scene produces a full script in the same stored format.
     expect(AI_OPERATIONS.regenerateEpisodeScene.schemaVersion).toBe(AI_OPERATIONS.generateEpisodeScript.schemaVersion);
   });

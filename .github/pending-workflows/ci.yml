@@ -1,0 +1,74 @@
+# Pull-request checks: the local completion gates of AGENTS.md (lint,
+# typecheck, unit tests, database tests, production build).
+#
+# Runs only on pull requests and on manual dispatch — never on push — so
+# nothing runs until someone opens a PR. It uses no repository secrets and
+# talks to no external service: the build gets dummy, non-secret values, and
+# the database tests run against a throwaway PostgreSQL 17 (Supabase's major
+# version) inside a container. Make it a required check through branch
+# protection on main (repository admin).
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Lint, typecheck, unit tests, build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run lint
+
+      - run: npm run typecheck
+
+      - run: npm test
+
+      - name: Build (dummy, non-secret configuration)
+        run: npm run build
+        env:
+          # Public values only; no service-role, Stripe, Anthropic or cron
+          # secrets, so billing and AI build as "not configured".
+          NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-dummy-anon-key
+          NEXT_PUBLIC_APP_URL: http://localhost:3000
+
+  database:
+    name: Database tests (PostgreSQL 17)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # Same as `npm run test:db:docker`, on PostgreSQL 17: scripts/test-db.sh
+      # creates its own throwaway cluster (initdb), applies every migration
+      # and runs the SQL suites. The repository is mounted read-only.
+      - name: Apply migrations and run the SQL test suites
+        run: >-
+          docker run --rm -u postgres
+          -e PG_BIN=/usr/lib/postgresql/17/bin
+          -v "$GITHUB_WORKSPACE":/repo:ro -w /repo
+          postgres:17 bash scripts/test-db.sh

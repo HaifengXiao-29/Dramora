@@ -23,11 +23,13 @@ vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: 
 import * as analyticsRoute from "@/app/api/analytics/route";
 import { ANALYTICS_SINKS, track, trackPageView } from "@/lib/analytics";
 import { COUNTED_PAGES } from "@/lib/analytics/pages";
+import { RATE_LIMITS } from "@/lib/config/rate-limits";
 import { PUBLISHED_TOOLS, toolPath } from "@/lib/content/tools";
 import { PUBLIC_ROUTES } from "@/lib/seo";
 import { logger } from "@/lib/logger";
 
 const USER = "3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b";
+const OTHER_USER = "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 
 /** Outside a request scope next/server's after() throws synchronously. */
 function outsideRequest() {
@@ -152,6 +154,113 @@ describe("track", () => {
     expect(mocks.createAdminClient).not.toHaveBeenCalled();
     expect(logger.info).toHaveBeenCalledWith("analytics.project_created", expect.anything());
     expect(logger.error).not.toHaveBeenCalled();
+  });
+});
+
+describe("track: per-user backstop (RATE_LIMITS.analyticsEvents)", () => {
+  const { limit, windowSeconds } = RATE_LIMITS.analyticsEvents;
+
+  /** consume_rate_limit as the database runs it: counts per (bucket, subject) up to p_limit. */
+  function limiterInDatabase() {
+    const counts = new Map<string, number>();
+    mocks.rpc.mockImplementation(async (fn: string, args: Record<string, unknown>) => {
+      if (fn !== "consume_rate_limit") return { data: null, error: { message: `unexpected rpc ${fn}` } };
+      const key = `${String(args.p_bucket)}|${String(args.p_subject)}`;
+      const used = counts.get(key) ?? 0;
+      const cost = Number(args.p_cost);
+      if (used + cost > Number(args.p_limit)) return { data: false, error: null };
+      counts.set(key, used + cost);
+      return { data: true, error: null };
+    });
+    return counts;
+  }
+
+  const insertedFor = (userId: string) =>
+    mocks.insert.mock.calls.filter(([row]) => (row as { user_id: string }).user_id === userId).length;
+
+  it("is a daily per-user limit of about a thousand events, keyed by user id", async () => {
+    expect(limit).toBe(1000);
+    expect(windowSeconds).toBe(24 * 60 * 60);
+
+    await track("project_created", { userId: USER });
+    expect(mocks.rpc).toHaveBeenCalledWith("consume_rate_limit", {
+      p_bucket: "analytics_events",
+      p_subject: `u:${USER}`,
+      p_limit: limit,
+      p_window_seconds: windowSeconds,
+      p_cost: 1,
+    });
+    expect(mocks.insert).toHaveBeenCalledTimes(1);
+  });
+
+  it("stores a user's events up to the limit, then drops the rest (logged, never thrown); other users are unaffected", async () => {
+    limiterInDatabase();
+
+    for (let i = 0; i < limit; i += 1) await track("project_created", { userId: USER });
+    expect(insertedFor(USER)).toBe(limit);
+
+    // The event past the limit: logged, not stored, and track() still resolves.
+    vi.mocked(logger.info).mockClear();
+    await expect(track("project_created", { userId: USER })).resolves.toBeUndefined();
+    await expect(track("checkout_started", { userId: USER, properties: { plan: "pro" } })).resolves.toBeUndefined();
+    expect(insertedFor(USER)).toBe(limit);
+    expect(logger.info).toHaveBeenCalledWith("analytics.project_created", { userId: USER, properties: {} });
+    expect(logger.warn).toHaveBeenCalledWith("rate_limit.exceeded", { limit: "analyticsEvents" });
+    expect(logger.error).not.toHaveBeenCalled();
+
+    // Another user's events are still stored.
+    await track("project_created", { userId: OTHER_USER });
+    expect(insertedFor(OTHER_USER)).toBe(1);
+  });
+
+  it("never drops or counts funnel events that can't loop (signup, verified Stripe events)", async () => {
+    const counts = limiterInDatabase();
+    for (let i = 0; i < limit; i += 1) await track("project_created", { userId: USER });
+    mocks.rpc.mockClear();
+
+    await track("signup", { userId: USER, properties: { method: "email" } });
+    await track("checkout_completed", { userId: USER, properties: { plan: "pro", status: "active" } });
+    await track("subscription_paid", { userId: USER, properties: { plan: "pro" } });
+
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(insertedFor(USER)).toBe(limit + 3);
+    expect(counts.get(`analytics_events|u:${USER}`)).toBe(limit);
+  });
+
+  it("checks the limit after the response inside a request, never before it", async () => {
+    const request = insideRequest();
+    await track("episode_edited", { userId: USER });
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.insert).not.toHaveBeenCalled();
+
+    await request.flush();
+    expect(mocks.rpc).toHaveBeenCalledWith("consume_rate_limit", expect.objectContaining({ p_subject: `u:${USER}` }));
+    expect(mocks.insert).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails open: the event is still stored when the limiter errors or can't be reached", async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { message: "function consume_rate_limit does not exist" } });
+    await expect(track("project_created", { userId: USER })).resolves.toBeUndefined();
+    mocks.rpc.mockRejectedValueOnce(new Error("fetch failed"));
+    await expect(track("project_created", { userId: USER })).resolves.toBeUndefined();
+
+    expect(mocks.insert).toHaveBeenCalledTimes(2);
+    expect(logger.error).toHaveBeenCalledWith(
+      "rate_limit.unavailable",
+      expect.objectContaining({ limit: "analyticsEvents" }),
+    );
+    expect(logger.error).not.toHaveBeenCalledWith("analytics.sink_failed", expect.anything());
+  });
+
+  it("never counts dropped events: invalid ones never reach the limiter", async () => {
+    await track("project_created", { userId: "not-a-uuid" });
+    await track("checkout_started", { userId: USER, properties: { plan: "gold" } as unknown as { plan: "pro" } });
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it("leaves anonymous page views alone (bounded in SQL instead)", async () => {
+    await trackPageView("/");
+    expect(mocks.rpc.mock.calls).toEqual([["increment_analytics_count", { p_event: "page_viewed", p_path: "/" }]]);
   });
 });
 

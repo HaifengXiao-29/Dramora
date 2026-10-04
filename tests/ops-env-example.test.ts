@@ -1,0 +1,106 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+import { FORBIDDEN_ANTHROPIC_ENV } from "@/lib/ops/config-status";
+
+const root = join(__dirname, "..");
+const example = readFileSync(join(root, ".env.example"), "utf8");
+
+function sourceFiles(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) return sourceFiles(path);
+    return /\.(ts|tsx|mts)$/.test(name) ? [path] : [];
+  });
+}
+
+/** Every environment variable name the app reads (process.env.X, env("X"), price env keys). */
+function namesReadByTheApp(): Set<string> {
+  const files = [
+    ...["app", "lib", "components"].flatMap((dir) => sourceFiles(join(root, dir))),
+    join(root, "proxy.ts"),
+    join(root, "instrumentation.ts"),
+    join(root, "next.config.ts"),
+  ];
+  const names = new Set<string>();
+  const patterns = [
+    /process\.env\.([A-Z][A-Z0-9_]*)/g,
+    /process\.env\[["']([A-Z][A-Z0-9_]*)["']\]/g,
+    /\benv\(["']([A-Z][A-Z0-9_]*)["']\)/g,
+    /\bisSet\(["']([A-Z][A-Z0-9_]*)["']\)/g,
+    /stripePriceEnvKey:\s*["']([A-Z][A-Z0-9_]*)["']/g,
+  ];
+  for (const file of files) {
+    const source = readFileSync(file, "utf8");
+    for (const pattern of patterns) for (const match of source.matchAll(pattern)) names.add(match[1]);
+  }
+  return names;
+}
+
+/** Names assigned in the file (NAME=value lines). */
+const assigned = new Map(
+  example
+    .split("\n")
+    .map((line) => /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(line))
+    .filter((match): match is RegExpExecArray => match !== null)
+    .map((match) => [match[1], match[2]]),
+);
+
+describe(".env.example", () => {
+  it("documents every environment variable the app reads", () => {
+    const names = namesReadByTheApp();
+    expect(names.size).toBeGreaterThan(15);
+    const missing = [...names].filter((name) => !new RegExp(`\\b${name}\\b`).test(example));
+    expect(missing).toEqual([]);
+  });
+
+  it("assigns every variable an operator sets, and none the platform sets", () => {
+    for (const name of [
+      "NEXT_PUBLIC_SUPABASE_URL",
+      "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+      "NEXT_PUBLIC_APP_URL",
+      "SUPABASE_SERVICE_ROLE_KEY",
+      "STRIPE_SECRET_KEY",
+      "STRIPE_WEBHOOK_SECRET",
+      "STRIPE_CREATOR_PRICE_ID",
+      "STRIPE_PRO_PRICE_ID",
+      "STRIPE_STUDIO_PRICE_ID",
+      "STRIPE_PORTAL_CONFIGURATION_ID",
+      "STRIPE_EXPECTED_MODE",
+      "ANTHROPIC_API_KEY",
+      "AI_PROVIDER",
+      "AI_MODEL",
+      "CRON_SECRET",
+      "RATE_LIMIT_SALT",
+      "EXPECT_BILLING_LIVE",
+      "REQUIRE_PUBLIC_APP_URL",
+    ]) {
+      expect(assigned.has(name), name).toBe(true);
+    }
+    for (const name of ["NODE_ENV", "VERCEL_ENV", "NEXT_RUNTIME", ...FORBIDDEN_ANTHROPIC_ENV, "ALLOW_REMOTE_INTEGRATION"]) {
+      expect(assigned.has(name), `${name} must not be assigned`).toBe(false);
+      expect(example).toContain(name);
+    }
+  });
+
+  it("contains no secret values", () => {
+    for (const name of [
+      "SUPABASE_SERVICE_ROLE_KEY",
+      "STRIPE_SECRET_KEY",
+      "STRIPE_WEBHOOK_SECRET",
+      "ANTHROPIC_API_KEY",
+      "CRON_SECRET",
+      "RATE_LIMIT_SALT",
+    ]) {
+      expect(assigned.get(name), name).toBe("");
+    }
+    expect(example).not.toMatch(/(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{4,}|whsec_[A-Za-z0-9]{4,}|sk-ant-[A-Za-z0-9_-]{4,}|eyJ[A-Za-z0-9_-]{10,}/);
+  });
+
+  it("defaults to safe local values", () => {
+    expect(assigned.get("NEXT_PUBLIC_APP_URL")).toBe("http://localhost:3000");
+    expect(assigned.get("STRIPE_EXPECTED_MODE")).toBe("test");
+  });
+});
