@@ -132,6 +132,36 @@ describe("generateEpisodeAction", () => {
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/dashboard", "layout");
   });
 
+  it("passes a dialogue rewrite of one scene with only the validated fields (the server decides the cost)", async () => {
+    signedIn();
+
+    const result = await generateEpisodeAction(
+      idleGenerate,
+      generateForm({
+        baseVersionId: VERSION_ID,
+        operation: "dialogue",
+        target: "4",
+        direction: " Make her answers shorter and colder. ",
+        cost: "0",
+        creditsCharged: "0",
+        model: "cheap",
+        lines: "[0,1,2]",
+      }),
+    );
+
+    expect(result).toEqual({ status: "success", message: "Script written. The new version is now current." });
+    expect(mocks.generate).toHaveBeenCalledWith({
+      userId: USER,
+      storyId: STORY_ID,
+      episodeNumber: 3,
+      requestId: REQUEST_ID,
+      operation: "dialogue",
+      target: 4,
+      direction: "Make her answers shorter and colder.",
+      baseVersionId: VERSION_ID,
+    });
+  });
+
   it("passes a first script without a base version or target", async () => {
     signedIn();
     await generateEpisodeAction(idleGenerate, generateForm());
@@ -160,6 +190,10 @@ describe("generateEpisodeAction", () => {
     [{ operation: "episode", target: "1" }, "Choose what to regenerate."],
     [{ operation: "scene", target: "" }, "Choose what to regenerate."],
     [{ operation: "scene", target: "13" }, "Choose what to regenerate."],
+    [{ operation: "dialogue", target: "" }, "Choose what to regenerate."],
+    [{ operation: "dialogue", target: "0" }, "Choose what to regenerate."],
+    [{ operation: "dialogue", target: "13" }, "Choose what to regenerate."],
+    [{ operation: "dialog", target: "2" }, null],
   ])("reports an invalid hidden field %o at the form level, retryable", async (overrides, message) => {
     signedIn();
 
@@ -226,6 +260,7 @@ describe("generateEpisodeAction", () => {
     ["GENERATION_IN_PROGRESS", false],
     ["STORY_NOT_FOUND", false],
     ["EPISODE_CHANGED", false],
+    ["NO_DIALOGUE", false],
     ["VERSION_LIMIT", false],
     ["RUNNING_LIMIT", false],
     ["FAILURE_LIMIT", false],
@@ -379,7 +414,11 @@ describe("episode analytics", () => {
   it("records a new generation with its operation", async () => {
     signedIn();
     await generateEpisodeAction(idleGenerate, generateForm({ operation: "scene", target: "2", baseVersionId: VERSION_ID }));
-    expect(mocks.track.mock.calls).toEqual([["episode_generated", { userId: USER, properties: { operation: "scene" } }]]);
+    await generateEpisodeAction(idleGenerate, generateForm({ operation: "dialogue", target: "2", baseVersionId: VERSION_ID }));
+    expect(mocks.track.mock.calls).toEqual([
+      ["episode_generated", { userId: USER, properties: { operation: "scene" } }],
+      ["episode_generated", { userId: USER, properties: { operation: "dialogue" } }],
+    ]);
   });
 
   it("records a failed generation with its error code", async () => {
@@ -402,6 +441,7 @@ describe("episode analytics", () => {
     "EPISODE_NOT_FOUND",
     "NOT_READY",
     "TARGET_NOT_FOUND",
+    "NO_DIALOGUE",
     "GENERATION_IN_PROGRESS",
     "VERSION_LIMIT",
     "RUNNING_LIMIT",
@@ -425,8 +465,10 @@ describe("episode analytics", () => {
     signedIn();
     mocks.generate.mockRejectedValue(new EpisodeError(code));
     await generateEpisodeAction(idleGenerate, generateForm({ operation: "scene", target: "2", baseVersionId: VERSION_ID }));
+    await generateEpisodeAction(idleGenerate, generateForm({ operation: "dialogue", target: "2", baseVersionId: VERSION_ID }));
     expect(mocks.track.mock.calls).toEqual([
       ["episode_generation_failed", { userId: USER, properties: { operation: "scene", reason: code } }],
+      ["episode_generation_failed", { userId: USER, properties: { operation: "dialogue", reason: code } }],
     ]);
   });
 

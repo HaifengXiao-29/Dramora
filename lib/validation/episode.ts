@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { EPISODE_LIMITS, EPISODE_OPERATIONS, type EpisodeOperation } from "@/lib/config/episodes";
+import { EPISODE_LIMITS, EPISODE_OPERATIONS, isSceneOperation, type EpisodeOperation } from "@/lib/config/episodes";
 import { STORY_LIMITS } from "@/lib/config/stories";
 
 /** An episode number from a URL or form: 1…20 (the most an outline can have). */
@@ -33,7 +33,7 @@ export const generateEpisodeSchema = z
     /** The episode's current version the page showed ("" = no script yet). */
     baseVersionId: optionalId,
     operation: z.enum(EPISODE_OPERATIONS as [EpisodeOperation, ...EpisodeOperation[]]),
-    /** Scene number; only for "scene". */
+    /** Scene number; required for "scene" and "dialogue", empty for "episode". */
     target: z
       .string()
       .trim()
@@ -48,10 +48,9 @@ export const generateEpisodeSchema = z
     ),
   })
   .superRefine((value, ctx) => {
-    const valid =
-      value.operation === "scene"
-        ? value.target !== null && value.target >= 1 && value.target <= EPISODE_LIMITS.scenesMax
-        : value.target === null;
+    const valid = isSceneOperation(value.operation)
+      ? value.target !== null && value.target >= 1 && value.target <= EPISODE_LIMITS.scenesMax
+      : value.target === null;
     if (!valid) ctx.addIssue({ code: "custom", path: ["target"], message: "Choose what to regenerate." });
   });
 

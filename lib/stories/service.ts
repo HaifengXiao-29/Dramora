@@ -57,7 +57,9 @@ import type { Json } from "@/types/database";
  *
  *   load the story and its current version (the user's own, server-side)
  *     → check the operation fits (an outline needs a story, a character or
- *       episode must exist) — nothing is charged otherwise
+ *       episode must exist) and the page wasn't stale (the current version,
+ *       and for an outline the brief's episode count it is charged by, are
+ *       what the user saw) — nothing is charged otherwise
  *     → per-user limits (runs at once, failures today, attempts per hour;
  *       a replayed request never gets here) — refused before the claim,
  *       unless a twin of the request was claimed meanwhile (it replays)
@@ -85,6 +87,17 @@ export type GenerateStoryRequest = {
    * story's current version is different now, nothing is generated or charged.
    */
   baseVersionId: string | null;
+  /**
+   * The brief's episode count the page showed, which an outline's size and
+   * cost follow. Only compared, never used: an outline is refused before
+   * anything is claimed or charged unless the stored brief still asks for
+   * this many episodes (it may have been edited in another tab), so the user
+   * is charged what the page said. The story page always sends it; null (a
+   * page that didn't say, e.g. one loaded before it did) is refused too.
+   * Required, so no caller can skip the check by leaving it out; operations
+   * other than the outline ignore it (pass null).
+   */
+  shownEpisodeCount: number | null;
 };
 
 export type GenerateStoryOutcome = {
@@ -118,7 +131,7 @@ const LEDGER_DESCRIPTION: Record<StoryOperation, string> = {
   story: "Story generation",
   outline: "Episode outline",
   character: "Character regeneration",
-  episode: "Episode regeneration",
+  episode: "Outline entry regeneration",
 };
 
 const creditReference = (versionId: string) => `story:${versionId}`;
@@ -333,6 +346,10 @@ export function createStoryService(deps: StoryServiceDeps) {
     if (!story) throw new StoryError("STORY_NOT_FOUND");
     // A stale page (another tab generated or restored meanwhile) must not rewrite the wrong part.
     if (story.current_version_id !== request.baseVersionId) throw new StoryError("STORY_CHANGED");
+    // An outline's size and cost follow the brief: refuse if it isn't what the page showed.
+    if (request.operation === "outline" && request.shownEpisodeCount !== story.episode_count) {
+      throw new StoryError("BRIEF_CHANGED");
+    }
 
     let base: StoryContent | null = null;
     if (story.current_version_id) {
@@ -390,6 +407,12 @@ export function createStoryService(deps: StoryServiceDeps) {
     if ((latest?.current_version_id ?? null) !== request.baseVersionId) {
       await deleteUnstarted(claimed.id);
       throw new StoryError("STORY_CHANGED");
+    }
+    // Likewise the brief an outline is sized and charged by (edits stay possible while it runs;
+    // the claimed brief and cost are what this outline uses from here on).
+    if (request.operation === "outline" && latest?.episode_count !== story.episode_count) {
+      await deleteUnstarted(claimed.id);
+      throw new StoryError("BRIEF_CHANGED");
     }
     // Concurrent requests may all have passed admit(); counted with this claim, the limit holds.
     const overLimit = await deps.quota.confirm(request.userId);

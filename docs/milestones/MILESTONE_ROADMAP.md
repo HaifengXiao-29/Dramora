@@ -178,6 +178,30 @@ Core capabilities:
 
 Do not unnecessarily lock the product to a specific video/audio provider.
 
+### M5–M7 finishing pass (commit pending)
+
+Follow-up work on M5–M7, done after M9: no new tools and no media providers.
+Details in README.md (the three AI tool sections and "Credit system").
+
+* dialogue regeneration: rewrite only one scene's dialogue (words and
+  delivery) for the scene price; the server merges only the dialogue lines;
+  own prompt/schema version (`episode-dialogue-v1`); additive migration
+  `20261010100000_episode_dialogue.sql` (`episode_versions.kind` `dialogue`)
+* "Try again · {cost}" on a failed story generation or episode change (same
+  operation and target, prefilled direction, a new paid run); "Run again" on
+  completed analyses
+* outline cost safety: the page sends the episode count it showed; an
+  outline whose brief count changed since is refused with `BRIEF_CHANGED`
+  before anything is charged
+* story page: script actions on every outline row, "Regenerate outline
+  entry", an "Episode scripts" list for scripts the outline doesn't reach
+* "not enough credits" messages on the AI pages end with a server-computed
+  next step (`CreditTopUpHint`, `getCreditTopUpPath()`); low-balance note on
+  the dashboard
+* copy and layout: Create & generate notices, project delete dialog, "Draft"
+  stories, episode version history, pricing and the public Episode Generator
+  page, wrapping page-header actions
+
 ---
 
 ## M8 — Product Polish / SEO / Analytics
@@ -215,7 +239,7 @@ Do not introduce major new product capabilities.
 
 ## M9 — Production Hardening
 
-Status: COMPLETE (commit: pending) — server-side rate limits (auth throttles,
+Status: COMPLETE (commit 0933963) — server-side rate limits (auth throttles,
 per-user AI quotas, content and edit limits), database hardening (explicit
 service-role grants, length bounds, per-user row caps, anonymous-session guard,
 schema-wide privilege tests), Stripe test/live mode separation

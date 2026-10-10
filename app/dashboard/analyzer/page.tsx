@@ -1,4 +1,4 @@
-import { RotateCcw } from "lucide-react";
+import { Copy, RotateCcw } from "lucide-react";
 import type { Metadata } from "next";
 
 import { AnalysisHistory } from "@/components/analyzer/analysis-history";
@@ -9,9 +9,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { isAIConfigured } from "@/lib/ai/config";
 import { getAnalyzerService } from "@/lib/analyzer/service";
 import { requireUser } from "@/lib/auth/session";
+import { getCreditTopUpPath } from "@/lib/billing/credit-path.server";
 import { SOURCE_KINDS, type SourceKind } from "@/lib/config/analyzer";
-import { CREDIT_COSTS } from "@/lib/config/credits";
-import { getAnalysis, listAnalyses } from "@/lib/db/analyses";
+import { CREDIT_COSTS, formatCredits } from "@/lib/config/credits";
+import { getAnalysis, listAnalyses, type AnalysisDetail } from "@/lib/db/analyses";
 import { getCreditSummary } from "@/lib/db/credits";
 import { getProjects } from "@/lib/db/projects";
 import { logger } from "@/lib/logger";
@@ -64,14 +65,31 @@ async function loadFirstPage() {
   }
 }
 
-/** "Try again" from a failed analysis restores what was submitted (read through RLS, so only the user's own). */
-async function loadRetrySource(id: string | undefined) {
-  if (!id) return null;
+/**
+ * An earlier analysis whose inputs prefill the form: "Try again" from a failed
+ * one (?retry=) or "Run again" from a completed one (?rerun=). Read through
+ * RLS, so only the user's own. Submitting is always a new analysis with its own
+ * request id, charged separately.
+ */
+type PrefillSource = { mode: "retry" | "rerun"; analysis: AnalysisDetail };
+
+const PREFILL_STATUS: Record<PrefillSource["mode"], AnalysisDetail["status"]> = {
+  retry: "failed",
+  rerun: "completed",
+};
+
+async function loadPrefillSource(
+  retryId: string | undefined,
+  rerunId: string | undefined,
+): Promise<PrefillSource | null> {
+  const mode = retryId ? "retry" : rerunId ? "rerun" : null;
+  const id = mode === "retry" ? retryId : rerunId;
+  if (!mode || !id) return null;
   try {
     const analysis = await getAnalysis(id);
-    return analysis?.status === "failed" ? analysis : null;
+    return analysis?.status === PREFILL_STATUS[mode] ? { mode, analysis } : null;
   } catch (error) {
-    logger.warn("analyzer.retry_source_failed", { error });
+    logger.warn("analyzer.retry_source_failed", { mode, error });
     return null;
   }
 }
@@ -82,24 +100,26 @@ export default async function AnalyzerPage(props: PageProps<"/dashboard/analyzer
 
   await settleInterrupted(user.id);
 
-  const [projects, credits, firstPage, retry] = await Promise.all([
+  const [projects, credits, firstPage, prefill, creditPath] = await Promise.all([
     getProjects(),
     getCreditSummary(),
     loadFirstPage(),
-    loadRetrySource(firstParam(searchParams.retry)),
+    loadPrefillSource(firstParam(searchParams.retry), firstParam(searchParams.rerun)),
+    getCreditTopUpPath(),
   ]);
+  const source = prefill?.analysis ?? null;
 
   const projectNames: Record<string, string> = Object.fromEntries(projects.map((p) => [p.id, p.name]));
   const isOwnProject = (id: string | null | undefined): id is string => Boolean(id && projectNames[id]);
   const requestedProject = firstParam(searchParams.project);
 
-  const defaults: AnalyzerFormDefaults = retry
+  const defaults: AnalyzerFormDefaults = source
     ? {
-        projectId: isOwnProject(retry.projectId) ? retry.projectId : "",
-        title: retry.title,
-        sourceKind: isSourceKind(retry.sourceKind) ? retry.sourceKind : "other",
-        genre: retry.genre && (GENRE_VALUES as readonly string[]).includes(retry.genre) ? retry.genre : "",
-        sourceText: retry.sourceText,
+        projectId: isOwnProject(source.projectId) ? source.projectId : "",
+        title: source.title,
+        sourceKind: isSourceKind(source.sourceKind) ? source.sourceKind : "other",
+        genre: source.genre && (GENRE_VALUES as readonly string[]).includes(source.genre) ? source.genre : "",
+        sourceText: source.sourceText,
       }
     : {
         projectId: isOwnProject(requestedProject) ? requestedProject : "",
@@ -127,21 +147,31 @@ export default async function AnalyzerPage(props: PageProps<"/dashboard/analyzer
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
-            {retry ? (
+            {prefill?.mode === "retry" ? (
               <Alert role="status">
                 <RotateCcw />
                 <AlertDescription>
                   We restored the text from your failed analysis. Review it and try again.
                 </AlertDescription>
               </Alert>
+            ) : prefill?.mode === "rerun" ? (
+              <Alert role="status">
+                <Copy />
+                <AlertDescription>
+                  We copied the details and text of &ldquo;{prefill.analysis.title}&rdquo;. Running it again is a new
+                  analysis that costs {formatCredits(CREDIT_COSTS.ANALYZE_DRAMA)} credits; the earlier one stays in
+                  your history.
+                </AlertDescription>
+              </Alert>
             ) : null}
             <AnalyzerForm
               // Remount when the restored source or preselected project changes.
-              key={retry?.id ?? (defaults.projectId || "new")}
+              key={prefill ? `${prefill.mode}:${prefill.analysis.id}` : defaults.projectId || "new"}
               projects={projects.map((p) => ({ id: p.id, name: p.name }))}
               defaults={defaults}
               cost={CREDIT_COSTS.ANALYZE_DRAMA}
               balance={credits.status === "ready" ? credits.balance : null}
+              creditPath={creditPath}
               available={isAIConfigured()}
             />
           </CardContent>

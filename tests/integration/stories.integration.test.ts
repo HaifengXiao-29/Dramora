@@ -196,7 +196,17 @@ describe.skipIf(!runnable)("story generator integration (local Supabase + fake A
   type GenerationInput = Omit<GenerateStoryRequest, "baseVersionId"> & { baseVersionId?: string | null };
 
   function generation(user: TestUser, storyId: string, overrides: Partial<GenerateStoryRequest> = {}): GenerationInput {
-    return { userId: user.id, storyId, requestId: randomUUID(), operation: "story", target: null, direction: null, ...overrides };
+    return {
+      userId: user.id,
+      storyId,
+      requestId: randomUUID(),
+      operation: "story",
+      target: null,
+      direction: null,
+      // What the story page shows for an outline: the brief's count (10 unless a test says otherwise).
+      shownEpisodeCount: overrides.operation === "outline" ? 10 : null,
+      ...overrides,
+    };
   }
 
   /** A story with a generated bible (and optionally an outline), charged as usual. */
@@ -471,10 +481,39 @@ describe.skipIf(!runnable)("story generator integration (local Supabase + fake A
       const service = makeService(ai);
 
       await service.generate(generation(user, storyId));
-      const outline = await service.generate(generation(user, storyId, { operation: "outline" }));
+      const outline = await service.generate(generation(user, storyId, { operation: "outline", shownEpisodeCount: 12 }));
 
       expect(await chargesFor(user.id, outline.versionId)).toEqual([{ type: "generation", amount: -40 }]);
       expect(await balanceOf(user.id)).toBe(FREE_SIGNUP_CREDITS - STORY_COST - 40);
+    });
+
+    it("refuses an outline priced on a page from before the brief's episode count changed; uncharged, then charges the shown cost", async () => {
+      const user = await createUser();
+      const storyId = await createUserStory(user, { episodeCount: 10 });
+      const ai = new FakeAIProvider().respondWith(sampleStoryBible()).respondWith(sampleEpisodeOutline(12));
+      const service = makeService(ai);
+      await service.generate(generation(user, storyId));
+      const before = await balanceOf(user.id);
+
+      // Another tab saves the brief with 12 episodes (through the user's RLS client) while this page still shows 10.
+      await signIn(user);
+      expect(await updateStoryBrief(storyId, { ...brief(), episodeCount: 12 })).toBe(true);
+      session.context = null;
+
+      const stale = await caught(service.generate(generation(user, storyId, { operation: "outline", shownEpisodeCount: 10 })));
+      expect(stale).toBeInstanceOf(StoryError);
+      expect(stale).toMatchObject({ code: "BRIEF_CHANGED" });
+      expect(ai.requests).toHaveLength(1);
+      expect((await versionsOf(storyId)).filter((row) => row.kind === "outline")).toEqual([]);
+      expect(await balanceOf(user.id)).toBe(before);
+
+      // Reloaded: the page shows 12 episodes and 40 credits — and that's what is charged and generated.
+      const outline = await service.generate(generation(user, storyId, { operation: "outline", shownEpisodeCount: 12 }));
+      expect(outline.status).toBe("completed");
+      expect(await chargesFor(user.id, outline.versionId)).toEqual([{ type: "generation", amount: -40 }]);
+      const saved = (await versionsOf(storyId)).find((row) => row.id === outline.versionId);
+      expect((saved?.content as unknown as StoryContent).outline?.episodes).toHaveLength(12);
+      expect(await balanceOf(user.id)).toBe(before! - 40);
     });
 
     it("refuses an outline before the story exists, without a row or a charge", async () => {

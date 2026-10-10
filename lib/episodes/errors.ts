@@ -14,6 +14,8 @@ export const EPISODE_ERROR_MESSAGES = {
   OUTLINE_REQUIRED: "Generate the story's episode outline first, then write its episodes.",
   NOT_READY: "Write the episode's script first.",
   TARGET_NOT_FOUND: "That scene has changed. Reload the page and try again.",
+  /** Rewriting a scene's dialogue needs dialogue lines in it. */
+  NO_DIALOGUE: "This scene has no dialogue to rewrite. Regenerate the whole scene instead. You haven't been charged.",
   EPISODE_CHANGED:
     "This episode changed since you opened it (maybe in another tab). Reload the page to see the latest version, then try again. You haven't been charged.",
   GENERATOR_UNAVAILABLE:

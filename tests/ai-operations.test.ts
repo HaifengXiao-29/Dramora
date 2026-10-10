@@ -21,13 +21,18 @@ const ROUTES: Record<string, { operations: AIOperationName[]; staleAfterMs: numb
     staleAfterMs: STORY_GENERATION_STALE_AFTER_MS,
   },
   "app/dashboard/stories/[id]/episodes/[number]/page.tsx": {
-    operations: ["generateEpisodeScript", "regenerateEpisodeScene"],
+    operations: ["generateEpisodeScript", "regenerateEpisodeScene", "regenerateEpisodeDialogue"],
     staleAfterMs: EPISODE_GENERATION_STALE_AFTER_MS,
   },
 };
 
 const LARGE: AIOperationName[] = ["analyzeDrama", "generateStoryBible", "generateEpisodeOutline", "generateEpisodeScript"];
-const SMALL: AIOperationName[] = ["regenerateStoryCharacter", "regenerateOutlineEpisode", "regenerateEpisodeScene"];
+const SMALL: AIOperationName[] = [
+  "regenerateStoryCharacter",
+  "regenerateOutlineEpisode",
+  "regenerateEpisodeScene",
+  "regenerateEpisodeDialogue",
+];
 
 describe("AI operation time budgets", () => {
   it.each(Object.entries(ROUTES))("%s allows a whole run (+30 s to save and settle) and ends before runs count as stale", (path, route) => {

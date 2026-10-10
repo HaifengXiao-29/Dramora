@@ -81,6 +81,7 @@ const NOT_RETRYABLE: readonly StoryErrorCode[] = [
   "GENERATION_IN_PROGRESS",
   "STORY_NOT_FOUND",
   "STORY_CHANGED",
+  "BRIEF_CHANGED",
   "RUNNING_LIMIT",
   "FAILURE_LIMIT",
   "ATTEMPT_LIMIT",
@@ -96,6 +97,7 @@ const PRE_CLAIM: readonly StoryErrorCode[] = [
   "GENERATOR_UNAVAILABLE",
   "STORY_NOT_FOUND",
   "STORY_CHANGED",
+  "BRIEF_CHANGED",
   "NOT_READY",
   "TARGET_NOT_FOUND",
   "GENERATION_IN_PROGRESS",
@@ -109,6 +111,22 @@ async function trackGenerationFailure(userId: string, operation: StoryOperation,
   if (isStoryError(error) && PRE_CLAIM.includes(error.code)) return;
   const reason = isStoryError(error) ? error.code : "INTERNAL";
   await track("story_generation_failed", { userId, properties: { operation, reason } });
+}
+
+/** Per-user AI limits: the run was refused before anything was claimed or charged. */
+const AI_LIMITS: readonly StoryErrorCode[] = ["ATTEMPT_LIMIT", "RUNNING_LIMIT", "FAILURE_LIMIT"];
+
+/**
+ * The notice a new story lands with when its generation didn't run or didn't
+ * complete (fixed text by key, never the error itself). The story page shows
+ * a failed run in detail; refusals that started nothing say why here.
+ */
+function savedStoryNotice(error: unknown): NoticeCode {
+  if (!isStoryError(error)) return "story-saved";
+  if (error.code === "INSUFFICIENT_CREDITS") return "story-saved-no-credits";
+  if (error.code === "GENERATOR_UNAVAILABLE") return "story-saved-unavailable";
+  if (AI_LIMITS.includes(error.code)) return "story-saved-limited";
+  return "story-saved";
 }
 
 /** Ownership of the brief's project and analysis, through the user's RLS client. */
@@ -195,13 +213,14 @@ export async function createStoryAction(_prev: StoryFormState, formData: FormDat
       operation: "story",
       target: null,
       direction: null,
+      shownEpisodeCount: null,
       // A new story has no version yet; a replayed submission is matched by its request id first.
       baseVersionId: null,
     });
     if (!outcome.replayed) await track("story_generated", { userId: context.user.id, properties: { operation: "story", new_story: true } });
   } catch (error) {
     await trackGenerationFailure(context.user.id, "story", error);
-    notice = isStoryError(error) && error.code === "INSUFFICIENT_CREDITS" ? "story-saved-no-credits" : "story-saved";
+    notice = savedStoryNotice(error);
     if (!isStoryError(error)) logger.error("stories.create_generate_failed", { userId: context.user.id, storyId, error });
   }
 
@@ -221,10 +240,14 @@ export async function generateStoryAction(_prev: GenerateStoryState, formData: F
     target: getFormString(formData, "target"),
     direction: getFormString(formData, "direction"),
   };
-  const parsed = generateStorySchema.safeParse({ ...values, requestId: getFormString(formData, "requestId") });
+  const parsed = generateStorySchema.safeParse({
+    ...values,
+    requestId: getFormString(formData, "requestId"),
+    shownEpisodeCount: getFormString(formData, "shownEpisodeCount"),
+  });
   if (!parsed.success) {
     const state = validationErrorState<GenerateStoryField>(parsed.error, values);
-    for (const hidden of ["requestId", "storyId", "baseVersionId", "operation", "target"] as const) {
+    for (const hidden of ["requestId", "storyId", "baseVersionId", "operation", "target", "shownEpisodeCount"] as const) {
       const message = state.fieldErrors?.[hidden]?.[0];
       if (message) return { ...state, message, retryable: true };
     }
@@ -242,6 +265,8 @@ export async function generateStoryAction(_prev: GenerateStoryState, formData: F
       target: input.target,
       direction: input.direction,
       baseVersionId: input.baseVersionId,
+      // Compared only (an outline is refused if the brief changed); the server decides the cost.
+      shownEpisodeCount: input.shownEpisodeCount ?? null,
     });
   } catch (error) {
     await trackGenerationFailure(context.user.id, input.operation, error);

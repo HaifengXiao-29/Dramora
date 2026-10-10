@@ -299,12 +299,13 @@ const episode: ToolContent = {
     },
     {
       title: "Revise and hand off",
-      detail: `Rewrite the episode or regenerate one scene (${credits(SCENE_COST)}), or edit the screenplay yourself for free. Restore any recent completed version — the history lists the latest ${EPISODE_VERSION_HISTORY_LIMIT} changes — then copy or export.`,
+      detail: `Rewrite the episode, regenerate one scene or just its dialogue (${credits(SCENE_COST)} each), or edit the screenplay yourself for free. Restore any recent completed version — the history lists the latest ${EPISODE_VERSION_HISTORY_LIMIT} changes — then copy or export.`,
     },
   ],
   costs: [
     { operation: "Write the episode script, with its production breakdown (or rewrite the whole episode)", credits: SCRIPT_COST },
     { operation: "Regenerate one scene", credits: SCENE_COST },
+    { operation: "Rewrite one scene's dialogue only", credits: SCENE_COST },
     { operation: "Edit the screenplay yourself", credits: 0 },
     { operation: "Copy or export .txt / .json", credits: 0 },
   ],

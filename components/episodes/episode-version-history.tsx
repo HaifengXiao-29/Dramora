@@ -36,7 +36,9 @@ export function EpisodeVersionHistory({
             <h2 id="episode-versions-heading">Version history</h2>
           </CardTitle>
           <p className="text-sm text-muted-foreground">
-            Every script, rewrite and edit is kept. View an earlier version to make it current again — that&apos;s free.
+            Every script, rewrite, regeneration and edit is kept as a version — there&apos;s nothing extra to save. The
+            current version is the one you see, copy and download. View an earlier version to make it current again —
+            that&apos;s free.
           </p>
         </CardHeader>
         <CardContent>

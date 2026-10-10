@@ -11,6 +11,7 @@ import {
   type AnalyticsEventName,
   type AnalyticsProperties,
 } from "@/lib/analytics/events";
+import { EPISODE_OPERATIONS } from "@/lib/config/episodes";
 
 /** One valid property set per event — adding an event without a sample fails to compile. */
 const SAMPLES: { [E in AnalyticsEventName]: AnalyticsProperties<E> } = {
@@ -183,6 +184,20 @@ describe("creditUsage", () => {
       feature: "episode",
       operation: "scene",
     });
+    expect(creditUsage({ story_id: "s", episode_id: "e", episode_version_id: "v", operation: "dialogue" })).toEqual({
+      feature: "episode",
+      operation: "dialogue",
+    });
+  });
+
+  it("knows every paid episode operation (episode_generated, its failures and credits_used)", () => {
+    for (const operation of EPISODE_OPERATIONS) {
+      expect(parseEventProperties("episode_generated", { operation }).success, operation).toBe(true);
+      expect(parseEventProperties("episode_generation_failed", { operation, reason: "INTERNAL" }).success, operation).toBe(true);
+      expect(parseEventProperties("credits_used", { ...SAMPLES.credits_used, feature: "episode", operation }).success, operation).toBe(true);
+    }
+    expect(parseEventProperties("episode_generation_failed", { operation: "dialogue", reason: "NO_DIALOGUE" }).success).toBe(true);
+    expect(parseEventProperties("episode_generated", { operation: "edit" }).success).toBe(false);
   });
 
   it("never copies unknown metadata through", () => {

@@ -1,4 +1,4 @@
-import { BookOpen, CircleAlert, Info, Plus, RotateCcw } from "lucide-react";
+import { BookOpen, CircleAlert, Copy, Info, Plus, RotateCcw } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -16,6 +16,7 @@ import { describeFailure } from "@/lib/analyzer/errors";
 import { getAnalyzerService } from "@/lib/analyzer/service";
 import { requireUser } from "@/lib/auth/session";
 import { ANALYSIS_STALE_AFTER_MS, sourceKindLabel } from "@/lib/config/analyzer";
+import { CREDIT_COSTS, formatCredits } from "@/lib/config/credits";
 import { getAnalysis, readAnalysis, type AnalysisDetail } from "@/lib/db/analyses";
 import { getProject } from "@/lib/db/projects";
 import { formatDateTime } from "@/lib/format";
@@ -48,6 +49,9 @@ async function settleAndReload(userId: string, analysis: AnalysisDetail): Promis
   }
 }
 
+/** Running an analysis again starts a new one (display only — the server charges). */
+const RERUN_COST = `${formatCredits(CREDIT_COSTS.ANALYZE_DRAMA)} credits`;
+
 const STATUS_ANNOUNCEMENTS: Record<AnalysisDetail["status"], string> = {
   processing: "Analysis in progress.",
   completed: "Analysis complete.",
@@ -70,6 +74,9 @@ export default async function AnalysisPage(props: PageProps<"/dashboard/analyzer
   if (project) storyParams.set("project", project.id);
   const newStoryHref =
     analysis.status === "completed" && analysis.analysis ? `/dashboard/stories/new?${storyParams.toString()}` : null;
+  // The same inputs, prefilled on the analyzer: submitting them is a new analysis, charged again.
+  const rerunHref =
+    analysis.status === "completed" ? `/dashboard/analyzer?rerun=${encodeURIComponent(analysis.id)}` : null;
 
   return (
     <div className="space-y-8">
@@ -100,6 +107,15 @@ export default async function AnalysisPage(props: PageProps<"/dashboard/analyzer
                 <Link href={newStoryHref}>
                   <BookOpen aria-hidden="true" />
                   Write a story inspired by this
+                </Link>
+              </Button>
+            ) : null}
+            {rerunHref ? (
+              <Button asChild variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
+                <Link href={rerunHref}>
+                  <Copy aria-hidden="true" />
+                  Run again · {RERUN_COST}
+                  <span className="sr-only"> (a new analysis)</span>
                 </Link>
               </Button>
             ) : null}

@@ -404,6 +404,22 @@ describe("generateStorySchema", () => {
     expect(errors.storyId).toEqual(["Story not found."]);
   });
 
+  it("carries the brief's episode count the page showed (compared for an outline, never a cost): 3–20, or none", () => {
+    const { episodesMin, episodesMax } = STORY_LIMITS;
+    expect(generateStorySchema.parse(generateForm({ operation: "outline", shownEpisodeCount: " 12 " })).shownEpisodeCount).toBe(12);
+    expect(generateStorySchema.parse(generateForm({ shownEpisodeCount: String(episodesMin) })).shownEpisodeCount).toBe(episodesMin);
+    expect(generateStorySchema.parse(generateForm({ shownEpisodeCount: String(episodesMax) })).shownEpisodeCount).toBe(episodesMax);
+    // The action always sends the field ("" when the form didn't): none is null, refused by the service for an outline.
+    expect(generateStorySchema.parse(generateForm({ operation: "outline", shownEpisodeCount: "  " })).shownEpisodeCount).toBeNull();
+    expect(generateStorySchema.parse(generateForm({ operation: "outline" }))).not.toHaveProperty("shownEpisodeCount");
+
+    for (const shownEpisodeCount of [String(episodesMin - 1), String(episodesMax + 1), "200", "-3", "1.5", "1e1", "0x10", "ten", "10; drop"]) {
+      expect(errorsOf(generateStorySchema, generateForm({ operation: "outline", shownEpisodeCount })).shownEpisodeCount, shownEpisodeCount).toEqual([
+        "Please reload the page and try again.",
+      ]);
+    }
+  });
+
   it("drops fields the client must not control (cost, model, user, tokens)", () => {
     const result = generateStorySchema.parse(
       generateForm({ userId: PROJECT_ID, amount: "0", cost: "0", model: "cheap", maxOutputTokens: "999999", episodeCount: "200" }),

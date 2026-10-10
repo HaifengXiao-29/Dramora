@@ -163,6 +163,7 @@ describe("tool costs", () => {
     expect(tool("episode-generator").costs.map((cost) => cost.credits)).toEqual([
       episodeOperationCost("episode"),
       episodeOperationCost("scene"),
+      episodeOperationCost("dialogue"),
       0,
       0,
     ]);

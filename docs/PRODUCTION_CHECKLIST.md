@@ -144,7 +144,7 @@ npx supabase migration list                      # every local migration now has
       accounts) and never run `supabase config push`: `supabase/config.toml`
       has localhost URLs and email confirmations off. Configure Auth in the
       dashboard (§2.3).
-- [ ] History shows 13 migrations, `20261002213000` … `20261009150000`. In the
+- [ ] History shows 14 migrations, `20261002213000` … `20261010100000`. In the
       SQL editor:
       `select version from supabase_migrations.schema_migrations order by version;`
 - [ ] No CHECK constraint was left `NOT VALID`. `20261009120000_hardening`
@@ -374,7 +374,7 @@ Timeouts (`lib/ai/operations.ts`):
 | Setting | Value |
 | --- | --- |
 | Per attempt — analysis, story bible, outline, episode script (≤ 16,000 output tokens) | 180 s |
-| Per attempt — character, outline episode, scene (≤ 6,000 output tokens) | 110 s |
+| Per attempt — character, outline entry, scene, a scene's dialogue (≤ 6,000 output tokens) | 110 s |
 | Deadline for all attempts (at most 2; retry only on invalid output or provider unavailable; SDK retries off) | 240 s |
 | `maxDuration` of the four AI pages (`/dashboard/analyzer`, `/dashboard/stories/new`, `/dashboard/stories/[id]`, `/dashboard/stories/[id]/episodes/[number]`) | 300 s |
 | A run still processing after this is settled as interrupted (failed + refunded) | 6 min |
@@ -393,8 +393,8 @@ tokens only, at $10 per million — not expected values:
 | Story bible | 15 | 32,000 | $0.32 | $0.021 |
 | Episode outline (≤ 10 / ≤ 20 episodes) | 20 / 40 | 32,000 | $0.32 | $0.016 / $0.008 |
 | Episode script | 10 | 32,000 | $0.32 | $0.032 |
-| Character / outline episode | 5 | 12,000 | $0.12 | $0.024 |
-| Scene | 3 | 12,000 | $0.12 | $0.040 |
+| Character / outline entry | 5 | 12,000 | $0.12 | $0.024 |
+| Scene / a scene's dialogue | 3 | 12,000 | $0.12 | $0.040 |
 
 Plan revenue per credit before Stripe fees: Creator $19 / 1,000 = $0.019,
 Pro $49 / 3,000 ≈ $0.016, Studio $99 / 7,500 ≈ $0.013; the 100 free signup
@@ -538,6 +538,23 @@ subdomain must serve HTTPS. Hard to undo — **PO** decision.
       reference `analysis:<id>`; the logs show `analyzer.completed` with
       token counts.
 - [ ] Generate the story bible (15 credits).
+- [ ] Generate the outline (20 credits for up to 10 episodes; the cost shown is
+      the one charged — after editing the brief's episode count in another
+      tab, the old page is refused with "Your brief changed…" and nothing is
+      charged). Write one episode's script (10 credits) from its outline row.
+- [ ] Dialogue regeneration: on the episode page's Production breakdown,
+      **Regenerate dialogue · 3 credits** on a scene with dialogue. Only that
+      scene's spoken lines and their delivery change (action, speakers,
+      staging and directions stay); the version history shows "Regenerated
+      dialogue in scene N"; the ledger shows −3 `generation`, description
+      "Dialogue regeneration", reference `episode:<version id>`. A scene
+      without dialogue has the button disabled.
+- [ ] Try again (when a run has failed on staging): the story page's "The
+      last generation didn't complete" and the episode page's "The last
+      change didn't complete" alerts offer **Try again · {cost}**, prefilled with
+      the failed attempt's direction. It starts a new paid run (a new ledger
+      entry with a new reference) and is hidden while an earlier version is
+      on screen.
 - [ ] Billing → Creator → Checkout with `4242 4242 4242 4242` → back on
       `/billing/success`. Webhook deliveries are 2xx; the plan shows as active;
       the ledger shows +1,000 `subscription_grant` with reference
@@ -726,8 +743,11 @@ Database:
 
 - [ ] Migrations are forward-only (no down migrations). Fix mistakes with a
       new migration. Rolling the code back doesn't roll the schema back.
-- [ ] The M9 migrations are additive, so older code should keep working
-      against them — this has not been tested; try a rollback on staging first.
+- [ ] The M9 migrations and `20261010100000_episode_dialogue` are additive, so
+      older code should keep working against them — this has not been tested;
+      try a rollback on staging first. Code from before the dialogue migration
+      doesn't know the `dialogue` kind (its version labels have no case for it),
+      so test that rollback once dialogue versions exist.
 
 | Migration | Changes | Can it fail on existing data? |
 | --- | --- | --- |
@@ -737,6 +757,7 @@ Database:
 | `20261009131000_billing_mode_conflict` | Function bodies only | No. |
 | `20261009140000_ops` | Three read-only views + `ops_unsettled_users()` | No. |
 | `20261009150000_anonymous_guard` | Restrictive RLS policies: anonymous sessions get no access | No; accounts are unaffected. |
+| `20261010100000_episode_dialogue` | Re-creates two CHECKs on `episode_versions`: `kind` also accepts `dialogue`; `target` required for `scene` and `dialogue` | No: every existing row (`episode`, `scene`, `edit`) satisfies both. The checks are validated when added: `ALTER TABLE` locks `episode_versions` while it scans it (fine on small tables). |
 
 None of them should fail on a database built from the earlier migrations; they
 would only fail if objects with the same names had been created by hand. Run

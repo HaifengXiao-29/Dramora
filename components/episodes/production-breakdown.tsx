@@ -1,6 +1,7 @@
 import { Clapperboard, MapPin } from "lucide-react";
 
 import { GenerateEpisodeDialog } from "@/components/episodes/generate-episode-dialog";
+import { NO_DIALOGUE_REASON, sceneDialogCopy } from "@/components/episodes/labels";
 import { Badge } from "@/components/ui/badge";
 import type { EpisodeScript, Scene, ScriptLine } from "@/lib/ai/schemas/episode";
 import { timeOfDayLabel } from "@/lib/config/episodes";
@@ -9,7 +10,8 @@ import { cn } from "@/lib/utils";
 /**
  * The structured episode package — per scene: location, time of day,
  * characters, summary, visual and audio direction, transition and scene hook,
- * plus its lines as a screenplay. Everything shown here was validated against
+ * plus its lines as a screenplay, and (on the current version) regenerating a
+ * scene or only its dialogue. Everything shown here was validated against
  * the episode schema before it was stored and again when it was read, and is
  * rendered as text (never as HTML).
  */
@@ -20,11 +22,13 @@ type ProductionBreakdownProps = {
   editable: boolean;
   /** Server-decided cost of regenerating a scene (display only). */
   sceneCost: number;
-  /** Shown in each scene's regeneration dialog (e.g. text edits won't carry over), or null. */
+  /** Server-decided cost of rewriting a scene's dialogue (display only). */
+  dialogueCost: number;
+  /** Shown in each scene's regeneration dialogs (e.g. text edits won't carry over), or null. */
   sceneWarning: React.ReactNode;
 };
 
-export function ProductionBreakdown({ script, editable, sceneCost, sceneWarning }: ProductionBreakdownProps) {
+export function ProductionBreakdown({ script, editable, sceneCost, dialogueCost, sceneWarning }: ProductionBreakdownProps) {
   return (
     <div className="space-y-6">
       <dl className="grid gap-4 rounded-lg border bg-muted/30 p-4 sm:grid-cols-2">
@@ -48,7 +52,13 @@ export function ProductionBreakdown({ script, editable, sceneCost, sceneWarning 
       <ol className="space-y-4" aria-label="Scenes">
         {script.scenes.map((scene) => (
           <li key={scene.number}>
-            <SceneCard scene={scene} editable={editable} sceneCost={sceneCost} sceneWarning={sceneWarning} />
+            <SceneCard
+              scene={scene}
+              editable={editable}
+              sceneCost={sceneCost}
+              dialogueCost={dialogueCost}
+              sceneWarning={sceneWarning}
+            />
           </li>
         ))}
       </ol>
@@ -65,14 +75,20 @@ function SceneCard({
   scene,
   editable,
   sceneCost,
+  dialogueCost,
   sceneWarning,
 }: {
   scene: Scene;
   editable: boolean;
   sceneCost: number;
+  dialogueCost: number;
   sceneWarning: React.ReactNode;
 }) {
   const headingId = `scene-${scene.number}-heading`;
+  const noDialogueId = `scene-${scene.number}-no-dialogue`;
+  const hasDialogue = scene.lines.some((line) => line.kind === "dialogue");
+  const sceneCopy = sceneDialogCopy("scene", scene.number);
+  const dialogueCopy = sceneDialogCopy("dialogue", scene.number);
   const details = [
     { label: "Characters", value: scene.characters.join(", ") },
     { label: "Visual direction", value: scene.visualDirection },
@@ -106,22 +122,41 @@ function SceneCard({
           </div>
         </div>
         {editable ? (
-          <GenerateEpisodeDialog
-            operation="scene"
-            target={scene.number}
-            cost={sceneCost}
-            title={`Regenerate scene ${scene.number}?`}
-            description="Rewrites this scene to fit the scenes around it. The rest of the script stays the same, and the current version stays in the version history."
-            includes={["Location, time of day and characters", "Action and dialogue with emotional direction", "Visual and audio direction, transition and scene hook"]}
-            warning={sceneWarning}
-            triggerLabel="Regenerate"
-            triggerContext={`scene ${scene.number}`}
-            confirmLabel="Regenerate scene"
-            directionPlaceholder="e.g. Make the confrontation quieter and colder"
-            variant="ghost"
-            size="sm"
-            className="w-full justify-center sm:w-auto"
-          />
+          <div className="flex w-full flex-col gap-1 sm:w-auto sm:items-end">
+            <div className="flex flex-col gap-1 sm:flex-row sm:flex-wrap sm:justify-end">
+              <GenerateEpisodeDialog
+                operation="scene"
+                target={scene.number}
+                cost={sceneCost}
+                {...sceneCopy}
+                warning={sceneWarning}
+                triggerLabel="Regenerate"
+                triggerContext={`scene ${scene.number}`}
+                variant="ghost"
+                size="sm"
+                className="w-full justify-center sm:w-auto"
+              />
+              <GenerateEpisodeDialog
+                operation="dialogue"
+                target={scene.number}
+                cost={dialogueCost}
+                {...dialogueCopy}
+                warning={sceneWarning}
+                disabledReason={hasDialogue ? null : NO_DIALOGUE_REASON}
+                describedBy={hasDialogue ? undefined : noDialogueId}
+                triggerLabel="Regenerate dialogue"
+                triggerContext={`in scene ${scene.number}`}
+                variant="ghost"
+                size="sm"
+                className="w-full justify-center sm:w-auto"
+              />
+            </div>
+            {hasDialogue ? null : (
+              <p id={noDialogueId} className="text-xs text-muted-foreground sm:text-right">
+                {NO_DIALOGUE_REASON}
+              </p>
+            )}
+          </div>
         ) : null}
       </div>
 

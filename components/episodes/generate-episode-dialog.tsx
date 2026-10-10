@@ -1,11 +1,11 @@
 "use client";
 
 import { CircleAlert, Coins, Loader2, Sparkles, TriangleAlert } from "lucide-react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createContext, use, useActionState, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { CreditTopUpHint } from "@/components/credits/credit-top-up-hint";
 import { FieldError } from "@/components/forms/form-fields";
 import { creditsLabel } from "@/components/episodes/labels";
 import { newRequestId } from "@/components/stories/request-id";
@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { formatCredits } from "@/lib/config/credits";
 import { EPISODE_LIMITS, type EpisodeOperation } from "@/lib/config/episodes";
 import { generateEpisodeAction, type GenerateEpisodeState } from "@/lib/episodes/actions";
@@ -30,9 +31,10 @@ import { cn } from "@/lib/utils";
 
 /**
  * Paid script changes of one episode (write / rewrite the script, regenerate a
- * scene). An episode runs one script change at a time, so the page shares a
- * single action (and pending state) between all its dialogs: while one runs,
- * the others — and the script editor — are disabled.
+ * scene or its dialogue, try a failed change again). An episode runs one
+ * script change at a time, so the page shares a single action (and pending
+ * state) between all its dialogs: while one runs, the others — and the script
+ * editor — are disabled.
  *
  * Request ids: a submission gets a fresh id unless it repeats an attempt whose
  * answer never arrived (dropped connection) — then it reuses that id, so the
@@ -45,6 +47,8 @@ type GenerationResult = { key: string; state: GenerateEpisodeState };
 
 type EpisodeGenerationContextValue = {
   balance: number | null;
+  /** How this user can get more credits (decided on the server). */
+  creditPath: CreditTopUpPath;
   blockedReason: string | null;
   openKey: string | null;
   activeKey: string | null;
@@ -54,7 +58,8 @@ type EpisodeGenerationContextValue = {
   result: GenerationResult | null;
   direction: string;
   setDirection: (value: string) => void;
-  openDialog: (key: string) => void;
+  /** Opens a dialog; a dialog opened afresh starts with `initialDirection` (default empty). */
+  openDialog: (key: string, initialDirection?: string) => void;
   closeDialog: () => void;
   markSubmitted: (key: string) => void;
   formAction: (formData: FormData) => void;
@@ -80,6 +85,7 @@ const CONNECTION_ERROR =
 const FALLBACK_ERROR = "Something went wrong while writing the script. Please try again.";
 const initialState: GenerateEpisodeState = { status: "idle" };
 
+/** A dialog's key: its operation and target, unless it names its own (e.g. a retry of a failed change). */
 function generationKey(operation: EpisodeOperation, target: number | null | undefined): string {
   return `${operation}:${target ?? ""}`;
 }
@@ -91,6 +97,8 @@ type EpisodeGenerationProviderProps = {
   baseVersionId: string | null;
   /** Current balance, or null when it couldn't be read (the server still checks). */
   balance: number | null;
+  /** How this user can get more credits (lib/billing/credit-path.server.ts), for "not enough credits" messages. */
+  creditPath: CreditTopUpPath;
   /** Why nothing can be generated right now (no AI provider, a change running), or null. */
   blockedReason: string | null;
   children: React.ReactNode;
@@ -101,6 +109,7 @@ export function EpisodeGenerationProvider({
   episodeNumber,
   baseVersionId,
   balance,
+  creditPath,
   blockedReason,
   children,
 }: EpisodeGenerationProviderProps) {
@@ -113,6 +122,8 @@ export function EpisodeGenerationProvider({
   const [draft, setDraft] = useState({ key: "", direction: "" });
   const [result, setResult] = useState<GenerationResult | null>(null);
   const attempt = useRef<{ id: string; fingerprint: string } | null>(null);
+  /** The dialog that submitted the running change (set on submit, before the action runs). */
+  const submittedKey = useRef<string | null>(null);
 
   function setOpen(key: string | null) {
     openKeyRef.current = key;
@@ -123,8 +134,9 @@ export function EpisodeGenerationProvider({
     async (previous: GenerateEpisodeState, formData: FormData): Promise<GenerateEpisodeState> => {
       const operation = String(formData.get("operation") ?? "");
       const target = String(formData.get("target") ?? "");
-      const key = `${operation}:${target}`;
-      const fingerprint = `${key}\u0000${String(formData.get("direction") ?? "")}`;
+      const key = submittedKey.current ?? `${operation}:${target}`;
+      // Per dialog: a retry dialog's submission is a new request, even with the failed attempt's direction.
+      const fingerprint = `${key}\u0000${operation}:${target}\u0000${String(formData.get("direction") ?? "")}`;
       if (attempt.current?.fingerprint !== fingerprint) attempt.current = { id: newRequestId(), fingerprint };
       formData.set("requestId", attempt.current.id);
 
@@ -161,6 +173,7 @@ export function EpisodeGenerationProvider({
 
   const value: EpisodeGenerationContextValue = {
     balance,
+    creditPath,
     blockedReason,
     openKey,
     activeKey,
@@ -169,15 +182,16 @@ export function EpisodeGenerationProvider({
     result,
     direction: draft.direction,
     setDirection: (direction) => setDraft((current) => ({ ...current, direction })),
-    openDialog: (key) => {
+    openDialog: (key, initialDirection = "") => {
       setOpen(key);
-      // Each dialog keeps its own unsent direction; switching dialogs starts empty.
-      if (draft.key !== key) setDraft({ key, direction: "" });
+      // Each dialog keeps its own unsent direction; switching dialogs starts afresh.
+      if (draft.key !== key) setDraft({ key, direction: initialDirection });
       // A previous answer for this dialog is stale once it's reopened (unless it's still running).
       if (!(pending && activeKey === key)) setResult(null);
     },
     closeDialog: () => setOpen(null),
     markSubmitted: (key) => {
+      submittedKey.current = key;
       setActiveKey(key);
       setStartedAt(Date.now());
       setResult(null);
@@ -208,8 +222,15 @@ export function useEpisodeGenerationPending(): boolean {
 
 type GenerateEpisodeDialogProps = {
   operation: EpisodeOperation;
-  /** Scene number (for "scene"). */
+  /** Scene number (for "scene" and "dialogue"). */
   target?: number;
+  /**
+   * Identifies this dialog when another one has the same operation and target
+   * (e.g. "Try again" on a failed change next to the scene's own button).
+   */
+  dialogKey?: string;
+  /** The direction a freshly opened dialog starts with (e.g. the failed attempt's). */
+  initialDirection?: string;
   /** Server-decided cost (display only — the server charges). */
   cost: number;
   /** Dialog heading, e.g. "Regenerate scene 4?". */
@@ -229,6 +250,8 @@ type GenerateEpisodeDialogProps = {
   directionPlaceholder?: string;
   /** Why this particular change isn't possible (beyond the page-wide reasons), or null. */
   disabledReason?: string | null;
+  /** Id of the text next to the trigger that explains why it's disabled (aria-describedby). */
+  describedBy?: string;
   variant?: "default" | "outline" | "ghost" | "secondary";
   size?: "default" | "sm";
   className?: string;
@@ -237,6 +260,8 @@ type GenerateEpisodeDialogProps = {
 export function GenerateEpisodeDialog({
   operation,
   target,
+  dialogKey,
+  initialDirection,
   cost,
   title,
   description,
@@ -247,12 +272,13 @@ export function GenerateEpisodeDialog({
   confirmLabel,
   directionPlaceholder = "e.g. More tension in the confrontation, and a sharper cliffhanger",
   disabledReason = null,
+  describedBy,
   variant = "outline",
   size = "default",
   className,
 }: GenerateEpisodeDialogProps) {
   const generation = useEpisodeGeneration();
-  const key = generationKey(operation, target);
+  const key = dialogKey ?? generationKey(operation, target);
   const running = generation.pending && generation.activeKey === key;
   const otherRunning = generation.pending && generation.activeKey !== key;
   const open = generation.openKey === key;
@@ -261,7 +287,9 @@ export function GenerateEpisodeDialog({
   const ownResult = generation.result?.key === key ? generation.result.state : null;
   const errorMessage = !running && ownResult?.status === "error" ? ownResult : null;
   const directionErrors = errorMessage?.fieldErrors?.direction;
-  const fieldPrefix = `generate-${operation}-${target ?? "all"}`;
+  const fieldPrefix = dialogKey
+    ? `generate-${dialogKey.replace(/[^a-z0-9]+/gi, "-")}`
+    : `generate-${operation}-${target ?? "all"}`;
   const messageRef = useRef<HTMLDivElement>(null);
 
   // Bring a new error into view and focus for keyboard and screen-reader users.
@@ -274,7 +302,10 @@ export function GenerateEpisodeDialog({
   const submitDisabled = generation.pending || insufficient || blockedReason !== null;
 
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? generation.openDialog(key) : generation.closeDialog())}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => (next ? generation.openDialog(key, initialDirection) : generation.closeDialog())}
+    >
       <DialogTrigger asChild>
         <Button
           variant={variant}
@@ -284,6 +315,7 @@ export function GenerateEpisodeDialog({
           )}
           disabled={triggerDisabled}
           aria-disabled={triggerDisabled}
+          aria-describedby={describedBy}
           // The visible text plus what it applies to (e.g. the scene).
           aria-label={
             running
@@ -404,8 +436,8 @@ export function GenerateEpisodeDialog({
               <AlertTitle>Not enough credits</AlertTitle>
               <AlertDescription>
                 <p>
-                  This costs {creditsLabel(cost)} and you have {creditsLabel(generation.balance ?? 0)}. Add credits with a
-                  plan to continue — <Link href="/dashboard/billing">view plans</Link>.
+                  This costs {creditsLabel(cost)} and you have {creditsLabel(generation.balance ?? 0)}.{" "}
+                  <CreditTopUpHint path={generation.creditPath} />
                 </p>
               </AlertDescription>
             </Alert>

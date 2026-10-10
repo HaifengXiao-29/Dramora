@@ -5,7 +5,7 @@ import { z } from "zod";
 import { AI_OPERATIONS } from "@/lib/ai/operations";
 import { buildSchemaCorrection } from "@/lib/ai/prompts/correction";
 import { parseDramaAnalysis } from "@/lib/ai/schemas/drama-analysis";
-import { parseEpisodeScript, parseSceneRegeneration } from "@/lib/ai/schemas/episode";
+import { parseDialogueRegeneration, parseEpisodeScript, parseSceneRegeneration } from "@/lib/ai/schemas/episode";
 import {
   parseCharacterRegeneration,
   parseEpisodeOutline,
@@ -61,6 +61,18 @@ const OUTPUTS: [string, Parse, () => unknown, (string | number)[]][] = [
   ],
   ["episode script", parseEpisodeScript, () => sampleEpisodeScript(3), ["scenes", 0, "lines", 0, "text"]],
   ["scene regeneration", (value) => parseSceneRegeneration(value, 2), () => ({ scene: sampleScene(2) }), ["scene", "visualDirection"]],
+  [
+    "dialogue regeneration",
+    (value) => parseDialogueRegeneration(value, [1, 2, 4]),
+    () => ({
+      dialogue: [
+        { index: 1, text: "You signed it after she died.", direction: "quiet, certain" },
+        { index: 2, text: "Paper remembers what people forget.", direction: "cold" },
+        { index: 4, text: "Then so will I.", direction: "barely a whisper" },
+      ],
+    }),
+    ["dialogue", 1, "text"],
+  ],
 ];
 
 /** Paths of every string in a value. */
@@ -172,6 +184,8 @@ describe("schema versions", () => {
       generateEpisodeScript: "episode-script-v2",
       // A scene regeneration stores the whole script: the same schema.
       regenerateEpisodeScene: "episode-script-v2",
+      // Introduced with storable strings: the model answers only the rewritten lines.
+      regenerateEpisodeDialogue: "episode-dialogue-v1",
     });
   });
 });
@@ -196,6 +210,7 @@ describe("the provider's JSON schema", () => {
       storyContent: story.storyContentSchema,
       episodeScript: episode.episodeScriptSchema,
       sceneRegeneration: episode.sceneRegenerationSchema,
+      dialogueRegeneration: episode.dialogueRegenerationSchema,
     };
     return Object.fromEntries(
       Object.entries(schemas).map(([name, schema]) => [name, { provider: zodOutputFormat(schema).schema, zod: z.toJSONSchema(schema) }]),
@@ -221,7 +236,7 @@ describe("the provider's JSON schema", () => {
     withNul.overview.title = `A${NUL}B`;
     expect(unrefined.parseDramaAnalysis(withNul).success).toBe(true);
 
-    expect(Object.keys(refined)).toHaveLength(8);
+    expect(Object.keys(refined)).toHaveLength(9);
     expect(refined).toEqual(plain);
     // Sanity: the comparison sees the strings' limits.
     expect(JSON.stringify(refined.characterRegeneration.zod)).toContain('"maxLength":80');

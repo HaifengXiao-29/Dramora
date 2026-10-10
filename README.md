@@ -223,12 +223,17 @@ The migrations create:
 - `20261009150000_anonymous_guard.sql` — a restrictive policy
   ("Anonymous sessions have no access") on all ten tables `authenticated` can
   reach, so an `is_anonymous` session can't read or write anything.
+- `20261010100000_episode_dialogue.sql` — `episode_versions.kind` also
+  accepts `dialogue` (one scene's dialogue rewritten), and `target` (the scene
+  number) is required for both `scene` and `dialogue`. The two CHECKs are
+  re-created; every existing row satisfies them unchanged. See **AI Episode
+  Generator**.
 
-The M9 migrations are additive: no table or column is dropped, renamed or
-rewritten. Migrations are forward-only: undo a change with a new migration.
-Every new table must grant `service_role` its privileges, enable RLS and get
-the anonymous guard if `authenticated` can reach it, or
-`scripts/db/privileges-test.sql` fails.
+The M9 migrations and the dialogue migration are additive: no table or column
+is dropped, renamed or rewritten. Migrations are forward-only: undo a change
+with a new migration. Every new table must grant `service_role` its
+privileges, enable RLS and get the anonymous guard if `authenticated` can
+reach it, or `scripts/db/privileges-test.sql` fails.
 
 **Option A — Supabase CLI (recommended).** The CLI is installed as a dev
 dependency:
@@ -246,8 +251,8 @@ see §2.2 and §2.6 of the
 
 **Option B — SQL editor.** Open **SQL Editor** in the Supabase dashboard and run
 **every** file in `supabase/migrations/`, one at a time, in filename (timestamp)
-order — currently 13 files, from `20261002213000_foundation.sql` to
-`20261009150000_anonymous_guard.sql`. (Use this only for a fresh project;
+order — currently 14 files, from `20261002213000_foundation.sql` to
+`20261010100000_episode_dialogue.sql`. (Use this only for a fresh project;
 prefer the CLI so migration history is tracked.)
 
 **Adding migrations later:**
@@ -313,6 +318,24 @@ retries are safe. Failures throw `CreditError` with codes such as
 `INSUFFICIENT_CREDITS`, `CREDIT_TRANSACTION_ALREADY_EXISTS`,
 `INVALID_CREDIT_AMOUNT`, `REFUND_NOT_ALLOWED` and `CREDITS_UNAVAILABLE`, each
 with a user-friendly message.
+
+**Not enough credits.** When a page shows that the balance can't pay for a
+run, its "not enough credits" message ends with the user's next step,
+computed on the server by `getCreditTopUpPath()`
+(`lib/billing/credit-path.server.ts`; the pure resolver in
+`lib/billing/credit-path.ts` mirrors the Billing page's plan actions) and
+rendered by `CreditTopUpHint` (`components/credits/credit-top-up-hint.tsx`):
+*view plans* when a plan (or a higher one) can be bought (also the fallback
+when billing can't be read; the Billing page explains); *open Billing* when
+the subscription needs attention first (payment problem, paused, canceling,
+unrecognized plan); the next allowance and its renewal date when the user is
+already on the largest plan that can be bought; and "More credits can't be
+added right now…" when billing isn't configured or no plan has a price. It
+never points at a plan that can't be bought, and the browser never decides
+it. The dashboard's Credits card adds a low-balance note with the hint when
+the balance can't pay for the cheapest new run (an analysis, story or episode
+script — `CHEAPEST_AI_RUN_COST` in `components/dashboard/credit-costs.ts`,
+10 credits today).
 
 **Tests:** `npm run test:db` (SQL suite + parallel-connection concurrency
 tests, e.g. two simultaneous 80-credit deductions on 100 credits → exactly one
@@ -612,6 +635,12 @@ constraint and gets the existing analysis back — no second charge, no second
 AI call. After a failed (refunded) analysis the form issues a fresh id, so
 trying again is a new request.
 
+**Try again and Run again.** A failed analysis offers *Try again*
+(`/dashboard/analyzer?retry=<id>`) and a completed one **Run again · 10
+credits** (`?rerun=<id>`). Both open the form prefilled with that analysis's
+inputs (read through RLS, so only the user's own, and only with the matching
+status); submitting is always a new paid analysis with its own request id.
+
 **Recovery of interrupted analyses.** If a process dies mid-analysis, its row
 stays `processing`. `settleUnfinished(userId)` marks rows still processing
 after `ANALYSIS_STALE_AFTER_MS` (6 minutes, longer than any legitimate run) as
@@ -626,9 +655,12 @@ late write can't overwrite a settled result.
 **Prompt and schema versioning.** `promptVersion` and `schemaVersion` in
 `lib/ai/operations.ts` are stored with every analysis (with the provider, model,
 token usage and latency — server-only columns users can't read). Bump them
-whenever the prompt or schema changes. Since Milestone 9 all seven prompts are
-at `v2` (the retry correction note) and so are the schemas (every string must
-be storable — no U+0000 or lone surrogate, `lib/ai/schemas/text.ts`).
+whenever the prompt or schema changes. Since Milestone 9 the seven M5–M7
+prompts are at `v2` (the retry correction note) and so are the schemas (every
+string must be storable — no U+0000 or lone surrogate,
+`lib/ai/schemas/text.ts`); the dialogue rewrite added afterwards
+(`regenerateEpisodeDialogue`) was built with both and starts at
+`episode-dialogue-v1`.
 
 **Limits.** Source text 200–30,000 characters, title ≤ 120 characters (checked
 by Zod and by database constraints); reasoning effort `low` (extraction and
@@ -686,7 +718,8 @@ episode can then be written as a script by the **AI Episode Generator**
 
 ```text
 Browser ─▶ createStoryAction / generateStoryAction / restoreStoryVersionAction
-           (brief fields, story id, operation, target, direction, requestId only)
+           (brief fields, story id, operation, target, direction, base version id,
+            shown episode count, requestId only)
              └─▶ story service ─▶ repository (story_versions, service role)
                               ├─▶ analyzer repository (the user's own analysis, patterns only)
                               ├─▶ credit service (deduct / refund)
@@ -716,8 +749,8 @@ schema; the adapter sends it as the structured-output schema (shape only —
 limits are hints) and the service validates every
 response before saving, with stricter checks on top — character names unique,
 an outline with exactly the story's episode count numbered 1…n, a regenerated
-character whose name no other character uses, a regenerated episode that keeps
-its number. The full snapshot an answer makes (bible + outline, merged with
+character whose name no other character uses, a regenerated outline entry that
+keeps its number. The full snapshot an answer makes (bible + outline, merged with
 the base version) must also fit `STORY_CONTENT_MAX_BYTES` (290,000 bytes of
 JSON, `lib/config/stories.ts`; the database allows 300,000 bytes of jsonb),
 since the per-field limits alone allow more for CJK text: too big is
@@ -733,12 +766,33 @@ version, and stored content is re-validated when read.
 | Generate the story bible (or regenerate the whole story) | 15 credits (`GENERATE_STORY`) |
 | Generate or regenerate the episode outline | 20 credits per started block of 10 episodes (`GENERATE_EPISODE_OUTLINE`): 3–10 episodes = 20, 11–20 = 40 |
 | Regenerate one character | 5 credits (`REGENERATE_STORY_CHARACTER`) |
-| Regenerate one outline episode | 5 credits (`REGENERATE_OUTLINE_EPISODE`) |
+| Regenerate one outline entry ("Regenerate outline entry"; ledger: "Outline entry regeneration") | 5 credits (`REGENERATE_OUTLINE_EPISODE`) |
 
 Every regeneration can carry a short direction from the user ("make the rival
 more sympathetic", ≤ 500 characters), fenced as data in the prompt. An outline
-needs a story bible first; a character or episode must exist. If an
+needs a story bible first; a character or outline entry must exist. If an
 operation doesn't fit, nothing is charged.
+
+**Story page.** On the current version each outline row has **Write
+script** / **Open script** ("Writing…" while one runs) without expanding
+it; the expanded row shows the entry and **Regenerate outline entry · 5
+credits**, which rewrites only that outline entry, never the episode's script. An **Episode scripts** list shows
+the story's scripts that the outline on screen doesn't reach — the version
+has no outline (e.g. after "Regenerate story"), the outline no longer has
+those episodes, an earlier version is shown, or the current version can't be
+displayed — so every script stays one click away. **Create & generate** saves
+the brief first; if the generation is refused before anything was charged,
+the story opens with a notice saying why (not enough credits, a per-user AI
+limit, or the generator unavailable — `story-saved-no-credits`,
+`story-saved-limited`, `story-saved-unavailable` in `lib/notices.ts`).
+
+**Try again.** When the latest generation failed and nothing changed since,
+the story page's "The last generation didn't complete" alert offers **Try
+again · {cost}**: the same operation and target as a new paid run (fresh
+request id, normal cost), with the failed attempt's direction prefilled. It is
+hidden while an earlier version is on screen and when the target no longer
+fits the current version (the character or outline entry is gone, or an
+outline has no story to build on).
 
 **Credit flow, refunds and idempotency.** Like the Analyzer, built from the
 shared `generateValidated` + `createSettlement` blocks:
@@ -748,13 +802,20 @@ shared `generateValidated` + `createSettlement` blocks:
    user's own) and checks the operation fits. The page sends the version it
    showed; if the story changed since (another tab generated or restored), the
    request is refused before anything is charged, so a stale page can't
-   rewrite the wrong character or episode. A replay returns the existing
+   rewrite the wrong character or outline entry. An outline is sized and charged by
+   the brief's episode count, so the page also sends the count it showed
+   (`shownEpisodeCount`, a required field of `GenerateStoryRequest`); if the
+   stored brief asks for a different number (e.g. edited in another tab), the
+   outline is refused with `BRIEF_CHANGED` before anything is charged — the
+   user pays the cost the page showed. A replay returns the existing
    version; otherwise the per-user AI quota is checked (as for the Analyzer).
 2. It **claims** the request: a `processing` row in `story_versions` keyed by
    `(user_id, request_id)`, then re-checks the in-flight limit. A partial
    unique index allows **one generation per story at a time** — a second
    concurrent request is refused ("a generation is already running") instead
-   of racing on the same base version.
+   of racing on the same base version. The current version and, for an
+   outline, the brief's episode count are checked again right after the
+   claim (a change meanwhile deletes the unstarted claim and refuses).
 3. It **deducts** the server-side cost through the credit service with the
    reference `story:{version id}`. Not enough credits → the unstarted row is
    deleted and nothing is charged.
@@ -795,9 +856,9 @@ idempotent.
 **Limits.** 3–20 episodes (`STORY_LIMITS`, also a database CHECK); episode
 length 60, 90, 120 or 180 s (also a database CHECK); premise 20–4,000
 characters, title ≤ 120, direction ≤ 500; at most 16,000 output tokens for a
-story bible or outline (6,000 for one character or episode), reasoning
+story bible or outline (6,000 for one character or outline entry), reasoning
 included; 180 s per attempt for a bible or outline and 110 s for one
-character or episode, at most 2 attempts and 240 s in total (same retry rule
+character or outline entry, at most 2 attempts and 240 s in total (same retry rule
 as the Analyzer) — below the route's `maxDuration` (300 s), which is below the
 stale threshold. Every string and list in the schemas is bounded.
 
@@ -837,12 +898,12 @@ with location, time of day, characters, a summary, action and dialogue lines
 direction, a transition and a scene hook. The episode page
 (`/dashboard/stories/<id>/episodes/<n>`, linked from the story workspace's
 outline) shows it as a **screenplay** and as a per-scene **production
-breakdown**; users can regenerate the whole episode or one scene with an
-optional direction, edit the screenplay text, copy it, export `.txt` and
-`.json`, and restore earlier versions. There is **no video, voice/TTS, image or
-audio generation** and no production provider of any kind: the package is
-provider-neutral (no provider-specific fields) so later production tools can
-consume it.
+breakdown**; users can regenerate the whole episode, one scene or only one
+scene's dialogue with an optional direction, edit the screenplay text, copy
+it, export `.txt` and `.json`, and restore earlier versions. There is **no
+video, voice/TTS, image or audio generation** and no production provider of
+any kind: the package is provider-neutral (no provider-specific fields) so
+later production tools can consume it.
 
 ```text
 Browser ─▶ generateEpisodeAction / saveEpisodeEditAction / restoreEpisodeVersionAction
@@ -856,7 +917,7 @@ Pages ─▶ lib/db/episodes.ts (signed-in user's RLS client: episodes, versions
 
 | Piece | Where |
 | --- | --- |
-| Per-operation limits and versions | `lib/ai/operations.ts` (`generateEpisodeScript`, `regenerateEpisodeScene`) |
+| Per-operation limits and versions | `lib/ai/operations.ts` (`generateEpisodeScript`, `regenerateEpisodeScene`, `regenerateEpisodeDialogue`) |
 | Prompts | `lib/ai/prompts/episode.ts` (story, outline and user direction fenced as data) |
 | Output schemas (Zod) | `lib/ai/schemas/episode.ts` |
 | Screenplay rendering | `lib/episodes/screenplay.ts` (deterministic, client-safe) |
@@ -877,7 +938,16 @@ image or audio provider is configured or called.
 in order, dialogue always names its speaker, action lines carry no speaker or
 delivery, a regenerated scene keeps its number, and the rendered screenplay
 must fit the **40,000-character** stored limit (a regenerated scene is checked
-together with the rest of the script). Every string and list is bounded.
+together with the rest of the script). A dialogue rewrite is validated
+against `dialogueRegenerationSchema`: the model returns only the scene's
+dialogue lines, keyed by their index in the scene — exactly one entry per
+dialogue line, with new words and delivery. The server merges only those two
+fields into a copy of the stored scene (`parseDialogueInScript` /
+`mergeDialogue` in `lib/ai/schemas/episode.ts`), so every line keeps its kind,
+speaker and place, and the action lines, staging and the scene's directions,
+transition and hook stay exactly as stored — nothing else is taken from the
+model; then the whole script is validated again (e.g. its length). Every
+string and list is bounded.
 Invalid output and transient failures are retried once within the time
 budget (`generateValidated`; the correction note points a regenerated
 scene's problems at that scene, including how much shorter it must be);
@@ -891,14 +961,26 @@ package (JSONB) and the screenplay rendered from it.
 | --- | --- |
 | Write the episode script (or rewrite the whole episode) | 10 credits (`GENERATE_EPISODE_SCRIPT`) |
 | Regenerate one scene | 3 credits (`REGENERATE_EPISODE_SCENE`) |
+| Rewrite one scene's dialogue only ("Regenerate dialogue" on each scene card in the Production breakdown; ledger: "Dialogue regeneration") | 3 credits (the scene price, `REGENERATE_EPISODE_SCENE`) |
 | Edit the screenplay text | Free |
 
-Both generations can carry a short direction from the user ("make the
+Every generation can carry a short direction from the user ("make the
 confrontation colder", ≤ 500 characters), fenced as data in the prompt. A
 script needs the story's episode outline, and the episode must be in the
-story's current outline; a scene regeneration needs an existing script and
-scene. Opening the episode page never charges anything. If an operation
-doesn't fit, nothing is charged.
+story's current outline; a scene or dialogue regeneration needs an existing
+script and scene, and a dialogue rewrite a scene with dialogue (otherwise its
+button is disabled — "This scene has no dialogue." — and the server refuses
+with `NO_DIALOGUE` before anything is claimed). Opening the episode page never
+charges anything. If an operation doesn't fit, nothing is charged.
+
+**Try again.** When the latest change failed and nothing changed since, the
+episode page's "The last change didn't complete" alert offers **Try again ·
+{cost}**: the same operation (and scene), built on the current version,
+with the failed attempt's direction prefilled — a new paid run with a fresh
+request id at the normal cost. It isn't offered for a failed edit or while an
+earlier version is on screen, and is disabled when it can't run now (the
+episode left the outline, the scene is gone or, for a dialogue rewrite, has
+no dialogue).
 
 **Credit flow, refunds and idempotency.** Built from the same
 `generateValidated` + `createSettlement` blocks as the other tools:
@@ -941,14 +1023,20 @@ regeneration renders the screenplay from the package again (the edited text
 stays in its own version).
 
 **Versioning and restore.** Every completed change — the first script, a full
-rewrite, one regenerated scene or an edit — is a new `episode_versions` row
-holding the whole package and screenplay; regenerating one scene copies the
-other scenes from the base version. The database numbers versions per episode
-when they complete and makes the newest current; completed versions never
-change again. Users can restore any earlier completed version (it becomes
-`current_version_id`); a trigger rejects anything that isn't a completed
-version of the same episode, and **no restore while a change runs**, since
-its completion would replace the choice.
+rewrite, one regenerated scene, one scene's rewritten dialogue or an edit — is
+a new `episode_versions` row (`kind` `episode`, `scene`, `dialogue` or `edit`;
+`scene` and `dialogue` record the scene number as `target`) holding the whole
+package and screenplay; regenerating one scene or its dialogue copies the rest
+from the base version. A `dialogue` version's `schema_version` names its
+answer contract (`episode-dialogue-v1`); its content is the same package
+format as every other version, so stored scripts are read by their content
+(`parseStoredEpisodeScript`). The database numbers versions per episode when
+they complete and makes the newest current; completed versions never change
+again. The version history says that the current version is the one shown,
+copied and downloaded. Users can restore any earlier completed version (it
+becomes `current_version_id`); a trigger rejects anything that isn't a
+completed version of the same episode, and **no restore while a change runs**,
+since its completion would replace the choice.
 
 **Recovery of interrupted runs.** `settleUnfinished(userId)` in
 `lib/episodes/service.ts` marks script changes still `processing` after
@@ -961,13 +1049,13 @@ cron, and is idempotent.
 **Limits.** 2–12 scenes per script and at most 30 action/dialogue lines per
 scene (`EPISODE_LIMITS`); direction ≤ 500 characters and screenplay ≤ 40,000
 characters (both also database CHECKs); at most 16,000 output tokens for a
-script and 6,000 for one scene, reasoning included; 180 s per attempt for a
-script and 110 s for a scene, at most 2 attempts and 240 s in total (same
-retry rule as the Analyzer). As for stories, the episode route's
-`maxDuration` must stay above the 240 s budget and below the 6-minute stale
-threshold. An edit that changes nothing is refused, and an episode keeps at
-most 100 versions — generations and edits; failed attempts don't count and
-have a separate bound of 1,000 (database triggers; free edits can't grow
+script and 6,000 for one scene or its dialogue, reasoning included; 180 s per
+attempt for a script and 110 s for a scene or its dialogue, at most 2 attempts
+and 240 s in total (same retry rule as the Analyzer). As for stories, the
+episode route's `maxDuration` must stay above the 240 s budget and below the
+6-minute stale threshold. An edit that changes nothing is refused, and an
+episode keeps at most 100 versions — generations and edits; failed attempts
+don't count and have a separate bound of 1,000 (database triggers; free edits can't grow
 storage without bound). Line endings are normalized before limits are checked (form posts send
 CRLF), here and in the Analyzer and Story Generator.
 
@@ -987,8 +1075,9 @@ episodes. Edits are constrained to be free and model-less in the database.
 **Testing without API keys.** The fake provider (`tests/support/fake-ai.ts`)
 stands in for Claude: `npm test` covers the episode schemas, prompts,
 validation and the paid workflow (charges, refunds, idempotency, stale pages,
-one change at a time); `npm run test:db` runs `scripts/db/episodes-test.sql`
-(RLS, column grants, lifecycle triggers, ownership).
+one change at a time, dialogue merges); `npm run test:db` runs
+`scripts/db/episodes-test.sql` (RLS, column grants, lifecycle triggers,
+ownership, the `dialogue` kind).
 
 ## Accounts: sign-up, password reset and onboarding
 
@@ -1064,10 +1153,11 @@ provider-neutral, so one can be plugged in as another sink.
   `subscription_paid` (the first subscription invoice paid). `signup` is
   recorded once per account, when its free credits are first granted.
 - **Refusals that started nothing record no event** (since M9): per-user
-  limits, generator unavailable, stale page, missing story, part, outline,
-  script or scene, a change already running, the episode version limit — the
-  `PRE_CLAIM` / `GENERATE_PRE_CLAIM` lists in `lib/analyzer/actions.ts`,
-  `lib/stories/actions.ts` and `lib/episodes/actions.ts`. No run was claimed
+  limits, generator unavailable, stale page or brief, missing story, part,
+  outline, script or scene, a scene without dialogue, a change already
+  running, the episode version limit — the `PRE_CLAIM` / `GENERATE_PRE_CLAIM`
+  lists in `lib/analyzer/actions.ts`, `lib/stories/actions.ts` and
+  `lib/episodes/actions.ts`. No run was claimed
   (or the claim was undone at once), nothing charged, no AI call, so a client
   resubmitting them can't write rows. `INSUFFICIENT_CREDITS` is still recorded
   (a funnel signal). M8 recorded such refusals as `analyzer_started` / `analyzer_failed`,
@@ -1380,11 +1470,12 @@ components/
   projects/             Project form, card, edit/delete dialogs, status badge
   settings/             Profile form
   billing/              Plan card, plan-change dialog, billing action/refresh buttons, status badge, sync poller
-  credits/              Credit history table and signed amounts
+  credits/              Credit history table, signed amounts and the "not enough credits" top-up hint
   analyzer/             Analyzer form, report, history list and status badge
-  stories/              Story brief form, story workspace (bible, outline, regeneration, versions), list
-  episodes/             Episode page (screenplay, production breakdown, generate/regenerate, edit,
-                        copy/export, versions, processing and failure states)
+  stories/              Story brief form, story workspace (bible, outline, regeneration, versions, episode
+                        scripts list), list
+  episodes/             Episode page (screenplay, production breakdown, generate/regenerate scene or dialogue,
+                        edit, copy/export, versions, processing and failure states with Try again)
   feedback/             FlashToast (toast after server-side redirects)
   forms/                Shared form helpers (field errors, submit button)
 lib/
@@ -1405,7 +1496,7 @@ lib/
   db/                   Server-only data access for the signed-in user (RLS client)
   credits/              Credit service (server-only mutations), queries, errors, types
   billing/              Stripe billing: plan resolver, gateway (stripe.ts), config (mode checks), credit policy,
-                        service, webhooks, actions
+                        credit top-up path, service, webhooks, actions
   rate-limit/           Server-side fixed-window rate limiter (rate_limit_counters, service role; fails open)
   ops/                  Maintenance sweep, cron authorization, config.status startup summary
   analytics/            Event catalog, track(), public-page counter
@@ -1546,6 +1637,15 @@ shadcn/ui; Supabase SSR auth (sign-up, login, logout, email callback);
 - Operations: structured logs without secrets, emails or user content (redacted errors), `config.status` startup line, maintenance cron that settles interrupted runs and pending refunds, ops views for unsettled runs, webhook failures and AI failures
 - Deployment: security headers (CSP, HSTS), Node 24 pinned, CI on pull requests, `.env.example` rewritten per scope, [`docs/PRODUCTION_CHECKLIST.md`](./docs/PRODUCTION_CHECKLIST.md)
 - A final security review; its fixes are included in the items above (confirmation sessions, the sign-up email limit, storable AI output and content-rejected saves, story snapshot size, analytics refusals and cap)
+
+**M5–M7 finishing pass** (after M9):
+
+- Dialogue regeneration: "Regenerate dialogue" on each scene card rewrites only one scene's dialogue lines (words and delivery) for the scene price; the server merges only those lines and keeps everything else; its own prompt/schema version; migration `20261010100000_episode_dialogue.sql`
+- "Try again · {cost}" on a failed story generation or episode change (same operation and target, prefilled direction, a new paid run); "Run again" on completed analyses
+- Outlines refused with `BRIEF_CHANGED` before any charge when the brief's episode count changed since the page loaded
+- Story page: "Write script" / "Open script" on every outline row, "Regenerate outline entry", and an "Episode scripts" list for scripts the outline on screen doesn't reach
+- "Not enough credits" messages on the AI pages end with a server-computed next step (`CreditTopUpHint`); a low-balance note on the dashboard's Credits card
+- Copy: notices when Create & generate is refused, the project delete dialog (analyses, stories and scripts are kept), "Draft" stories on the dashboard and project pages, the episode version history, "Rewrite one scene's dialogue" on the public tool page and pricing; page-header actions wrap below the title
 
 ## Future milestones
 

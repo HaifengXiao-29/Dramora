@@ -1,6 +1,8 @@
 -- Episode Generator schema tests: RLS and column grants on episodes and
 -- episode_versions, same-owner composite foreign keys (episode → story,
--- version → episode), the version lifecycle triggers (versions start
+-- version → episode), the kinds of change (a whole episode, one scene, one
+-- scene's dialogue — both naming their scene — or a free edit), the version
+-- lifecycle triggers (versions start
 -- processing, settled versions are immutable incl. their screenplay,
 -- numbering on completion, failures keep no content, completion makes a
 -- version current, the current version must be a completed version of the
@@ -385,6 +387,73 @@ begin
   raise notice 'PASS settled versions never change, screenplay included (only refund bookkeeping)';
 end $$;
 
+-- A dialogue regeneration names its scene and goes through the same lifecycle
+-- as any other change (episode 2 is idle here). Everything in the block is
+-- rolled back at the end (custom SQLSTATE), so the fixtures stay as they are.
+do $$
+declare r record;
+begin
+  begin
+    begin
+      insert into public.episode_versions
+        (episode_id, user_id, request_id, kind, credits_charged, provider, model, prompt_version, schema_version)
+      values ('a0000000-0000-4000-8000-0000000e0002', 'a1a1a1a1-0000-4000-8000-000000000001', gen_random_uuid(),
+              'dialogue', 3, 'fake', 'fake-model-1', 'episode-dialogue-v1', 'episode-dialogue-v1');
+      raise exception 'FAIL: a dialogue regeneration without its scene was accepted';
+    exception when check_violation then null;
+    end;
+    begin
+      insert into public.episode_versions (episode_id, user_id, request_id, kind, target, credits_charged, schema_version)
+      values ('a0000000-0000-4000-8000-0000000e0002', 'a1a1a1a1-0000-4000-8000-000000000001', gen_random_uuid(),
+              'dialog', 2, 3, 'episode-dialogue-v1');
+      raise exception 'FAIL: an unknown kind was accepted';
+    exception when check_violation then null;
+    end;
+
+    insert into public.episode_versions
+      (id, episode_id, user_id, request_id, kind, target, base_version_id, credits_charged, provider, model,
+       prompt_version, schema_version)
+    values ('a0000000-0000-4000-8000-0000000f00d1', 'a0000000-0000-4000-8000-0000000e0002',
+            'a1a1a1a1-0000-4000-8000-000000000001', gen_random_uuid(), 'dialogue', 2,
+            'a0000000-0000-4000-8000-0000000f0021', 3, 'fake', 'fake-model-1', 'episode-dialogue-v1', 'episode-dialogue-v1');
+    select * into r from public.episode_versions where id = 'a0000000-0000-4000-8000-0000000f00d1';
+    assert r.status = 'processing' and r.kind = 'dialogue' and r.target = 2, 'a dialogue regeneration starts as processing';
+    -- One change per episode: a dialogue rewrite blocks the episode like any other.
+    begin
+      insert into public.episode_versions (episode_id, user_id, request_id, kind, target, schema_version)
+      values ('a0000000-0000-4000-8000-0000000e0002', 'a1a1a1a1-0000-4000-8000-000000000001', gen_random_uuid(),
+              'scene', 1, 'v1');
+      raise exception 'FAIL: a second change ran beside a dialogue regeneration';
+    exception when unique_violation then null;
+    end;
+
+    update public.episode_versions
+    set status = 'completed', content = '{"title": "e2", "scenes": [2]}', script_text = 'EPISODE 2 — NEW DIALOGUE'
+    where id = 'a0000000-0000-4000-8000-0000000f00d1';
+    select * into r from public.episode_versions where id = 'a0000000-0000-4000-8000-0000000f00d1';
+    assert r.version_number = 2, 'a dialogue regeneration is numbered like any version';
+    assert (select current_version_id from public.episodes where id = 'a0000000-0000-4000-8000-0000000e0002')
+           = 'a0000000-0000-4000-8000-0000000f00d1', 'its completion makes it current';
+    begin
+      update public.episode_versions set target = 3 where id = 'a0000000-0000-4000-8000-0000000f00d1';
+      raise exception 'FAIL: a settled dialogue regeneration changed its scene';
+    exception when check_violation then null;
+    end;
+    begin
+      update public.episode_versions set kind = 'scene' where id = 'a0000000-0000-4000-8000-0000000f00d1';
+      raise exception 'FAIL: a settled dialogue regeneration changed its kind';
+    exception when check_violation then null;
+    end;
+    raise exception 'roll back the dialogue fixtures' using errcode = 'DLG01';
+  exception when sqlstate 'DLG01' then null;
+  end;
+  assert not exists (select 1 from public.episode_versions where id = 'a0000000-0000-4000-8000-0000000f00d1'),
+    'the dialogue fixtures were rolled back';
+  assert (select current_version_id from public.episodes where id = 'a0000000-0000-4000-8000-0000000e0002')
+         = 'a0000000-0000-4000-8000-0000000f0021', 'episode 2 is as it was';
+  raise notice 'PASS a dialogue regeneration names its scene, runs alone, is numbered, made current and then immutable';
+end $$;
+
 -- V5: a rewrite of episode 1 that stays processing (for the checks below and the RLS tests).
 insert into public.episode_versions
   (id, episode_id, user_id, request_id, kind, base_version_id, credits_charged, provider, model,
@@ -404,6 +473,12 @@ declare
     $q$ kind = 'scene' $q$,
     $q$ kind = 'scene', target = 0 $q$,
     $q$ kind = 'scene', target = 21 $q$,
+    $q$ kind = 'dialogue' $q$,
+    $q$ kind = 'dialogue', target = 0 $q$,
+    $q$ kind = 'dialogue', target = 21 $q$,
+    $q$ kind = 'dialog', target = 1 $q$,
+    $q$ kind = 'Dialogue', target = 1 $q$,
+    $q$ kind = 'lines', target = 1 $q$,
     $q$ kind = 'edit' $q$,
     $q$ kind = 'edit', credits_charged = 0 $q$,
     $q$ status = 'done' $q$,
@@ -445,6 +520,11 @@ begin
   -- Boundaries that are allowed.
   update public.episode_versions set direction = repeat('d', 500), script_text = repeat('s', 40000)
   where id = 'a0000000-0000-4000-8000-0000000f0005';
+  -- A scene or its dialogue, with the scene they rewrite (then back to the rewrite it is).
+  update public.episode_versions set kind = 'dialogue', target = 1 where id = 'a0000000-0000-4000-8000-0000000f0005';
+  update public.episode_versions set kind = 'dialogue', target = 20 where id = 'a0000000-0000-4000-8000-0000000f0005';
+  update public.episode_versions set kind = 'scene', target = 12 where id = 'a0000000-0000-4000-8000-0000000f0005';
+  update public.episode_versions set kind = 'episode', target = null where id = 'a0000000-0000-4000-8000-0000000f0005';
   update public.episode_versions set direction = null, script_text = null
   where id = 'a0000000-0000-4000-8000-0000000f0005';
   assert (select status from public.episode_versions where id = 'a0000000-0000-4000-8000-0000000f0005') = 'processing';

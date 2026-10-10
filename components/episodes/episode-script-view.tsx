@@ -1,11 +1,11 @@
 "use client";
 
 import { CircleAlert, Coins, FileText, Info, ListOrdered, PenLine, Sparkles } from "lucide-react";
-import Link from "next/link";
 import { useState } from "react";
 
+import { CreditTopUpHint } from "@/components/credits/credit-top-up-hint";
 import { GenerateEpisodeDialog, useEpisodeGenerationPending } from "@/components/episodes/generate-episode-dialog";
-import { creditsLabel, EPISODE_INCLUDES, scriptFileName } from "@/components/episodes/labels";
+import { creditsLabel, episodeDialogCopy, scriptFileName, TEXT_EDITS_WARNING } from "@/components/episodes/labels";
 import { ProductionBreakdown } from "@/components/episodes/production-breakdown";
 import { ScreenplayText } from "@/components/episodes/screenplay-text";
 import { CopyTextButton, DownloadTextButton } from "@/components/episodes/script-export-buttons";
@@ -16,13 +16,15 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { EpisodeScript } from "@/lib/ai/schemas/episode";
+import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { formatCredits } from "@/lib/config/credits";
 import type { EpisodeVersionKind } from "@/lib/config/episodes";
 
 /**
  * A completed version of the episode's script: the screenplay text (copy,
  * download, edit as a new free version) and the structured production
- * breakdown (download as JSON, regenerate a scene), plus a full rewrite.
+ * breakdown (download as JSON, regenerate a scene or its dialogue), plus a
+ * full rewrite.
  * Changing controls appear only on the current version.
  */
 
@@ -43,8 +45,10 @@ type EpisodeScriptViewProps = {
   meta: React.ReactNode;
   /** Current balance, or null when it couldn't be read. */
   balance: number | null;
+  /** How this user can get more credits (decided on the server). */
+  creditPath: CreditTopUpPath;
   /** Server-decided costs (display only — the server charges). */
-  costs: { episode: number; scene: number };
+  costs: EpisodeCosts;
   /** Why AI changes can't start now (no AI provider, a change running), or null. */
   blockedReason: string | null;
   /** Why the whole episode can't be rewritten (e.g. it's no longer in the outline), or null. */
@@ -52,6 +56,8 @@ type EpisodeScriptViewProps = {
   /** A script change is running: edits wait for it. */
   changeRunning: boolean;
 };
+
+type EpisodeCosts = { episode: number; scene: number; dialogue: number };
 
 const TAB_TRIGGER_CLASS =
   "h-10 flex-1 px-3 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-sm sm:flex-none lg:h-7 dark:data-[state=active]:border-input dark:data-[state=active]:bg-input/30";
@@ -67,6 +73,7 @@ export function EpisodeScriptView({
   mode,
   meta,
   balance,
+  creditPath,
   costs,
   blockedReason,
   rewriteDisabledReason,
@@ -78,9 +85,7 @@ export function EpisodeScriptView({
   const isEdit = version.kind === "edit";
   const editDisabled = changeRunning || generationPending;
 
-  const textEditsWarning = isEdit
-    ? "The current version has text edits. The new version is built from the production breakdown, not your edited text, so it won't include those edits — earlier versions keep them."
-    : null;
+  const textEditsWarning = isEdit ? TEXT_EDITS_WARNING : null;
 
   const fileName = (extension: "txt" | "json") =>
     scriptFileName(storyTitle, episodeNumber, version.versionNumber, extension);
@@ -125,21 +130,17 @@ export function EpisodeScriptView({
             <GenerateEpisodeDialog
               operation="episode"
               cost={costs.episode}
-              title={`Rewrite episode ${episodeNumber}?`}
-              description="Writes a new script for this episode from the story and its current outline. The current version stays in the version history."
-              includes={EPISODE_INCLUDES}
+              {...episodeDialogCopy(episodeNumber, true)}
               warning={textEditsWarning}
               disabledReason={rewriteDisabledReason}
               triggerLabel="Rewrite episode"
-              confirmLabel="Rewrite episode"
-              directionPlaceholder="e.g. Open on the slap, and give the rival the last word"
             />
           </div>
         ) : null}
       </div>
 
       {editable && !editing ? (
-        <CreditNotice balance={balance} costs={costs} blocked={blockedReason !== null} />
+        <CreditNotice balance={balance} costs={costs} creditPath={creditPath} blocked={blockedReason !== null} />
       ) : null}
       {editable && !editing && rewriteDisabledReason && !blockedReason ? (
         <p className="flex items-start gap-2 text-sm text-muted-foreground">
@@ -235,6 +236,7 @@ export function EpisodeScriptView({
                     script={script}
                     editable={editable}
                     sceneCost={costs.scene}
+                    dialogueCost={costs.dialogue}
                     sceneWarning={textEditsWarning}
                   />
                 ) : (
@@ -255,31 +257,32 @@ export function EpisodeScriptView({
   );
 }
 
-/** Says why paid changes are unavailable when the balance is too low (editing stays free). */
+/**
+ * Says why paid changes are unavailable when the balance is too low (editing
+ * stays free). A scene and its dialogue cost the same (lib/config/episodes.ts).
+ */
 function CreditNotice({
   balance,
   costs,
+  creditPath,
   blocked,
 }: {
   balance: number | null;
-  costs: { episode: number; scene: number };
+  costs: EpisodeCosts;
+  creditPath: CreditTopUpPath;
   blocked: boolean;
 }) {
   if (blocked || balance === null || balance >= costs.episode) return null;
   const have = `${formatCredits(balance)} ${balance === 1 ? "credit" : "credits"}`;
+  const sceneChange = Math.max(costs.scene, costs.dialogue);
   return (
     <p className="flex items-start gap-2 text-sm text-muted-foreground" role="note">
       <Coins className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       <span>
-        {balance < costs.scene
-          ? `You have ${have}: rewriting the episode costs ${creditsLabel(costs.episode)} and regenerating a scene ${creditsLabel(costs.scene)}. Editing is free.`
-          : `You have ${have}: enough to regenerate a scene (${creditsLabel(costs.scene)}), not to rewrite the episode (${creditsLabel(costs.episode)}).`}{" "}
-        <Link
-          href="/dashboard/billing"
-          className="rounded-sm font-medium text-foreground underline underline-offset-4 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-        >
-          View plans
-        </Link>
+        {balance < sceneChange
+          ? `You have ${have}: rewriting the episode costs ${creditsLabel(costs.episode)} and regenerating a scene or its dialogue ${creditsLabel(sceneChange)}. Editing is free.`
+          : `You have ${have}: enough to regenerate a scene or its dialogue (${creditsLabel(sceneChange)}), not to rewrite the episode (${creditsLabel(costs.episode)}).`}{" "}
+        <CreditTopUpHint path={creditPath} />
       </span>
     </p>
   );

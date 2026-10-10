@@ -6,10 +6,16 @@ import { notFound } from "next/navigation";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { briefValues, withCurrentOption } from "@/components/stories/brief-values";
 import { EditBriefDialog } from "@/components/stories/edit-brief-dialog";
+import { EpisodeScriptList, scriptsOutsideOutline } from "@/components/stories/episode-script-list";
 import { FailedGeneration } from "@/components/stories/failed-generation";
 import { GenerateDialog, StoryGenerationProvider } from "@/components/stories/generate-dialog";
 import { GenerationProcessing } from "@/components/stories/generation-processing";
-import { creditsLabel, generatingLabel, type StoryState } from "@/components/stories/labels";
+import {
+  creditsLabel,
+  generatingLabel,
+  storyGenerationDescription,
+  type StoryState,
+} from "@/components/stories/labels";
 import { RestoreVersionButton } from "@/components/stories/restore-version-button";
 import { StoryBriefCard } from "@/components/stories/story-brief-card";
 import { StoryContentView, type EpisodeScripts } from "@/components/stories/story-content";
@@ -19,11 +25,14 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { isAIConfigured } from "@/lib/ai/config";
+import type { StoryContent } from "@/lib/ai/schemas/story";
 import { requireUser } from "@/lib/auth/session";
+import { getCreditTopUpPath } from "@/lib/billing/credit-path.server";
+import { episodeOperationCost } from "@/lib/config/episodes";
 import { storyOperationCost } from "@/lib/config/stories";
 import { getAnalysis, listAnalyses } from "@/lib/db/analyses";
 import { getCreditSummary } from "@/lib/db/credits";
-import { listStoryEpisodes } from "@/lib/db/episodes";
+import { listStoryEpisodes, type EpisodeSummary } from "@/lib/db/episodes";
 import { getProjects } from "@/lib/db/projects";
 import {
   getStory,
@@ -90,19 +99,43 @@ async function loadRecentAnalyses() {
   }
 }
 
-/** Which episodes have a script (or one being written), for the outline's links; empty if unreadable. */
-async function loadEpisodeScripts(storyId: string): Promise<EpisodeScripts> {
+/** The story's episodes with a script (or one being written), through RLS; empty if unreadable. */
+async function loadEpisodes(storyId: string): Promise<EpisodeSummary[]> {
   try {
-    const episodes = await listStoryEpisodes(storyId);
-    return Object.fromEntries(
-      episodes.map((episode) => [
-        episode.episodeNumber,
-        { hasScript: episode.currentVersionId !== null, processing: episode.processing },
-      ]),
-    );
+    return await listStoryEpisodes(storyId);
   } catch (error) {
     logger.warn("stories.detail_episodes_failed", { error });
-    return {};
+    return [];
+  }
+}
+
+/** Which episodes have a script (or one being written), for the outline's links. */
+function toEpisodeScripts(episodes: readonly EpisodeSummary[]): EpisodeScripts {
+  return Object.fromEntries(
+    episodes.map((episode) => [
+      episode.episodeNumber,
+      { hasScript: episode.currentVersionId !== null, processing: episode.processing },
+    ]),
+  );
+}
+
+/**
+ * The cost of trying a failed generation again on the current version, or
+ * null when it doesn't fit any more (its character or outline entry is gone,
+ * or an outline needs a story first) — the server checks the same, and
+ * decides the cost.
+ */
+function retryCostFor(failure: StoryVersionSummary, current: StoryContent | null, episodeCount: number): number | null {
+  const cost = storyOperationCost(failure.kind, episodeCount);
+  switch (failure.kind) {
+    case "story":
+      return cost;
+    case "outline":
+      return current ? cost : null;
+    case "character":
+      return current && failure.target !== null && failure.target < current.bible.characters.length ? cost : null;
+    case "episode":
+      return current?.outline?.episodes.some((episode) => episode.number === failure.target) ? cost : null;
   }
 }
 
@@ -135,17 +168,28 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
   const requestedVersionId = firstParam(searchParams.version);
   const wantsEarlierVersion = Boolean(requestedVersionId && requestedVersionId !== story.currentVersionId);
 
-  const [versions, credits, projects, inspiration, recentAnalyses, currentVersion, requestedVersion, episodeScripts] =
-    await Promise.all([
-      listStoryVersions(story.id),
-      getCreditSummary(),
-      getProjects(),
-      loadInspiration(story.sourceAnalysisId),
-      loadRecentAnalyses(),
-      story.currentVersionId ? readStoryVersion(story.id, story.currentVersionId) : null,
-      wantsEarlierVersion && requestedVersionId ? readStoryVersion(story.id, requestedVersionId) : null,
-      loadEpisodeScripts(story.id),
-    ]);
+  const [
+    versions,
+    credits,
+    projects,
+    inspiration,
+    recentAnalyses,
+    currentVersion,
+    requestedVersion,
+    episodes,
+    creditPath,
+  ] = await Promise.all([
+    listStoryVersions(story.id),
+    getCreditSummary(),
+    getProjects(),
+    loadInspiration(story.sourceAnalysisId),
+    loadRecentAnalyses(),
+    story.currentVersionId ? readStoryVersion(story.id, story.currentVersionId) : null,
+    wantsEarlierVersion && requestedVersionId ? readStoryVersion(story.id, requestedVersionId) : null,
+    loadEpisodes(story.id),
+    getCreditTopUpPath(),
+  ]);
+  const episodeScripts = toEpisodeScripts(episodes);
 
   // An earlier version is shown read-only; anything else falls back to the current one.
   const viewing = requestedVersion?.status === "completed" ? requestedVersion : null;
@@ -185,6 +229,28 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
         : "Draft — nothing generated yet.";
 
   const storyCost = storyOperationCost("story", story.episodeCount);
+  // "Try again" applies to the current version, so it isn't offered while an earlier one is shown.
+  const retryCost =
+    failure && !viewing ? retryCostFor(failure, currentVersion?.content ?? null, story.episodeCount) : null;
+
+  // Scripts the outline on screen doesn't link to (no outline, episodes it no longer has, a read-only version).
+  const separateScripts = shown
+    ? scriptsOutsideOutline(
+        episodes.map((episode) => ({
+          episodeNumber: episode.episodeNumber,
+          hasScript: episode.currentVersionId !== null,
+          processing: episode.processing,
+          updatedAt: episode.updatedAt,
+        })),
+        {
+          readable: shown.content !== null,
+          outlineTitles: shown.content?.outline
+            ? new Map(shown.content.outline.episodes.map((episode) => [episode.number, episode.title]))
+            : null,
+          editable: !viewing,
+        },
+      )
+    : null;
 
   return (
     <StoryGenerationProvider
@@ -192,6 +258,8 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
       baseVersionId={story.currentVersionId}
       balance={balance}
       blockedReason={blockedReason}
+      creditPath={creditPath}
+      episodeCount={story.episodeCount}
     >
       <div className="space-y-8">
         {/* Same element across refreshes, so a status change is announced. */}
@@ -285,7 +353,15 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
             ) : null}
 
             {processing ? <GenerationProcessing label={generatingLabel(processing, characterNames)} /> : null}
-            {failure ? <FailedGeneration version={failure} characterNames={characterNames} /> : null}
+            {failure ? (
+              <FailedGeneration
+                version={failure}
+                characterNames={characterNames}
+                hasOutline={Boolean(currentVersion?.content?.outline)}
+                episodeCount={story.episodeCount}
+                retryCost={retryCost}
+              />
+            ) : null}
 
             {shown?.content ? (
               <StoryContentView
@@ -294,6 +370,7 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
                 editable={!viewing}
                 episodeCount={story.episodeCount}
                 episodeScripts={episodeScripts}
+                scriptsListedSeparately={separateScripts?.scripts.length ?? 0}
                 meta={
                   <>
                     Version {shown.versionNumber}
@@ -318,6 +395,10 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
             ) : processing ? null : (
               <DraftState cost={storyCost} />
             )}
+
+            {separateScripts ? (
+              <EpisodeScriptList storyId={story.id} scripts={separateScripts.scripts} reason={separateScripts.reason} />
+            ) : null}
           </div>
 
           <div className="min-w-0 xl:col-start-2 xl:row-start-2">
@@ -351,7 +432,8 @@ function DraftState({ cost }: { cost: number }) {
           </CardTitle>
           <p className="text-sm text-muted-foreground">
             Your brief is saved. Generate the story to get its overview, characters, world and season arc (
-            {creditsLabel(cost)}); the episode outline is the next step.
+            {creditsLabel(cost)}); the episode outline is the next step, and each episode&apos;s script is written from
+            its outline row ({creditsLabel(episodeOperationCost("episode"))} each).
           </p>
         </CardHeader>
         <CardContent>
@@ -359,7 +441,7 @@ function DraftState({ cost }: { cost: number }) {
             operation="story"
             cost={cost}
             title="Generate the story"
-            description="Writes the overview, characters, world and season arc from your brief. The episode outline is the next step."
+            description={storyGenerationDescription({ regenerate: false, hasOutline: false })}
             triggerLabel="Generate story"
             confirmLabel="Generate story"
             directionPlaceholder="e.g. Keep it grounded — no supernatural twists"

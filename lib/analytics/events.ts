@@ -50,7 +50,7 @@ const creditAmount = z.int().positive().max(CREDIT_LIMITS.maxOperationAmount);
 /** Which product feature a credit deduction paid for (derived from the credit metadata). */
 export const CREDIT_FEATURES = ["analyzer", "story", "episode", "other"] as const;
 /** The operation a credit deduction paid for (derived from the credit metadata). */
-export const CREDIT_OPERATIONS = ["analyze_drama", ...STORY_OPERATIONS, "scene", "other"] as const;
+export const CREDIT_OPERATIONS = ["analyze_drama", ...STORY_OPERATIONS, "scene", "dialogue", "other"] as const;
 
 export type AnalyticsScope = "user" | "anonymous";
 
@@ -102,13 +102,13 @@ export const ANALYTICS_EVENTS = {
   },
   episode_generated: {
     scope: "user",
-    description: "An episode script (or one of its scenes) was generated.",
+    description: "An episode script (or one of its scenes, or a scene's dialogue) was generated.",
     properties: z.strictObject({ operation: episodeOperation }),
   },
   episode_generation_failed: {
     scope: "user",
     description:
-      "An episode script generation failed (nothing stays charged). Refusals that started nothing (limits, stale page, missing story, outline or scene, version cap) aren't recorded; insufficient credits is.",
+      "An episode script generation failed (nothing stays charged). Refusals that started nothing (limits, stale page, missing story, outline or scene, a scene without dialogue, version cap) aren't recorded; insufficient credits is.",
     properties: z.strictObject({ operation: episodeOperation, reason: episodeFailureReason }),
   },
   episode_edited: {

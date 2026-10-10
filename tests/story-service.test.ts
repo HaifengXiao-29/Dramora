@@ -402,6 +402,8 @@ const request = (story: StoryRecord, overrides: Partial<GenerateStoryRequest> = 
   direction: null,
   // The version the page showed: the story's current one (the same object the fake repo updates).
   baseVersionId: story.current_version_id,
+  // The brief's episode count the page showed (an outline's size and cost).
+  shownEpisodeCount: story.episode_count,
   ...overrides,
 });
 
@@ -774,6 +776,109 @@ describe("generate — episode outline", () => {
   });
 });
 
+describe("generate — the outline's brief changed since the page loaded", () => {
+  it("refuses an outline the page priced for another episode count, before claiming, charging or using an attempt", async () => {
+    const { service, store, provider, credits, limiter } = setup();
+    // The page showed 10 episodes (20 credits); another tab then set the brief to 12 (40 credits).
+    const { story, version: base } = store.seedGenerated(bibleOnly(), { episode_count: 12 });
+
+    const error = await expectStoryError(
+      service.generate(request(story, { operation: "outline", shownEpisodeCount: 10 })),
+      "BRIEF_CHANGED",
+    );
+
+    expect(error.message).toBe(STORY_ERROR_MESSAGES.BRIEF_CHANGED);
+    expect(error.message).toContain("You haven't been charged");
+    expect(store.repo.claimVersion).not.toHaveBeenCalled();
+    expect(store.versions.size).toBe(1);
+    expect(provider.requests).toHaveLength(0);
+    expect(credits.deduct).not.toHaveBeenCalled();
+    expect(credits.balance(USER)).toBe(BALANCE);
+    expect(limiter.used("aiAttempts", USER)).toBe(0);
+    expect(store.stories.get(story.id)?.current_version_id).toBe(base.id);
+  });
+
+  it("refuses an outline from a page that didn't say which count it showed (null)", async () => {
+    const { service, store, provider, credits } = setup();
+    const { story } = store.seedGenerated(bibleOnly());
+
+    await expectStoryError(service.generate(request(story, { operation: "outline", shownEpisodeCount: null })), "BRIEF_CHANGED");
+
+    expect(store.repo.claimVersion).not.toHaveBeenCalled();
+    expect(provider.requests).toHaveLength(0);
+    expect(credits.deduct).not.toHaveBeenCalled();
+  });
+
+  it("charges the shown (and stored) count's cost and returns that many episodes once the page is current", async () => {
+    const { service, store, provider, credits } = setup();
+    const { story } = store.seedGenerated(bibleOnly(), { episode_count: 12 });
+    provider.respondWith(sampleEpisodeOutline(12));
+
+    const outcome = await service.generate(request(story, { operation: "outline", shownEpisodeCount: 12 }));
+
+    const cost = storyOperationCost("outline", 12);
+    expect(cost).toBe(40);
+    expect(store.versions.get(outcome.versionId)).toMatchObject({ status: "completed", credits_charged: cost });
+    expect((store.versions.get(outcome.versionId)?.content as unknown as StoryContent).outline?.episodes).toHaveLength(12);
+    expect(credits.deduct).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ amount: cost }));
+  });
+
+  it("re-checks the brief after claiming: an episode count changed in between undoes the claim, uncharged", async () => {
+    const { service, store, provider, credits } = setup();
+    const { story } = store.seedGenerated(bibleOnly());
+    const claim = store.repo.claimVersion.getMockImplementation()!;
+    store.repo.claimVersion.mockImplementationOnce(async (claimRequest) => {
+      // Another tab saves the brief with 12 episodes after the pre-claim check, before this claim.
+      store.stories.get(story.id)!.episode_count = 12;
+      return claim(claimRequest);
+    });
+
+    await expectStoryError(service.generate(request(story, { operation: "outline", shownEpisodeCount: 10 })), "BRIEF_CHANGED");
+
+    expect(provider.requests).toHaveLength(0);
+    expect(credits.deduct).not.toHaveBeenCalled();
+    expect(store.repo.deleteUnstarted).toHaveBeenCalledTimes(1);
+    expect([...store.versions.values()].filter((v) => v.kind === "outline")).toHaveLength(0);
+  });
+
+  it("only compares the count for an outline: other operations don't depend on it", async () => {
+    const { service, store, provider, credits } = setup();
+    const { story } = store.seedGenerated(withOutline(10), { episode_count: 12 });
+    provider.respondWith({ character: sampleCharacter() }).respondWith({ episode: sampleOutlineEpisode(2) });
+
+    const character = await service.generate(request(story, { operation: "character", target: 0, shownEpisodeCount: 10 }));
+    const episode = await service.generate(
+      request(story, { operation: "episode", target: 2, shownEpisodeCount: null, baseVersionId: character.versionId }),
+    );
+
+    expect([character.status, episode.status]).toEqual(["completed", "completed"]);
+    expect(credits.balance(USER)).toBe(BALANCE - CHARACTER_COST - EPISODE_COST);
+  });
+
+  it("is checked only for the outline: other operations ignore the count", async () => {
+    const { service, store, provider } = setup();
+    const { story } = store.seedGenerated(bibleOnly());
+    provider.respondWith(sampleStoryBible());
+
+    // A regenerated story doesn't depend on the episode count, so a missing one isn't a stale brief.
+    expect((await service.generate(request(story, { operation: "story", shownEpisodeCount: null }))).status).toBe(
+      "completed",
+    );
+  });
+
+  it("replays an earlier submission of the request even after the brief changed (nothing is charged again)", async () => {
+    const { service, store, provider, credits } = setup();
+    const { story } = store.seedGenerated(bibleOnly());
+    provider.respondWith(sampleEpisodeOutline(10));
+    const input = request(story, { operation: "outline", shownEpisodeCount: 10 });
+    const first = await service.generate(input);
+    store.stories.get(story.id)!.episode_count = 12;
+
+    expect(await service.generate(input)).toEqual({ ...first, replayed: true });
+    expect(credits.deduct).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("generate — character regeneration", () => {
   it("replaces only the chosen character and keeps the rest of the bible and the outline", async () => {
     const { service, store, provider, credits } = setup();
@@ -885,7 +990,8 @@ describe("generate — episode regeneration", () => {
     });
     expect(store.versions.get(base.id)?.content).toEqual(withOutline(10));
     expect(credits.deduct).toHaveBeenCalledWith(
-      expect.objectContaining({ amount: EPISODE_COST, description: "Episode regeneration" }),
+      // An outline entry, not the episode's script (the Episode Generator charges "Episode script").
+      expect.objectContaining({ amount: EPISODE_COST, description: "Outline entry regeneration" }),
     );
     const [sent] = provider.requests;
     expect(sent.operation).toBe("regenerateOutlineEpisode");

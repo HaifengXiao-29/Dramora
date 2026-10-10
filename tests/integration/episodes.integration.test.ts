@@ -358,6 +358,7 @@ describe.skipIf(!runnable)("episode generator integration (local Supabase + fake
         target: null,
         direction: null,
         baseVersionId: null,
+        shownEpisodeCount: null,
       });
       const outline = await storyService.generate({
         userId: user.id,
@@ -367,6 +368,7 @@ describe.skipIf(!runnable)("episode generator integration (local Supabase + fake
         target: null,
         direction: null,
         baseVersionId: bible.versionId,
+        shownEpisodeCount: 10,
       });
       const afterStory = FREE_SIGNUP_CREDITS - STORY_COST - OUTLINE_COST;
       expect(await balanceOf(user.id)).toBe(afterStory);
@@ -498,6 +500,79 @@ describe.skipIf(!runnable)("episode generator integration (local Supabase + fake
         "generation",
         "generation",
       ]);
+    });
+
+    it("rewrites only a scene's dialogue (3) as a 'dialogue' version of that scene; invalid answers are refunded; a scene without dialogue is refused uncharged", async () => {
+      const user = await createUser();
+      const script = sampleEpisodeScript(3);
+      script.scenes[2].lines = [{ kind: "action", character: null, text: "Silence. The tide comes in.", direction: null }];
+      const { storyId, episodeId, versionId: v1 } = await scriptedEpisode(user, script);
+      const before = FREE_SIGNUP_CREDITS - EPISODE_COST;
+      expect(await balanceOf(user.id)).toBe(before);
+
+      const ai = new FakeAIProvider().respondWith({
+        dialogue: [
+          { index: 2, text: "Ink dries. People don't.", direction: null, character: "Intruder" },
+          { index: 1, text: "She was buried when you signed.", direction: "low, shaking" },
+        ],
+      });
+      const v2 = await makeService(ai).generate(generation(user, storyId, { operation: "dialogue", target: 2, direction: "Colder." }));
+
+      const expected = structuredClone(script);
+      expected.scenes[1].lines[1] = { ...expected.scenes[1].lines[1], text: "She was buried when you signed.", direction: "low, shaking" };
+      expected.scenes[1].lines[2] = { ...expected.scenes[1].lines[2], text: "Ink dries. People don't.", direction: null };
+      const rows = await versionsOf(episodeId);
+      expect(rows).toHaveLength(2);
+      expect(rows[1]).toMatchObject({
+        id: v2.versionId,
+        kind: "dialogue",
+        target: 2,
+        status: "completed",
+        version_number: 2,
+        base_version_id: v1,
+        direction: "Colder.",
+        credits_charged: SCENE_COST,
+        credits_refunded: false,
+        content: expected,
+        script_text: renderScreenplay(expected, { episodeNumber: 3 }),
+        prompt_version: AI_OPERATIONS.regenerateEpisodeDialogue.promptVersion,
+        schema_version: AI_OPERATIONS.regenerateEpisodeDialogue.schemaVersion,
+      });
+      expect(ai.requests.map((sent) => sent.operation)).toEqual(["regenerateEpisodeDialogue"]);
+      expect(await chargesFor(user.id, v2.versionId)).toEqual([{ type: "generation", amount: -SCENE_COST }]);
+      expect(await balanceOf(user.id)).toBe(before - SCENE_COST);
+      expect((await episodeRow(storyId))?.current_version_id).toBe(v2.versionId);
+
+      // The user reads it through RLS like any other version.
+      await signIn(user);
+      const [latest] = await listEpisodeVersions(episodeId);
+      expect(latest).toMatchObject({ id: v2.versionId, kind: "dialogue", target: 2, versionNumber: 2, creditsCharged: SCENE_COST });
+      expect(await readEpisodeVersion(episodeId, v2.versionId)).toMatchObject({ script: expected });
+      session.context = null;
+
+      // An action line instead of the dialogue, twice: failed, refunded, nothing else changes.
+      const wrong = { dialogue: [{ index: 0, text: "Explosions.", direction: null }] };
+      const ai2 = new FakeAIProvider().respondWith(wrong).respondWith(wrong);
+      expect(await caught(makeService(ai2).generate(generation(user, storyId, { operation: "dialogue", target: 1 })))).toMatchObject({
+        code: "GENERATION_FAILED",
+      });
+      const failed = (await versionsOf(episodeId))[2];
+      expect(failed).toMatchObject({ kind: "dialogue", target: 1, status: "failed", error_code: "INVALID_OUTPUT", credits_refunded: true, content: null });
+      expect(await chargesFor(user.id, failed.id)).toEqual([
+        { type: "generation", amount: -SCENE_COST },
+        { type: "refund", amount: SCENE_COST },
+      ]);
+      expect(await balanceOf(user.id)).toBe(before - SCENE_COST);
+
+      // Scene 3 has no dialogue: refused before anything is written, charged or sent.
+      const ai3 = new FakeAIProvider();
+      expect(await caught(makeService(ai3).generate(generation(user, storyId, { operation: "dialogue", target: 3 })))).toMatchObject({
+        code: "NO_DIALOGUE",
+      });
+      expect(ai3.requests).toHaveLength(0);
+      expect(await versionsOf(episodeId)).toHaveLength(3);
+      expect(await balanceOf(user.id)).toBe(before - SCENE_COST);
+      expect((await episodeRow(storyId))?.current_version_id).toBe(v2.versionId);
     });
 
     it("refuses an episode the outline doesn't have, a story without an outline, and a scene of an unwritten episode — no row, no charge", async () => {

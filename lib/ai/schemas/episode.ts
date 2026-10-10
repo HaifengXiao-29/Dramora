@@ -149,6 +149,141 @@ export function parseSceneInScript(value: unknown, script: EpisodeScript, number
   return { success: false, error: new z.ZodError(issues) as z.ZodError<EpisodeScript> };
 }
 
+// ------------------------------------------------------------------ dialogue
+
+/**
+ * One rewritten dialogue line: which line of the scene it replaces (its index
+ * in the scene's lines, from 0) and its new words and delivery direction.
+ */
+export const dialogueLineSchema = z.object({
+  index: z
+    .number()
+    .int()
+    .min(0)
+    .max(EPISODE_LIMITS.linesPerSceneMax - 1)
+    .describe("The line's index in the scene's lines."),
+  text: text(400),
+  /** Emotional or delivery direction, e.g. "whispering, furious". */
+  direction: optionalText(120),
+});
+
+/**
+ * Output of a dialogue regeneration: only the scene's rewritten dialogue
+ * lines. Speakers, action lines, the order and number of lines and the rest
+ * of the scene are never taken from the model — the server merges these into
+ * a copy of the stored scene (parseDialogueInScript).
+ */
+export const dialogueRegenerationSchema = z.object({
+  dialogue: z.array(dialogueLineSchema).min(1).max(EPISODE_LIMITS.linesPerSceneMax),
+});
+
+export type DialogueLine = z.infer<typeof dialogueLineSchema>;
+
+/** Where a scene's dialogue lines are: their indexes in its lines, in order. */
+export function dialogueLineIndices(scene: Scene): number[] {
+  return scene.lines.flatMap((line, index) => (line.kind === "dialogue" ? [index] : []));
+}
+
+const indexList = (indices: readonly number[]) => indices.join(", ");
+
+/**
+ * Rewritten dialogue for a scene whose dialogue lines are at `indices`: one
+ * entry for each of them, none for anything else (an action line, a line
+ * that doesn't exist, the same line twice). Messages carry indexes only,
+ * never text (a retry's correction note quotes them).
+ */
+export function parseDialogueRegeneration(value: unknown, indices: readonly number[]) {
+  const expected = new Set(indices);
+  return dialogueRegenerationSchema
+    .superRefine((result, ctx) => {
+      const seen = new Set<number>();
+      result.dialogue.forEach((line, position) => {
+        if (!expected.has(line.index)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["dialogue", position, "index"],
+            message: `Line ${line.index} isn't one of the scene's dialogue lines (${indexList(indices)}).`,
+          });
+        } else if (seen.has(line.index)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["dialogue", position, "index"],
+            message: `Line ${line.index} is listed more than once.`,
+          });
+        }
+        seen.add(line.index);
+      });
+      const missing = indices.filter((index) => !seen.has(index));
+      if (missing.length > 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["dialogue"],
+          message: `Missing dialogue lines: ${indexList(missing)}. Return one entry per dialogue line.`,
+        });
+      }
+    })
+    .safeParse(value);
+}
+
+/**
+ * The scene with its dialogue lines' words and delivery replaced. Every line
+ * keeps its kind and speaker, and the scene everything else, exactly as stored.
+ */
+export function mergeDialogue(scene: Scene, dialogue: readonly DialogueLine[]): Scene {
+  const byIndex = new Map(dialogue.map((line) => [line.index, line]));
+  return {
+    ...scene,
+    lines: scene.lines.map((line, index) => {
+      const rewritten = line.kind === "dialogue" ? byIndex.get(index) : undefined;
+      return rewritten ? { ...line, text: rewritten.text, direction: rewritten.direction } : line;
+    }),
+  };
+}
+
+/** A merged-script issue, pathed against what the model wrote ({ dialogue }). */
+function toDialogueIssue(issue: z.core.$ZodIssue, sceneIndex: number, dialogue: readonly DialogueLine[]): z.core.$ZodIssue {
+  const [head, at, field, line, ...rest] = issue.path;
+  if (head === "scenes" && at === sceneIndex && field === "lines" && typeof line === "number") {
+    const position = dialogue.findIndex((entry) => entry.index === line);
+    if (position >= 0) return { ...issue, path: ["dialogue", position, ...rest] };
+  }
+  const length: unknown = issue.code === "custom" ? issue.params?.screenplayLength : undefined;
+  if (typeof length === "number") {
+    return {
+      code: "custom",
+      path: ["dialogue"],
+      message: `Too long for the episode: with this dialogue its screenplay would have ${length} characters, at most ${SCREENPLAY_MAX}. Shorten the dialogue by at least ${length - SCREENPLAY_MAX} characters.`,
+    };
+  }
+  // Anything else is about the rest of the script, which the model didn't write.
+  return { code: "custom", path: ["dialogue"], message: "Doesn't fit the rest of the episode's script." };
+}
+
+/**
+ * Rewritten dialogue in its episode: exactly the scene's dialogue lines
+ * (parseDialogueRegeneration), merged into a copy of the scene
+ * (mergeDialogue), and the whole script valid with it (parseEpisodeScript —
+ * e.g. the screenplay must still fit the stored limit). Returns the episode's
+ * full new script; issues are pathed against the model's answer ({ dialogue }).
+ */
+export function parseDialogueInScript(value: unknown, script: EpisodeScript, number: number): z.ZodSafeParseResult<EpisodeScript> {
+  const index = script.scenes.findIndex((scene) => scene.number === number);
+  const scene = script.scenes[index];
+  if (!scene) {
+    const issue: z.core.$ZodIssue = { code: "custom", path: [], message: `Scene ${number} isn't in the script.` };
+    return { success: false, error: new z.ZodError([issue]) as z.ZodError<EpisodeScript> };
+  }
+  const rewritten = parseDialogueRegeneration(value, dialogueLineIndices(scene));
+  if (!rewritten.success) return { success: false, error: new z.ZodError(rewritten.error.issues) as z.ZodError<EpisodeScript> };
+  const merged = parseEpisodeScript({
+    ...script,
+    scenes: script.scenes.map((current, i) => (i === index ? mergeDialogue(current, rewritten.data.dialogue) : current)),
+  });
+  if (merged.success) return merged;
+  const issues = merged.error.issues.map((issue) => toDialogueIssue(issue, index, rewritten.data.dialogue));
+  return { success: false, error: new z.ZodError(issues) as z.ZodError<EpisodeScript> };
+}
+
 /** Stored content, validated on read. */
 export function parseStoredEpisodeScript(value: unknown) {
   return parseEpisodeScript(value);

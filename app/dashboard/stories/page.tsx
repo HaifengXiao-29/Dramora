@@ -4,9 +4,11 @@ import Link from "next/link";
 
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { PageHeader } from "@/components/dashboard/page-header";
+import { creditsLabel } from "@/components/stories/labels";
 import { StoryList } from "@/components/stories/story-list";
 import { Button } from "@/components/ui/button";
 import { requireUser } from "@/lib/auth/session";
+import { episodeOperationCost } from "@/lib/config/episodes";
 import { getProjects } from "@/lib/db/projects";
 import { listStories } from "@/lib/db/stories";
 import { logger } from "@/lib/logger";
@@ -15,6 +17,9 @@ import { getStoryService } from "@/lib/stories/service";
 export const metadata: Metadata = {
   title: "Stories",
 };
+
+/** Where episode scripts are written (the Episode Generator starts from a story's outline). */
+const SCRIPT_COST = creditsLabel(episodeOperationCost("episode"));
 
 async function settleInterrupted(userId: string) {
   // Fails and refunds generations that were interrupted mid-run, so balances
@@ -56,7 +61,7 @@ export default async function StoriesPage() {
     <div className="space-y-8">
       <PageHeader
         title="Stories"
-        description="Turn an idea into a structured short-drama series: overview, characters, world, season arc and episode outline."
+        description={`Turn an idea into a structured short-drama series: overview, characters, world, season arc and episode outline. Episode scripts are written from a story's outline — open a story and pick an episode (${SCRIPT_COST} each).`}
         actions={hasStories ? newStoryButton : null}
       />
 
@@ -68,7 +73,7 @@ export default async function StoriesPage() {
         <EmptyState
           icon={BookOpen}
           title="No stories yet"
-          description="Start from a premise — or one of your analyses — and generate a story you can refine part by part."
+          description={`Start from a premise — or one of your analyses — and generate a story you can refine part by part. Then outline its episodes and write each episode's script from the outline (${SCRIPT_COST} each).`}
           action={newStoryButton}
           className="py-20"
         />

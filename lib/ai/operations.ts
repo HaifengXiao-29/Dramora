@@ -45,7 +45,8 @@ const LOW_EFFORT = "low" as ReasoningEffort | null;
  *   tokens/s for a maximal answer (110 s needed ~145 tokens/s). Their schema
  *   maxima exceed 16,000 tokens (e.g. a maximal outline is ~71k characters,
  *   roughly 20k English / 60k CJK tokens), so the cap stays where it is.
- * - Small operations (one character, outline episode or scene; up to 6,000
+ * - Small operations (one character, outline episode, scene or scene's
+ *   dialogue; up to 6,000
  *   tokens — a maximal character or outline episode is ~3.6k characters,
  *   ≤ ~3.3k tokens even in CJK, leaving room for reasoning) keep 110 s, so two
  *   full attempts fit in the deadline.
@@ -133,6 +134,30 @@ export const AI_OPERATIONS = {
   regenerateEpisodeScene: {
     promptVersion: "episode-scene-v2",
     schemaVersion: "episode-script-v2",
+    maxOutputTokens: 6_000,
+    temperature: null,
+    effort: LOW_EFFORT,
+    timeoutMs: SMALL_TIMEOUT_MS,
+    deadlineMs: DEADLINE_MS,
+    maxAttempts: 2,
+  },
+  /**
+   * Only the dialogue of one scene (its lines' words and delivery), keyed by
+   * line index; the server merges it into the stored scene and stores the
+   * whole script in the generateEpisodeScript package format. Introduced with
+   * the correction note and storable strings, so it starts at v1.
+   *
+   * Its schemaVersion names the answer contract (as for the story's
+   * character and outline-episode regenerations), not the stored content:
+   * a 'dialogue' version's episode_versions.schema_version is
+   * "episode-dialogue-v*" while its content is always the package format of
+   * generateEpisodeScript.schemaVersion. Anything reading stored scripts by
+   * format must go by the content (parseStoredEpisodeScript), not by
+   * schema_version alone.
+   */
+  regenerateEpisodeDialogue: {
+    promptVersion: "episode-dialogue-v1",
+    schemaVersion: "episode-dialogue-v1",
     maxOutputTokens: 6_000,
     temperature: null,
     effort: LOW_EFFORT,

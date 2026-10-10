@@ -1,11 +1,11 @@
 "use client";
 
-import { CircleAlert, Coins, Loader2, Sparkles, TriangleAlert } from "lucide-react";
-import Link from "next/link";
+import { CircleAlert, Coins, Loader2, RotateCcw, Sparkles, TriangleAlert } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { createContext, use, useActionState, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { CreditTopUpHint } from "@/components/credits/credit-top-up-hint";
 import { FieldError } from "@/components/forms/form-fields";
 import { creditsLabel } from "@/components/stories/labels";
 import { newRequestId } from "@/components/stories/request-id";
@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { formatCredits } from "@/lib/config/credits";
 import { STORY_LIMITS, type StoryOperation } from "@/lib/config/stories";
 import { generateStoryAction, type GenerateStoryState } from "@/lib/stories/actions";
@@ -37,7 +38,9 @@ import { cn } from "@/lib/utils";
  * answer never arrived (dropped connection) — then it reuses that id, so the
  * server replays the earlier request instead of charging again. Any answer from
  * the server (success or error) retires the id, so every opening of a dialog
- * after that starts a new request.
+ * after that starts a new request. A "Try again" dialog (`fresh`) for a failed
+ * generation the page shows always starts a new request when it opens: that
+ * attempt is over (failed and refunded), so replaying it would only fail again.
  */
 
 type GenerationResult = { key: string; state: GenerateStoryState };
@@ -45,6 +48,10 @@ type GenerationResult = { key: string; state: GenerateStoryState };
 type GenerationContextValue = {
   balance: number | null;
   blockedReason: string | null;
+  /** How this user can get more credits (decided on the server). */
+  creditPath: CreditTopUpPath;
+  /** The brief's episode count as the page shows it (an outline's size and cost). */
+  episodeCount: number;
   openKey: string | null;
   activeKey: string | null;
   /** When the running generation was submitted (ms since epoch). */
@@ -53,9 +60,11 @@ type GenerationContextValue = {
   result: GenerationResult | null;
   direction: string;
   setDirection: (value: string) => void;
-  openDialog: (key: string) => void;
+  /** Opens one dialog (`dialogKey`); `direction` prefills a dialog opened afresh, `fresh` starts a new request. */
+  openDialog: (dialogKey: string, options?: { direction?: string; fresh?: boolean }) => void;
   closeDialog: () => void;
-  markSubmitted: (key: string) => void;
+  /** `key` is the generation (operation and target); `dialogKey` the dialog it was submitted from. */
+  markSubmitted: (key: string, dialogKey: string) => void;
   formAction: (formData: FormData) => void;
 };
 
@@ -86,6 +95,14 @@ type StoryGenerationProviderProps = {
   balance: number | null;
   /** Why nothing can be generated right now (no AI provider, a generation running), or null. */
   blockedReason: string | null;
+  /** How this user can get more credits right now (getCreditTopUpPath() on the server). */
+  creditPath: CreditTopUpPath;
+  /**
+   * The brief's episode count as rendered (an outline's size and cost). Sent
+   * with every generation: the server refuses an outline (without charging)
+   * if the brief changed since, so the cost charged is the one shown.
+   */
+  episodeCount: number;
   children: React.ReactNode;
 };
 
@@ -94,6 +111,8 @@ export function StoryGenerationProvider({
   baseVersionId,
   balance,
   blockedReason,
+  creditPath,
+  episodeCount,
   children,
 }: StoryGenerationProviderProps) {
   const router = useRouter();
@@ -101,6 +120,8 @@ export function StoryGenerationProvider({
   /** The latest open dialog, readable after an await (state in the closure would be stale). */
   const openKeyRef = useRef<string | null>(null);
   const [activeKey, setActiveKey] = useState<string | null>(null);
+  /** The dialog the running generation was submitted from (several dialogs can start the same generation). */
+  const submittedFromRef = useRef<string | null>(null);
   const [startedAt, setStartedAt] = useState(0);
   const [draft, setDraft] = useState({ key: "", direction: "" });
   const [result, setResult] = useState<GenerationResult | null>(null);
@@ -127,22 +148,23 @@ export function StoryGenerationProvider({
         // The request may or may not have reached the server: keep the id so a retry replays it.
         state = { status: "error", message: CONNECTION_ERROR };
         setResult({ key, state });
-        if (openKeyRef.current !== key) toast.error(CONNECTION_ERROR);
+        if (openKeyRef.current === null || openKeyRef.current !== submittedFromRef.current) toast.error(CONNECTION_ERROR);
         router.refresh();
         return state;
       }
 
       // The server answered: the next submission is a new request.
       attempt.current = null;
+      const submittedFromOpen = openKeyRef.current !== null && openKeyRef.current === submittedFromRef.current;
       if (state.status === "success") {
         setResult(null);
         setDraft({ key: "", direction: "" });
-        if (openKeyRef.current === key) setOpen(null);
+        if (submittedFromOpen) setOpen(null);
         toast.success(state.message ?? "Generated.");
       } else {
         setResult({ key, state });
         // Closed while it ran: tell the user anyway.
-        if (openKeyRef.current !== key) toast.error(state.message ?? FALLBACK_ERROR);
+        if (!submittedFromOpen) toast.error(state.message ?? FALLBACK_ERROR);
       }
       // Credits and versions changed (or a generation is already running): show them.
       router.refresh();
@@ -154,6 +176,8 @@ export function StoryGenerationProvider({
   const value: GenerationContextValue = {
     balance,
     blockedReason,
+    creditPath,
+    episodeCount,
     openKey,
     activeKey,
     startedAt,
@@ -161,15 +185,18 @@ export function StoryGenerationProvider({
     result,
     direction: draft.direction,
     setDirection: (direction) => setDraft((current) => ({ ...current, direction })),
-    openDialog: (key) => {
-      setOpen(key);
-      // Each dialog keeps its own unsent direction; switching dialogs starts empty.
-      if (draft.key !== key) setDraft({ key, direction: "" });
-      // A previous answer for this dialog is stale once it's reopened (unless it's still running).
-      if (!(pending && activeKey === key)) setResult(null);
+    openDialog: (dialogKey, options = {}) => {
+      setOpen(dialogKey);
+      // Each dialog keeps its own unsent direction; switching dialogs starts empty (or prefilled).
+      if (draft.key !== dialogKey) setDraft({ key: dialogKey, direction: options.direction ?? "" });
+      // A retry of a finished (failed) attempt is a new request, never a replay of it.
+      if (options.fresh && !pending) attempt.current = null;
+      // A previous answer is stale once a dialog is reopened (unless its generation is still running).
+      if (!(pending && submittedFromRef.current === dialogKey)) setResult(null);
     },
     closeDialog: () => setOpen(null),
-    markSubmitted: (key) => {
+    markSubmitted: (key, dialogKey) => {
+      submittedFromRef.current = dialogKey;
       setActiveKey(key);
       setStartedAt(Date.now());
       setResult(null);
@@ -214,6 +241,17 @@ type GenerateDialogProps = {
   variant?: "default" | "outline" | "ghost" | "secondary";
   size?: "default" | "sm";
   className?: string;
+  /**
+   * Names a second dialog for the same operation and target (e.g. "retry"),
+   * so it opens on its own; both show the generation while it runs.
+   */
+  instance?: string;
+  /** Prefills the direction when the dialog opens afresh (e.g. a failed attempt's). */
+  initialDirection?: string | null;
+  /** Every opening starts a new request (see the request-id note above). */
+  fresh?: boolean;
+  /** "retry" shows a retry icon on the trigger instead of the sparkles. */
+  icon?: "sparkles" | "retry";
 };
 
 export function GenerateDialog({
@@ -229,17 +267,23 @@ export function GenerateDialog({
   variant = "outline",
   size = "default",
   className,
+  instance,
+  initialDirection,
+  fresh = false,
+  icon = "sparkles",
 }: GenerateDialogProps) {
   const generation = useGeneration();
   const key = generationKey(operation, target);
+  const dialogKey = instance ? `${instance}|${key}` : key;
   const running = generation.pending && generation.activeKey === key;
   const otherRunning = generation.pending && generation.activeKey !== key;
-  const open = generation.openKey === key;
+  const open = generation.openKey === dialogKey;
   const insufficient = generation.balance !== null && generation.balance < cost;
   const ownResult = generation.result?.key === key ? generation.result.state : null;
   const errorMessage = !running && ownResult?.status === "error" ? ownResult : null;
   const directionErrors = errorMessage?.fieldErrors?.direction;
-  const fieldPrefix = `generate-${operation}-${target ?? "all"}`;
+  const fieldPrefix = `generate-${instance ? `${instance}-` : ""}${operation}-${target ?? "all"}`;
+  const TriggerIcon = icon === "retry" ? RotateCcw : Sparkles;
   const messageRef = useRef<HTMLDivElement>(null);
 
   // Bring a new error into view and focus for keyboard and screen-reader users.
@@ -251,7 +295,14 @@ export function GenerateDialog({
   const submitDisabled = generation.pending || insufficient || generation.blockedReason !== null;
 
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? generation.openDialog(key) : generation.closeDialog())}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) =>
+        next
+          ? generation.openDialog(dialogKey, { direction: initialDirection ?? undefined, fresh })
+          : generation.closeDialog()
+      }
+    >
       <DialogTrigger asChild>
         <Button
           variant={variant}
@@ -275,7 +326,7 @@ export function GenerateDialog({
             </>
           ) : (
             <>
-              <Sparkles aria-hidden="true" />
+              <TriggerIcon aria-hidden="true" />
               {triggerLabel}
               <span className="font-normal opacity-80">· {creditsLabel(cost)}</span>
             </>
@@ -295,7 +346,7 @@ export function GenerateDialog({
               event.preventDefault();
               return;
             }
-            generation.markSubmitted(key);
+            generation.markSubmitted(key, dialogKey);
           }}
           className="space-y-5"
           noValidate
@@ -305,6 +356,7 @@ export function GenerateDialog({
           <input type="hidden" name="baseVersionId" value={generation.baseVersionId} />
           <input type="hidden" name="operation" value={operation} />
           <input type="hidden" name="target" value={target ?? ""} />
+          <input type="hidden" name="shownEpisodeCount" value={generation.episodeCount} />
 
           <div className="space-y-2">
             <Label htmlFor={`${fieldPrefix}-direction`}>
@@ -357,16 +409,12 @@ export function GenerateDialog({
           </p>
 
           {insufficient ? (
-            <Alert id={`${fieldPrefix}-blocked`} role="status">
-              <TriangleAlert />
-              <AlertTitle>Not enough credits</AlertTitle>
-              <AlertDescription>
-                <p>
-                  This costs {creditsLabel(cost)} and you have {creditsLabel(generation.balance ?? 0)}. Add credits with a
-                  plan to continue — <Link href="/dashboard/billing">view plans</Link>.
-                </p>
-              </AlertDescription>
-            </Alert>
+            <InsufficientCreditsAlert
+              id={`${fieldPrefix}-blocked`}
+              cost={cost}
+              balance={generation.balance ?? 0}
+              creditPath={generation.creditPath}
+            />
           ) : generation.blockedReason ? (
             <Alert id={`${fieldPrefix}-blocked`} role="status">
               <CircleAlert />
@@ -422,6 +470,31 @@ export function GenerateDialog({
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** The cost is more than the balance: says by how much, then how to get more credits (server-decided). */
+export function InsufficientCreditsAlert({
+  id,
+  cost,
+  balance,
+  creditPath,
+}: {
+  id: string;
+  cost: number;
+  balance: number;
+  creditPath: CreditTopUpPath;
+}) {
+  return (
+    <Alert id={id} role="status">
+      <TriangleAlert />
+      <AlertTitle>Not enough credits</AlertTitle>
+      <AlertDescription>
+        <p>
+          This costs {creditsLabel(cost)} and you have {creditsLabel(balance)}. <CreditTopUpHint path={creditPath} />
+        </p>
+      </AlertDescription>
+    </Alert>
   );
 }
 

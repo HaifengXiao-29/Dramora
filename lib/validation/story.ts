@@ -114,6 +114,31 @@ export const generateStorySchema = z
         .max(STORY_LIMITS.directionMax, `Keep the direction under ${STORY_LIMITS.directionMax} characters.`)
         .transform((value) => (value === "" ? null : value)),
     ),
+    /**
+     * The brief's episode count the page showed ("" = none). Only ever compared,
+     * never used: an outline's size and cost come from the stored brief, and an
+     * outline is refused (before anything is claimed or charged) when that
+     * count isn't what the page showed — so the cost charged is the one shown.
+     */
+    shownEpisodeCount: z
+      .string()
+      .trim()
+      .transform((value) => (value === "" ? null : value))
+      .pipe(
+        z
+          .string()
+          .regex(/^\d{1,2}$/, "Please reload the page and try again.")
+          .transform(Number)
+          .pipe(
+            z
+              .number()
+              .int()
+              .min(STORY_LIMITS.episodesMin, "Please reload the page and try again.")
+              .max(STORY_LIMITS.episodesMax, "Please reload the page and try again."),
+          )
+          .nullable(),
+      )
+      .optional(),
   })
   .superRefine((value, ctx) => {
     const needsTarget = value.operation === "character" || value.operation === "episode";

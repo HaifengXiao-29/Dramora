@@ -13,6 +13,11 @@ export const NOTICES = {
   "story-created": "Story created.",
   "story-saved": "Story saved. You can generate it from here.",
   "story-saved-no-credits": "Story saved. You need more credits to generate it.",
+  // "Create & generate" refused before anything was claimed or charged.
+  "story-saved-limited":
+    "Story saved, but it wasn't generated: you've reached a limit on AI generations for now. You haven't been charged — generate it from here later.",
+  "story-saved-unavailable":
+    "Story saved. The Story Generator isn't available right now — generate it from here later. You haven't been charged.",
   "password-updated": "Password updated. You're signed in.",
   // Shown inline on the sign-in page (app/(auth)/login/page.tsx) after
   // /auth/callback confirms an email: confirming never signs the browser in.

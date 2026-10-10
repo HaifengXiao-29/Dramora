@@ -1,4 +1,5 @@
 import { creditsLabel, type CreditOutcome } from "@/components/analyzer/labels";
+import type { SceneOperation } from "@/lib/config/episodes";
 import type { EpisodeVersionSummary } from "@/lib/db/episodes";
 
 /**
@@ -17,6 +18,70 @@ export const EPISODE_INCLUDES = [
   "An ending cliffhanger",
 ] as const;
 
+/** The copy of a paid script change's dialog (what it's called, what it does, what it writes). */
+export type ChangeDialogCopy = {
+  title: string;
+  description: string;
+  includes: readonly string[];
+  confirmLabel: string;
+  directionPlaceholder: string;
+};
+
+/** Writing the episode's first script, or rewriting the whole episode. */
+export function episodeDialogCopy(episodeNumber: number, hasScript: boolean): ChangeDialogCopy {
+  return hasScript
+    ? {
+        title: `Rewrite episode ${episodeNumber}?`,
+        description:
+          "Writes a new script for this episode from the story and its current outline. The current version stays in the version history.",
+        includes: EPISODE_INCLUDES,
+        confirmLabel: "Rewrite episode",
+        directionPlaceholder: "e.g. Open on the slap, and give the rival the last word",
+      }
+    : {
+        title: `Write episode ${episodeNumber}'s script`,
+        description: "Writes the screenplay and its production breakdown from the story and this episode's outline.",
+        includes: EPISODE_INCLUDES,
+        confirmLabel: "Write script",
+        directionPlaceholder: "e.g. Open on the wedding toast, and keep the dialogue sharp and short",
+      };
+}
+
+/** Regenerating one scene, or only its dialogue (the scene's own buttons and "Try again" share it). */
+export function sceneDialogCopy(operation: SceneOperation, sceneNumber: number): ChangeDialogCopy {
+  return operation === "scene"
+    ? {
+        title: `Regenerate scene ${sceneNumber}?`,
+        description:
+          "Rewrites this scene to fit the scenes around it. The rest of the script stays the same, and the current version stays in the version history.",
+        includes: [
+          "Location, time of day and characters",
+          "Action and dialogue with emotional direction",
+          "Visual and audio direction, transition and scene hook",
+        ],
+        confirmLabel: "Regenerate scene",
+        directionPlaceholder: "e.g. Make the confrontation quieter and colder",
+      }
+    : {
+        title: `Regenerate the dialogue in scene ${sceneNumber}?`,
+        description:
+          "Rewrites only what the characters say in this scene. Action, staging and directions stay the same, and the current version stays in the version history.",
+        includes: ["New words for each dialogue line, said by the same characters", "Emotional and delivery direction for each line"],
+        confirmLabel: "Regenerate dialogue",
+        directionPlaceholder: "e.g. Make her answers shorter and colder",
+      };
+}
+
+/** Why a scene's dialogue can't be rewritten (shown next to its disabled button). */
+export const NO_DIALOGUE_REASON = "This scene has no dialogue.";
+
+/**
+ * Shown in the rewrite, scene and dialogue dialogs when the current version
+ * is a text edit: generated changes start from the production breakdown.
+ */
+export const TEXT_EDITS_WARNING =
+  "The current version has text edits. The new version is built from the production breakdown, not your edited text, so it won't include those edits — earlier versions keep them.";
+
 /** Where an episode's script stands, for badges. */
 export type EpisodeState = { kind: "empty" } | { kind: "writing" } | { kind: "ready"; versionNumber: number | null };
 
@@ -33,13 +98,15 @@ export function episodeStateLabel(state: EpisodeState): string {
 
 type VersionLike = Pick<EpisodeVersionSummary, "kind" | "target" | "baseVersionId">;
 
-/** What a version is, e.g. "Written by AI", "Regenerated scene 4", "Edited script". */
+/** What a version is, e.g. "Written by AI", "Regenerated scene 4", "Regenerated dialogue in scene 2", "Edited script". */
 export function episodeVersionLabel(version: VersionLike): string {
   switch (version.kind) {
     case "episode":
       return version.baseVersionId ? "Rewritten by AI" : "Written by AI";
     case "scene":
       return version.target !== null ? `Regenerated scene ${version.target}` : "Regenerated a scene";
+    case "dialogue":
+      return version.target !== null ? `Regenerated dialogue in scene ${version.target}` : "Regenerated a scene's dialogue";
     case "edit":
       return "Edited script";
   }
@@ -52,6 +119,8 @@ export function episodeWorkingLabel(version: VersionLike): string {
       return version.baseVersionId ? "Rewriting the script" : "Writing the script";
     case "scene":
       return version.target !== null ? `Regenerating scene ${version.target}` : "Regenerating a scene";
+    case "dialogue":
+      return version.target !== null ? `Rewriting the dialogue in scene ${version.target}` : "Rewriting a scene's dialogue";
     case "edit":
       return "Saving your edit";
   }

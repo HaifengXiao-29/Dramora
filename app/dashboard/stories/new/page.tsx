@@ -9,7 +9,9 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { isAIConfigured } from "@/lib/ai/config";
 import { requireUser } from "@/lib/auth/session";
+import { getCreditTopUpPath } from "@/lib/billing/credit-path.server";
 import { EPISODES_PER_OUTLINE_CHARGE } from "@/lib/config/credits";
+import { episodeOperationCost } from "@/lib/config/episodes";
 import { storyOperationCost } from "@/lib/config/stories";
 import { getAnalysis, listAnalyses } from "@/lib/db/analyses";
 import { getCreditSummary } from "@/lib/db/credits";
@@ -78,11 +80,12 @@ export default async function NewStoryPage(props: PageProps<"/dashboard/stories/
 
   await settleInterrupted(user.id);
 
-  const [projects, credits, recentAnalyses, requestedAnalysis] = await Promise.all([
+  const [projects, credits, recentAnalyses, requestedAnalysis, creditPath] = await Promise.all([
     getProjects(),
     getCreditSummary(),
     loadRecentAnalyses(),
     loadRequestedAnalysis(firstParam(searchParams.analysis)),
+    getCreditTopUpPath(),
   ]);
 
   const isOwnProject = (id: string | null | undefined): id is string =>
@@ -143,6 +146,7 @@ export default async function NewStoryPage(props: PageProps<"/dashboard/stories/
               defaults={defaults}
               balance={credits.status === "ready" ? credits.balance : null}
               available={isAIConfigured()}
+              creditPath={creditPath}
               cancelHref={cancelHref}
             />
           </CardContent>
@@ -164,8 +168,9 @@ export default async function NewStoryPage(props: PageProps<"/dashboard/stories/
             <p>
               Then, from the story page: an episode-by-episode outline (
               {creditsLabel(storyOperationCost("outline", EPISODES_PER_OUTLINE_CHARGE))} per{" "}
-              {EPISODES_PER_OUTLINE_CHARGE} episodes), and regenerating a single character (
-              {creditsLabel(storyOperationCost("character", 1))}) or episode (
+              {EPISODES_PER_OUTLINE_CHARGE} episodes), each episode&apos;s script from its outline row (
+              {creditsLabel(episodeOperationCost("episode"))} each), and regenerating a single character (
+              {creditsLabel(storyOperationCost("character", 1))}) or outline entry (
               {creditsLabel(storyOperationCost("episode", 1))}).
             </p>
             <p>

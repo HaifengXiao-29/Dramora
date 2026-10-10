@@ -1,9 +1,10 @@
 import { CircleAlert, Clapperboard, Coins } from "lucide-react";
-import Link from "next/link";
 
+import { CreditTopUpHint } from "@/components/credits/credit-top-up-hint";
 import { GenerateEpisodeDialog } from "@/components/episodes/generate-episode-dialog";
-import { creditsLabel, EPISODE_INCLUDES } from "@/components/episodes/labels";
+import { creditsLabel, EPISODE_INCLUDES, episodeDialogCopy } from "@/components/episodes/labels";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { formatCredits } from "@/lib/config/credits";
 
 type EmptyScriptProps = {
@@ -12,12 +13,14 @@ type EmptyScriptProps = {
   cost: number;
   /** Current balance, or null when it couldn't be read (the server still checks). */
   balance: number | null;
+  /** How this user can get more credits (decided on the server). */
+  creditPath: CreditTopUpPath;
   /** Why nothing can be written right now (no AI provider, not in the outline), or null. */
   blockedReason: string | null;
 };
 
 /** No script yet: what the user gets, what it costs, and the (paid) step to write it. */
-export function EmptyScript({ episodeNumber, cost, balance, blockedReason }: EmptyScriptProps) {
+export function EmptyScript({ episodeNumber, cost, balance, creditPath, blockedReason }: EmptyScriptProps) {
   const insufficient = balance !== null && balance < cost;
 
   return (
@@ -46,7 +49,8 @@ export function EmptyScript({ episodeNumber, cost, balance, blockedReason }: Emp
               ))}
             </ul>
             <p className="mt-3 text-muted-foreground">
-              You can then edit the script for free, regenerate single scenes, and copy or download it.
+              You can then edit the script for free, regenerate single scenes or their dialogue, and copy or download
+              it.
             </p>
           </div>
 
@@ -54,13 +58,9 @@ export function EmptyScript({ episodeNumber, cost, balance, blockedReason }: Emp
             <GenerateEpisodeDialog
               operation="episode"
               cost={cost}
-              title={`Write episode ${episodeNumber}'s script`}
-              description="Writes the screenplay and its production breakdown from the story and this episode's outline."
-              includes={EPISODE_INCLUDES}
+              {...episodeDialogCopy(episodeNumber, false)}
               disabledReason={blockedReason}
               triggerLabel="Write script"
-              confirmLabel="Write script"
-              directionPlaceholder="e.g. Open on the wedding toast, and keep the dialogue sharp and short"
               variant="default"
               className="w-full sm:w-auto"
             />
@@ -90,14 +90,7 @@ export function EmptyScript({ episodeNumber, cost, balance, blockedReason }: Emp
               <p className="flex items-start gap-2 text-sm text-muted-foreground" role="note">
                 <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <span>
-                  Not enough credits to write this script. Add credits with a plan to continue —{" "}
-                  <Link
-                    href="/dashboard/billing"
-                    className="rounded-sm font-medium text-foreground underline underline-offset-4 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-                  >
-                    view plans
-                  </Link>
-                  .
+                  Not enough credits to write this script. <CreditTopUpHint path={creditPath} />
                 </span>
               </p>
             ) : null}

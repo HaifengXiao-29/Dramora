@@ -26,6 +26,7 @@ const RATES = [
   { stage: "episodes", label: "Regenerate one outline episode", cost: CREDIT_COSTS.REGENERATE_OUTLINE_EPISODE },
   { stage: "scenes", label: "Generate an episode script", cost: CREDIT_COSTS.GENERATE_EPISODE_SCRIPT },
   { stage: "scenes", label: "Regenerate one scene", cost: CREDIT_COSTS.REGENERATE_EPISODE_SCENE },
+  { stage: "scenes", label: "Rewrite one scene's dialogue", cost: CREDIT_COSTS.REGENERATE_EPISODE_SCENE },
 ] as const satisfies readonly { stage: StageId; label: string; cost: number }[];
 
 function stageStatus(id: StageId) {

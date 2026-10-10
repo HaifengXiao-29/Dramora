@@ -5,6 +5,7 @@ import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 import { useActionState, useEffect, useRef, useState } from "react";
 
+import { CreditTopUpHint } from "@/components/credits/credit-top-up-hint";
 import { FieldError, fieldA11y } from "@/components/forms/form-fields";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -13,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { analyzeDrama, type AnalyzeFormState } from "@/lib/analyzer/actions";
+import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { ANALYZER_LIMITS, SOURCE_KINDS, type SourceKind } from "@/lib/config/analyzer";
 import { formatCredits } from "@/lib/config/credits";
 import { PROJECT_GENRES } from "@/lib/projects/constants";
@@ -34,6 +36,8 @@ type AnalyzerFormProps = {
   cost: number;
   /** Current balance, or null when it couldn't be read. */
   balance: number | null;
+  /** Where this user can get more credits (decided on the server, see lib/billing/credit-path.ts). */
+  creditPath: CreditTopUpPath;
   /** False when no AI provider is configured in this environment. */
   available: boolean;
 };
@@ -83,7 +87,7 @@ function isNavigation(error: unknown): boolean {
   }
 }
 
-export function AnalyzerForm({ projects, defaults, cost, balance, available }: AnalyzerFormProps) {
+export function AnalyzerForm({ projects, defaults, cost, balance, creditPath, available }: AnalyzerFormProps) {
   const [projectId, setProjectId] = useState(defaults.projectId || NONE);
   const [title, setTitle] = useState(defaults.title);
   const [sourceKind, setSourceKind] = useState<string>(defaults.sourceKind);
@@ -346,8 +350,8 @@ export function AnalyzerForm({ projects, defaults, cost, balance, available }: A
             <AlertTitle>Not enough credits</AlertTitle>
             <AlertDescription>
               <p>
-                An analysis costs {formatCredits(cost)} credits and you have {formatCredits(balance ?? 0)}. Add credits
-                with a plan to continue — <Link href="/dashboard/billing">view plans</Link>.
+                An analysis costs {formatCredits(cost)} credits and you have {formatCredits(balance ?? 0)}.{" "}
+                <CreditTopUpHint path={creditPath} />
               </p>
             </AlertDescription>
           </Alert>

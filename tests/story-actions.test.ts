@@ -297,6 +297,8 @@ describe("createStoryAction", () => {
       target: null,
       direction: null,
       baseVersionId: null,
+      // A story's cost doesn't depend on the episode count; only an outline compares it.
+      shownEpisodeCount: null,
     });
     expect(mocks.createStory.mock.invocationCallOrder[0]).toBeLessThan(mocks.generate.mock.invocationCallOrder[0]);
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/dashboard", "layout");
@@ -339,7 +341,7 @@ describe("createStoryAction", () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it.each<StoryErrorCode>(["GENERATION_FAILED", "GENERATOR_BUSY", "GENERATOR_UNAVAILABLE", "GENERATION_IN_PROGRESS"])(
+  it.each<StoryErrorCode>(["GENERATION_FAILED", "GENERATOR_BUSY", "GENERATION_IN_PROGRESS"])(
     "keeps the story and redirects with the 'saved' notice after %s",
     async (code) => {
       signedIn();
@@ -349,6 +351,30 @@ describe("createStoryAction", () => {
       expect(logger.error).not.toHaveBeenCalled();
     },
   );
+
+  it.each<[StoryErrorCode, string]>([
+    ["ATTEMPT_LIMIT", "story-saved-limited"],
+    ["RUNNING_LIMIT", "story-saved-limited"],
+    ["FAILURE_LIMIT", "story-saved-limited"],
+    ["GENERATOR_UNAVAILABLE", "story-saved-unavailable"],
+  ])("says why a new story wasn't generated when %s refused it before anything was charged", async (code, notice) => {
+    signedIn();
+    mocks.generate.mockRejectedValue(new StoryError(code));
+
+    expect(await createRedirect(createForm())).toBe(`/dashboard/stories/${STORY_ID}?notice=${notice}`);
+    expect(mocks.createStory).toHaveBeenCalledTimes(1);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("words the refusal notices as fixed text: saved, not generated, not charged", () => {
+    expect(NOTICES["story-saved-limited"]).toBe(
+      "Story saved, but it wasn't generated: you've reached a limit on AI generations for now. You haven't been charged — generate it from here later.",
+    );
+    expect(NOTICES["story-saved-unavailable"]).toBe(
+      "Story saved. The Story Generator isn't available right now — generate it from here later. You haven't been charged.",
+    );
+    expect(NOTICES["story-saved"]).toBe("Story saved. You can generate it from here.");
+  });
 
   it("logs an unexpected generation error and still redirects to the saved story", async () => {
     signedIn();
@@ -486,7 +512,9 @@ describe("generateStoryAction", () => {
         cost: "0",
         amount: "0",
         model: "cheap",
+        // Not a field of this form: an outline's size comes from the stored brief.
         episodeCount: "200",
+        shownEpisodeCount: " 12 ",
       }),
     );
 
@@ -499,6 +527,8 @@ describe("generateStoryAction", () => {
       target: 2,
       direction: "Make her braver.",
       baseVersionId: null,
+      // Only compared by the service (an outline is refused when the brief changed); never a cost.
+      shownEpisodeCount: 12,
     });
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/dashboard", "layout");
   });
@@ -511,6 +541,11 @@ describe("generateStoryAction", () => {
     [{ operation: "story", target: "1" }, "Choose what to regenerate."],
     [{ operation: "episode", target: "0" }, "Choose what to regenerate."],
     [{ operation: "character", target: "" }, "Choose what to regenerate."],
+    [{ operation: "outline", shownEpisodeCount: "200" }, "Please reload the page and try again."],
+    [{ operation: "outline", shownEpisodeCount: "2" }, "Please reload the page and try again."],
+    [{ operation: "outline", shownEpisodeCount: "21" }, "Please reload the page and try again."],
+    [{ operation: "outline", shownEpisodeCount: "1e1" }, "Please reload the page and try again."],
+    [{ operation: "outline", shownEpisodeCount: "ten" }, "Please reload the page and try again."],
   ])("reports an invalid hidden field %o at the form level, retryable", async (overrides, message) => {
     signedIn();
 
@@ -522,6 +557,31 @@ describe("generateStoryAction", () => {
     else expect(result.message).toBeTruthy();
     expect(result.values).not.toHaveProperty("requestId");
     expect(mocks.generate).not.toHaveBeenCalled();
+  });
+
+  it("passes the episode count the page showed (none: null), which the service compares for an outline", async () => {
+    signedIn();
+
+    await generateStoryAction(idleGenerate, generateForm({ operation: "outline", shownEpisodeCount: "10" }));
+    await generateStoryAction(idleGenerate, generateForm({ operation: "outline" }));
+
+    expect(mocks.generate.mock.calls.map(([request]) => (request as { shownEpisodeCount: unknown }).shownEpisodeCount)).toEqual([
+      10,
+      null,
+    ]);
+  });
+
+  it("reports a brief changed since the page loaded as not retryable without reloading, uncharged and unrecorded", async () => {
+    signedIn();
+    mocks.generate.mockRejectedValue(new StoryError("BRIEF_CHANGED"));
+
+    const result = await generateStoryAction(idleGenerate, generateForm({ operation: "outline", shownEpisodeCount: "10" }));
+
+    expect(result).toMatchObject({ status: "error", message: STORY_ERROR_MESSAGES.BRIEF_CHANGED, retryable: false });
+    expect(STORY_ERROR_MESSAGES.BRIEF_CHANGED).toBe(
+      "Your brief changed since you opened this page (maybe in another tab), so the outline's episode count and cost changed too. Reload the page to see the current cost, then try again. You haven't been charged.",
+    );
+    expect(mocks.track).not.toHaveBeenCalled();
   });
 
   it("reports a replayed request by what happened to the first submission", async () => {
@@ -576,6 +636,7 @@ describe("generateStoryAction", () => {
     ["GENERATION_IN_PROGRESS", false],
     ["STORY_NOT_FOUND", false],
     ["STORY_CHANGED", false],
+    ["BRIEF_CHANGED", false],
     ["RUNNING_LIMIT", false],
     ["FAILURE_LIMIT", false],
     ["ATTEMPT_LIMIT", false],
@@ -648,6 +709,7 @@ describe("story analytics", () => {
     "GENERATOR_UNAVAILABLE",
     "STORY_NOT_FOUND",
     "STORY_CHANGED",
+    "BRIEF_CHANGED",
     "NOT_READY",
     "TARGET_NOT_FOUND",
     "GENERATION_IN_PROGRESS",
@@ -675,8 +737,15 @@ describe("story analytics", () => {
     mocks.generate.mockRejectedValue(new StoryError(code));
     // The same submission again replays the saved story and asks the service again.
     mocks.findStoryIdByRequest.mockResolvedValue(STORY_ID);
+    // Refused by a per-user limit or with no AI provider: the notice says so; otherwise the plain "saved".
+    const notice =
+      code === "GENERATOR_UNAVAILABLE"
+        ? "story-saved-unavailable"
+        : ["RUNNING_LIMIT", "FAILURE_LIMIT", "ATTEMPT_LIMIT"].includes(code)
+          ? "story-saved-limited"
+          : "story-saved";
     for (let i = 0; i < 3; i += 1) {
-      expect(await createRedirect(createForm())).toBe(`/dashboard/stories/${STORY_ID}?notice=story-saved`);
+      expect(await createRedirect(createForm())).toBe(`/dashboard/stories/${STORY_ID}?notice=${notice}`);
     }
     expect(mocks.generate).toHaveBeenCalledTimes(3);
     expect(mocks.track).not.toHaveBeenCalled();

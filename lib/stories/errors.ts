@@ -22,6 +22,9 @@ export const STORY_ERROR_MESSAGES = {
   TARGET_NOT_FOUND: "That part of the story has changed. Reload the page and try again.",
   STORY_CHANGED:
     "This story changed since you opened it (maybe in another tab). Reload the page to see the latest version, then try again. You haven't been charged.",
+  /** An outline's size and cost come from the brief's episode count, which changed since the page loaded. */
+  BRIEF_CHANGED:
+    "Your brief changed since you opened this page (maybe in another tab), so the outline's episode count and cost changed too. Reload the page to see the current cost, then try again. You haven't been charged.",
   /** Stories created per day (RATE_LIMITS.contentCreates; projects are capped in the database instead). */
   CREATE_LIMIT: "You've created a lot of stories today. Please try again tomorrow (after midnight UTC).",
   /** Per-user AI limits, refused before anything is claimed or charged. */

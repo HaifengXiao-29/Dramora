@@ -2,16 +2,19 @@ import { BookOpen, Coins, FolderKanban, Plus, ScanSearch, Sparkles } from "lucid
 import Link from "next/link";
 
 import { AnalysisStatusBadge } from "@/components/analyzer/analysis-status-badge";
+import { CreditTopUpHint } from "@/components/credits/credit-top-up-hint";
 import { ActionCard } from "@/components/dashboard/action-card";
+import { cannotAffordAnyAIRun } from "@/components/dashboard/credit-costs";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { OnboardingGuide } from "@/components/dashboard/onboarding-guide";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { StatCard } from "@/components/dashboard/stat-card";
 import { ProjectStatusBadge } from "@/components/projects/project-status-badge";
-import { Badge } from "@/components/ui/badge";
+import { StoryStatusBadge } from "@/components/stories/story-status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireUser } from "@/lib/auth/session";
+import { getCreditTopUpPath } from "@/lib/billing/credit-path.server";
 import { sourceKindLabel } from "@/lib/config/analyzer";
 import { CREDIT_COSTS, formatCredits } from "@/lib/config/credits";
 import { getPlan } from "@/lib/config/plans";
@@ -66,19 +69,22 @@ async function loadOnboarding(): Promise<Onboarding | null> {
 
 export default async function DashboardPage() {
   const { user } = await requireUser();
-  const [profile, projectCount, recent, credits, billing, analyses, stories, onboarding] = await Promise.all([
-    getCurrentProfile(),
-    countProjects(),
-    getProjects({ limit: RECENT_LIMIT }),
-    getCreditSummary(),
-    getBillingState(),
-    loadRecentAnalyses(),
-    loadRecentStories(),
-    loadOnboarding(),
-  ]);
+  const [profile, projectCount, recent, credits, billing, analyses, stories, onboarding, creditPath] =
+    await Promise.all([
+      getCurrentProfile(),
+      countProjects(),
+      getProjects({ limit: RECENT_LIMIT }),
+      getCreditSummary(),
+      getBillingState(),
+      loadRecentAnalyses(),
+      loadRecentStories(),
+      loadOnboarding(),
+      getCreditTopUpPath(),
+    ]);
 
   const name = profile?.displayName || user.email?.split("@")[0];
   const plan = getPlan(billing.effectivePlanId);
+  const lowBalance = credits.status === "ready" && cannotAffordAnyAIRun(credits.balance);
 
   return (
     <div className="space-y-10">
@@ -121,9 +127,20 @@ export default async function DashboardPage() {
             }
             icon={Coins}
             footer={
-              <Link href="/dashboard/credits" className="font-medium text-foreground underline-offset-4 hover:underline">
-                View usage
-              </Link>
+              <div className="space-y-2">
+                {lowBalance ? (
+                  <p>
+                    Not enough credits for a new analysis, story or episode script.{" "}
+                    <CreditTopUpHint path={creditPath} />
+                  </p>
+                ) : null}
+                <Link
+                  href="/dashboard/credits"
+                  className="font-medium text-foreground underline-offset-4 hover:underline"
+                >
+                  View usage
+                </Link>
+              </div>
             }
           />
           <StatCard
@@ -341,11 +358,9 @@ function RecentStories({ stories }: { stories: StorySummary[] | null }) {
                         <time dateTime={story.updatedAt}>{formatRelativeDate(story.updatedAt)}</time>
                       </span>
                     </span>
-                    {story.hasVersion ? (
-                      <Badge variant="secondary">Generated</Badge>
-                    ) : (
-                      <Badge variant="outline">Brief only</Badge>
-                    )}
+                    <StoryStatusBadge
+                      state={story.hasVersion ? { kind: "generated", versionNumber: null } : { kind: "draft" }}
+                    />
                   </Link>
                 </li>
               ))}

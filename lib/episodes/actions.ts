@@ -43,6 +43,7 @@ const GENERATE_NOT_RETRYABLE: readonly EpisodeErrorCode[] = [
   "GENERATION_IN_PROGRESS",
   "STORY_NOT_FOUND",
   "EPISODE_CHANGED",
+  "NO_DIALOGUE",
   "VERSION_LIMIT",
   ...LIMIT_CODES,
 ];
@@ -61,6 +62,7 @@ const GENERATE_PRE_CLAIM: readonly EpisodeErrorCode[] = [
   "EPISODE_NOT_FOUND",
   "NOT_READY",
   "TARGET_NOT_FOUND",
+  "NO_DIALOGUE",
   "GENERATION_IN_PROGRESS",
   "VERSION_LIMIT",
   ...LIMIT_CODES,
@@ -86,7 +88,7 @@ function hiddenFieldMessage<T extends string>(state: FormState<T>, fields: reado
   return undefined;
 }
 
-/** Writes or rewrites the episode's script, or regenerates one scene (paid). */
+/** Writes or rewrites the episode's script, or regenerates one scene or its dialogue (paid). */
 export async function generateEpisodeAction(
   _prev: GenerateEpisodeState,
   formData: FormData,

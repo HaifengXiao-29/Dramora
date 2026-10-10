@@ -35,7 +35,7 @@ export const CREDIT_COSTS = {
   REGENERATE_OUTLINE_EPISODE: 5,
   /** An episode script with its production breakdown; also a full rewrite. */
   GENERATE_EPISODE_SCRIPT: 10,
-  /** Regenerating one scene of an episode script. */
+  /** Regenerating one scene of an episode script; also rewriting only one scene's dialogue. */
   REGENERATE_EPISODE_SCENE: 3,
 } as const;
 

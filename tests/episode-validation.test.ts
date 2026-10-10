@@ -97,6 +97,22 @@ describe("generateEpisodeSchema", () => {
     });
   });
 
+  it("parses a dialogue regeneration of one scene on the version the page showed", () => {
+    expect(
+      generateEpisodeSchema.parse(
+        generateForm({ operation: "dialogue", target: "4", baseVersionId: VERSION_ID, direction: " Colder. " }),
+      ),
+    ).toEqual({
+      requestId: REQUEST_ID,
+      storyId: STORY_ID,
+      episodeNumber: 3,
+      baseVersionId: VERSION_ID,
+      operation: "dialogue",
+      target: 4,
+      direction: "Colder.",
+    });
+  });
+
   it("carries the base version as a UUID, or none before the first script", () => {
     expect(generateEpisodeSchema.parse(generateForm({ baseVersionId: VERSION_ID })).baseVersionId).toBe(VERSION_ID);
     expect(generateEpisodeSchema.parse(generateForm({ baseVersionId: "  " })).baseVersionId).toBeNull();
@@ -110,8 +126,8 @@ describe("generateEpisodeSchema", () => {
   });
 
   it("accepts exactly the paid operations (edits are a separate, free action)", () => {
-    expect([...EPISODE_OPERATIONS].sort()).toEqual(["episode", "scene"]);
-    for (const operation of ["", "edit", "Episode", "story", "outline", "character", "video", undefined]) {
+    expect([...EPISODE_OPERATIONS].sort()).toEqual(["dialogue", "episode", "scene"]);
+    for (const operation of ["", "edit", "Episode", "Dialogue", "dialog", "lines", "story", "outline", "character", "video", undefined]) {
       expect(errorsOf(generateEpisodeSchema, generateForm({ operation })).operation, String(operation)).toHaveLength(1);
     }
   });
@@ -124,20 +140,20 @@ describe("generateEpisodeSchema", () => {
     }
   });
 
-  it("requires a scene number from 1 to the most scenes a script can have", () => {
+  it.each(["scene", "dialogue"])("requires a scene number from 1 to the most scenes a script can have (%s)", (operation) => {
     expect(EPISODE_LIMITS.scenesMax).toBe(12);
-    expect(generateEpisodeSchema.parse(generateForm({ operation: "scene", target: "1" })).target).toBe(1);
-    expect(generateEpisodeSchema.parse(generateForm({ operation: "scene", target: "12" })).target).toBe(12);
+    expect(generateEpisodeSchema.parse(generateForm({ operation, target: "1" })).target).toBe(1);
+    expect(generateEpisodeSchema.parse(generateForm({ operation, target: "12" })).target).toBe(12);
     for (const target of ["", "0", "13", "20"]) {
-      expect(errorsOf(generateEpisodeSchema, generateForm({ operation: "scene", target })).target, target).toEqual([
+      expect(errorsOf(generateEpisodeSchema, generateForm({ operation, target })).target, target).toEqual([
         "Choose what to regenerate.",
       ]);
     }
   });
 
-  it("accepts only small whole-number targets", () => {
+  it.each(["scene", "dialogue"])("accepts only small whole-number targets (%s)", (operation) => {
     for (const target of ["-1", "1.5", "1e1", "100", "abc", "0x1", "1,2", "1 or 1=1"]) {
-      expect(errorsOf(generateEpisodeSchema, generateForm({ operation: "scene", target })).target, target).toBeDefined();
+      expect(errorsOf(generateEpisodeSchema, generateForm({ operation, target })).target, target).toBeDefined();
     }
   });
 

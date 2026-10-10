@@ -6,11 +6,19 @@ import { getAIProvider } from "@/lib/ai";
 import { isAIError } from "@/lib/ai/errors";
 import { AI_OPERATIONS, type AIOperationConfig } from "@/lib/ai/operations";
 import { createSettlement, generateValidated, type AIQuota } from "@/lib/ai/paid-operation";
-import { EPISODE_SYSTEM_PROMPT, buildEpisodeScriptPrompt, buildScenePrompt } from "@/lib/ai/prompts/episode";
+import {
+  EPISODE_SYSTEM_PROMPT,
+  buildDialoguePrompt,
+  buildEpisodeScriptPrompt,
+  buildScenePrompt,
+} from "@/lib/ai/prompts/episode";
 import type { AIProvider } from "@/lib/ai/provider";
 import { getAIQuota } from "@/lib/ai/quota";
 import {
+  dialogueLineIndices,
+  dialogueRegenerationSchema,
   episodeScriptSchema,
+  parseDialogueInScript,
   parseEpisodeScript,
   parseSceneInScript,
   parseStoredEpisodeScript,
@@ -18,7 +26,12 @@ import {
   type EpisodeScript,
 } from "@/lib/ai/schemas/episode";
 import { parseStoryContent, type StoryContent } from "@/lib/ai/schemas/story";
-import { EPISODE_GENERATION_STALE_AFTER_MS, episodeOperationCost, type EpisodeOperation } from "@/lib/config/episodes";
+import {
+  EPISODE_GENERATION_STALE_AFTER_MS,
+  episodeOperationCost,
+  isSceneOperation,
+  type EpisodeOperation,
+} from "@/lib/config/episodes";
 import { isCreditError } from "@/lib/credits/errors";
 import { deductCredits, refundCredits } from "@/lib/credits/service";
 import { EpisodeError, type EpisodeFailureCode } from "@/lib/episodes/errors";
@@ -41,8 +54,9 @@ import type { Json } from "@/types/database";
  * current outline, like the other paid AI operations (lib/ai/paid-operation.ts):
  *
  *   load the story, its outline and the episode (the user's own, server-side)
- *     → check it fits (the outline has the episode, a scene exists, the
- *       page wasn't stale) — nothing is charged otherwise
+ *     → check it fits (the outline has the episode, the scene exists — with
+ *       dialogue, for a dialogue rewrite — the page wasn't stale) — nothing
+ *       is charged otherwise
  *     → per-user limits (runs at once, failures today, attempts per hour;
  *       a replayed request never gets here) — refused before the claim,
  *       unless a twin of the request was claimed meanwhile (it replays)
@@ -50,7 +64,9 @@ import type { Json } from "@/types/database";
  *     → deduct (reference "episode:{version id}", server-side cost)
  *     → generate (bounded retry, time budget) → validate → save the package
  *       and its screenplay as a new version (numbered and made current by
- *       the database; earlier versions never change)
+ *       the database; earlier versions never change). A scene or its
+ *       dialogue is merged into a copy of the current script on the server
+ *       and the whole script validated again.
  *   on any failure → mark failed (guarded) → refund → mark refunded
  *
  * Edits of the screenplay text are free versions built on the current one
@@ -64,7 +80,7 @@ export type GenerateEpisodeRequest = {
   episodeNumber: number;
   requestId: string;
   operation: EpisodeOperation;
-  /** Scene number for "scene"; null for "episode". */
+  /** Scene number for "scene" and "dialogue"; null for "episode". */
   target: number | null;
   direction: string | null;
   /** The episode's current version the user was looking at (null = no script yet). */
@@ -103,14 +119,21 @@ export type EpisodeServiceDeps = {
 const OPERATION_CONFIG: Record<EpisodeOperation, { name: keyof typeof AI_OPERATIONS; config: AIOperationConfig }> = {
   episode: { name: "generateEpisodeScript", config: AI_OPERATIONS.generateEpisodeScript },
   scene: { name: "regenerateEpisodeScene", config: AI_OPERATIONS.regenerateEpisodeScene },
+  dialogue: { name: "regenerateEpisodeDialogue", config: AI_OPERATIONS.regenerateEpisodeDialogue },
 };
 
 const LEDGER_DESCRIPTION: Record<EpisodeOperation, string> = {
   episode: "Episode script",
   scene: "Scene regeneration",
+  dialogue: "Dialogue regeneration",
 };
 
-/** The stored package format of every version (generated or edited). */
+/**
+ * The package format every version's content is stored in (generated,
+ * regenerated or edited). Free edits record it as their schema version; AI
+ * runs record their operation's answer contract (lib/ai/operations.ts), which
+ * for a dialogue rewrite is not this format.
+ */
 const PACKAGE_SCHEMA_VERSION = AI_OPERATIONS.generateEpisodeScript.schemaVersion;
 
 const creditReference = (versionId: string) => `episode:${versionId}`;
@@ -244,21 +267,33 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
     } else {
       if (!current || !storyContent) throw new EpisodeError("NOT_READY");
       const sceneNumber = request.target ?? 0;
-      if (!current.scenes.some((scene) => scene.number === sceneNumber)) throw new EpisodeError("TARGET_NOT_FOUND");
-      plan = {
-        prompt: buildScenePrompt({
-          brief,
-          bible: storyContent.bible,
-          outline,
-          episodeNumber: number,
-          script: current,
-          sceneNumber,
-          direction,
-        }),
-        schema: sceneRegenerationSchema,
-        // The scene must be valid on its own and the whole script with it (e.g. its length).
-        validate: (output) => parseSceneInScript(output, current, sceneNumber),
+      const scene = current.scenes.find((candidate) => candidate.number === sceneNumber);
+      if (!scene) throw new EpisodeError("TARGET_NOT_FOUND");
+      const context = {
+        brief,
+        bible: storyContent.bible,
+        outline,
+        episodeNumber: number,
+        script: current,
+        sceneNumber,
+        direction,
       };
+      if (request.operation === "dialogue") {
+        if (dialogueLineIndices(scene).length === 0) throw new EpisodeError("NO_DIALOGUE");
+        plan = {
+          prompt: buildDialoguePrompt(context),
+          schema: dialogueRegenerationSchema,
+          // Exactly the scene's dialogue lines, merged into it; the whole script must stay valid (e.g. its length).
+          validate: (output) => parseDialogueInScript(output, current, sceneNumber),
+        };
+      } else {
+        plan = {
+          prompt: buildScenePrompt(context),
+          schema: sceneRegenerationSchema,
+          // The scene must be valid on its own and the whole script with it (e.g. its length).
+          validate: (output) => parseSceneInScript(output, current, sceneNumber),
+        };
+      }
     }
 
     // Per-user limits, before anything is written (not even the episode row).
@@ -280,7 +315,7 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
       episodeId: target.id,
       requestId: request.requestId,
       kind: request.operation,
-      target: request.operation === "scene" ? request.target : null,
+      target: isSceneOperation(request.operation) ? request.target : null,
       baseVersionId: target.current_version_id,
       storyVersionId: story.current_version_id,
       direction,

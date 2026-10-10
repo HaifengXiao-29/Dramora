@@ -21,10 +21,12 @@ import {
 } from "@/components/episodes/labels";
 import { OutlineBriefCard } from "@/components/episodes/outline-brief-card";
 import { RestoreEpisodeVersionButton } from "@/components/episodes/restore-episode-version-button";
+import { failedChangeRetry } from "@/components/episodes/retry";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { isAIConfigured } from "@/lib/ai/config";
 import { requireUser } from "@/lib/auth/session";
+import { getCreditTopUpPath } from "@/lib/billing/credit-path.server";
 import { episodeOperationCost } from "@/lib/config/episodes";
 import { getCreditSummary } from "@/lib/db/credits";
 import {
@@ -166,8 +168,10 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
 
   const requestedVersionId = firstParam(searchParams.version);
   const wantsEarlierVersion = Boolean(requestedVersionId && requestedVersionId !== episode?.currentVersionId);
-  const [credits, requestedVersion] = await Promise.all([
+  const [credits, creditPath, requestedVersion] = await Promise.all([
     getCreditSummary(),
+    // Where "not enough credits" messages send the user (never throws).
+    getCreditTopUpPath(),
     wantsEarlierVersion && episode && requestedVersionId ? readEpisodeVersion(episode.id, requestedVersionId) : null,
   ]);
 
@@ -185,7 +189,11 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
       ? EPISODE_ERROR_MESSAGES.EPISODE_NOT_FOUND
       : EPISODE_ERROR_MESSAGES.OUTLINE_REQUIRED;
   const balance = credits.status === "ready" ? credits.balance : null;
-  const costs = { episode: episodeOperationCost("episode"), scene: episodeOperationCost("scene") };
+  const costs = {
+    episode: episodeOperationCost("episode"),
+    scene: episodeOperationCost("scene"),
+    dialogue: episodeOperationCost("dialogue"),
+  };
 
   const title = shown?.script?.title ?? outlineEpisode?.title ?? null;
   const ancestor = shown ? (generatedAncestor(shown, versions) ?? shown) : null;
@@ -219,6 +227,7 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
       episodeNumber={episodeNumber}
       baseVersionId={episode?.currentVersionId ?? null}
       balance={balance}
+      creditPath={creditPath}
       blockedReason={blockedReason}
     >
       <div className="space-y-8">
@@ -335,7 +344,18 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
             ) : null}
 
             {processing ? <EpisodeProcessing label={episodeWorkingLabel(processing)} /> : null}
-            {failure ? <FailedChange version={failure} hasScript={Boolean(current)} /> : null}
+            {failure ? (
+              <FailedChange
+                version={failure}
+                hasScript={Boolean(current)}
+                episodeNumber={episodeNumber}
+                // Offered only on the current version: a retry changes it, not an earlier one on screen.
+                retry={failedChangeRetry({ failure, current, rewriteDisabledReason, viewing: viewing !== null })}
+                balance={balance}
+                creditPath={creditPath}
+                blockedReason={blockedReason}
+              />
+            ) : null}
 
             {shown && storyChanged ? (
               <p className="flex items-start gap-2 rounded-lg bg-muted/50 px-3 py-2 text-sm text-muted-foreground">
@@ -370,6 +390,7 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
                   </>
                 }
                 balance={balance}
+                creditPath={creditPath}
                 costs={costs}
                 blockedReason={blockedReason}
                 rewriteDisabledReason={rewriteDisabledReason}
@@ -388,6 +409,7 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
                 episodeNumber={episodeNumber}
                 cost={costs.episode}
                 balance={balance}
+                creditPath={creditPath}
                 blockedReason={blockedReason ?? rewriteDisabledReason}
               />
             )}

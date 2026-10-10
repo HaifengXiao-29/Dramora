@@ -11,6 +11,7 @@ import { projectFormDefaults } from "@/components/projects/project-card";
 import { DeleteProjectDialog } from "@/components/projects/delete-project-dialog";
 import { EditProjectDialog } from "@/components/projects/edit-project-dialog";
 import { ProjectStatusBadge } from "@/components/projects/project-status-badge";
+import { StoryStatusBadge } from "@/components/stories/story-status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -308,7 +309,8 @@ function ProjectAnalyses({ project, page }: { project: Project; page: AnalysisPa
 
 /**
  * The project's stories, newest first (the first page), each linking to its
- * workspace. Stories without a generated version yet are marked as briefs.
+ * workspace. Stories without a generated version yet are marked "Draft", as on
+ * the Stories list (components/stories/story-status-badge.tsx).
  */
 function ProjectStories({ project, page }: { project: Project; page: StoryPage | null }) {
   const newStoryLink = (
@@ -370,11 +372,9 @@ function ProjectStories({ project, page }: { project: Project; page: StoryPage |
                           Updated <time dateTime={story.updatedAt}>{formatRelativeDate(story.updatedAt)}</time>
                         </span>
                       </span>
-                      {story.hasVersion ? (
-                        <Badge variant="secondary">Generated</Badge>
-                      ) : (
-                        <Badge variant="outline">Brief only</Badge>
-                      )}
+                      <StoryStatusBadge
+                        state={story.hasVersion ? { kind: "generated", versionNumber: null } : { kind: "draft" }}
+                      />
                     </Link>
                   </li>
                 ))}

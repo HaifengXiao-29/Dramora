@@ -10,11 +10,19 @@ vi.mock("@/lib/logger", () => ({
 import type { AIErrorCode } from "@/lib/ai/errors";
 import { AI_OPERATIONS } from "@/lib/ai/operations";
 import { repositoryError } from "@/lib/ai/paid-operation";
-import { EPISODE_SYSTEM_PROMPT, buildEpisodeScriptPrompt, buildScenePrompt } from "@/lib/ai/prompts/episode";
+import {
+  DEFAULT_DIALOGUE_AIM,
+  EPISODE_SYSTEM_PROMPT,
+  buildDialoguePrompt,
+  buildEpisodeScriptPrompt,
+  buildScenePrompt,
+} from "@/lib/ai/prompts/episode";
 import type { StructuredRequest, StructuredResponse } from "@/lib/ai/provider";
 import {
   SCREENPLAY_MAX,
+  dialogueRegenerationSchema,
   episodeScriptSchema,
+  mergeDialogue,
   parseEpisodeScript,
   parseSceneRegeneration,
   sceneRegenerationSchema,
@@ -182,7 +190,8 @@ function createFakeStore(now: () => Date) {
       if (request.kind === "edit" && (request.creditsCharged !== 0 || request.provider !== null || request.model !== null)) {
         throw new Error("episode repository claimVersion failed: 23514 episode_versions_edit_is_free");
       }
-      if ((request.kind === "scene") !== (request.target !== null)) {
+      // episode_versions_target_matches_kind: scene and dialogue changes name their scene, nothing else does.
+      if ((request.kind === "scene" || request.kind === "dialogue") !== (request.target !== null)) {
         throw new Error("episode repository claimVersion failed: 23514 episode_versions_target_matches_kind");
       }
       const row: StoredVersion = {
@@ -1064,6 +1073,412 @@ describe("generate — scene regeneration", () => {
     expect(store.repo.claimVersion).not.toHaveBeenCalled();
     expect(provider.requests).toHaveLength(0);
     expect(credits.deduct).not.toHaveBeenCalled();
+  });
+});
+
+/** A dialogue rewrite of sampleScene()'s two dialogue lines (indexes 1 and 2; line 0 is action), in any order. */
+const rewrittenDialogue = () => ({
+  dialogue: [
+    { index: 2, text: "Ink dries. People don't.", direction: "smiling, too calm" },
+    { index: 1, text: "She was buried when you signed.", direction: "low, shaking" },
+  ],
+});
+
+/** `script` with scene `sceneNumber`'s dialogue as rewrittenDialogue() writes it. */
+function withRewrittenDialogue(script: EpisodeScript, sceneNumber: number): EpisodeScript {
+  const expected = clone(script);
+  const scene = expected.scenes[sceneNumber - 1];
+  scene.lines[1] = { ...scene.lines[1], text: "She was buried when you signed.", direction: "low, shaking" };
+  scene.lines[2] = { ...scene.lines[2], text: "Ink dries. People don't.", direction: "smiling, too calm" };
+  return expected;
+}
+
+/** A valid script whose screenplay is within one long line of the stored limit. */
+function fullScript(): EpisodeScript {
+  const script = nearLimitScript();
+  for (const scene of script.scenes) {
+    while (scene.lines.length < EPISODE_LIMITS.linesPerSceneMax) {
+      scene.lines.push(longLine());
+      if (renderScreenplay(script).length > SCREENPLAY_MAX) {
+        scene.lines.pop();
+        return script;
+      }
+    }
+  }
+  return script;
+}
+
+const kindsAndSpeakers = (lines: ScriptLine[]) => lines.map(({ kind, character }) => ({ kind, character }));
+
+describe("generate — dialogue regeneration", () => {
+  it("rewrites only the scene's dialogue lines and keeps everything else; the earlier version is unchanged", async () => {
+    const { service, store, provider, credits } = setup();
+    const { story, episode, version: v1 } = store.seedScripted();
+    const snapshot = clone(v1);
+    provider.respondWith(rewrittenDialogue());
+
+    const outcome = await service.generate(
+      store.generation(story, { operation: "dialogue", target: 2, direction: "Make him colder." }),
+    );
+
+    const before = sampleEpisodeScript(3);
+    const expected = withRewrittenDialogue(before, 2);
+    const saved = store.versions.get(outcome.versionId)!;
+    expect(outcome).toMatchObject({ episodeId: episode.id, status: "completed", replayed: false });
+    expect(saved).toMatchObject({
+      kind: "dialogue",
+      target: 2,
+      status: "completed",
+      base_version_id: v1.id,
+      version_number: 2,
+      direction: "Make him colder.",
+      credits_charged: 3,
+      content: expected,
+      script_text: renderScreenplay(expected, { episodeNumber: 3 }),
+    });
+
+    // Everything but the dialogue lines' words and delivery is exactly as stored.
+    const content = saved.content as unknown as EpisodeScript;
+    const { lines: newLines, ...newScene } = content.scenes[1];
+    const { lines: oldLines, ...oldScene } = before.scenes[1];
+    expect(newScene).toEqual(oldScene);
+    expect(newLines).toHaveLength(oldLines.length);
+    expect(kindsAndSpeakers(newLines)).toEqual(kindsAndSpeakers(oldLines));
+    expect(newLines[0]).toEqual(oldLines[0]);
+    expect(newLines.slice(1).map((line) => line.text)).toEqual(["She was buried when you signed.", "Ink dries. People don't."]);
+    expect([content.scenes[0], content.scenes[2]]).toEqual([before.scenes[0], before.scenes[2]]);
+    expect({ ...content, scenes: [] }).toEqual({ ...before, scenes: [] });
+    expect(store.versions.get(v1.id)).toEqual(snapshot);
+    expect(store.currentOf(story.id)).toBe(outcome.versionId);
+
+    expect(store.repo.claimVersion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "dialogue",
+        target: 2,
+        baseVersionId: v1.id,
+        creditsCharged: CREDIT_COSTS.REGENERATE_EPISODE_SCENE,
+        promptVersion: AI_OPERATIONS.regenerateEpisodeDialogue.promptVersion,
+        schemaVersion: AI_OPERATIONS.regenerateEpisodeDialogue.schemaVersion,
+      }),
+    );
+    // The scene regeneration's price, decided on the server (lib/config/credits.ts).
+    expect(credits.deduct).toHaveBeenCalledWith({
+      userId: USER,
+      amount: CREDIT_COSTS.REGENERATE_EPISODE_SCENE,
+      referenceId: `episode:${outcome.versionId}`,
+      type: "generation",
+      description: "Dialogue regeneration",
+      metadata: { story_id: story.id, episode_id: episode.id, episode_version_id: outcome.versionId, operation: "dialogue" },
+    });
+    expect(credits.balance(USER)).toBe(BALANCE - 3);
+
+    const [sent] = provider.requests;
+    expect(sent).toMatchObject({
+      operation: "regenerateEpisodeDialogue",
+      system: EPISODE_SYSTEM_PROMPT,
+      maxOutputTokens: AI_OPERATIONS.regenerateEpisodeDialogue.maxOutputTokens,
+    });
+    expect(sent.schema).toBe(dialogueRegenerationSchema);
+    expect(sent.prompt).toBe(
+      buildDialoguePrompt({
+        brief: toStoryBrief(story),
+        bible: sampleStoryBible(),
+        outline: sampleEpisodeOutline(10),
+        episodeNumber: 3,
+        script: sampleEpisodeScript(3),
+        sceneNumber: 2,
+        direction: "Make him colder.",
+      }),
+    );
+    expect(provider.requests[0].prompt).not.toContain(DEFAULT_DIALOGUE_AIM);
+  });
+
+  it("asks for the default aim without a direction, and works after the story lost its outline", async () => {
+    const { service, store, provider } = setup();
+    const { story } = store.seedScripted({ content: bibleOnly() });
+    provider.respondWith(rewrittenDialogue());
+
+    const outcome = await service.generate(store.generation(story, { operation: "dialogue", target: 3 }));
+
+    expect(outcome.status).toBe("completed");
+    expect(provider.requests[0].prompt).toContain(DEFAULT_DIALOGUE_AIM);
+    expect(provider.requests[0].prompt).not.toContain("<outline>");
+    expect(store.versions.get(outcome.versionId)?.content).toEqual(withRewrittenDialogue(sampleEpisodeScript(3), 3));
+  });
+
+  it("never takes speakers, line kinds or anything else of the scene or script from the model", async () => {
+    const { service, store, provider } = setup();
+    const { story } = store.seedScripted();
+    provider.respondWith({
+      dialogue: [
+        { index: 1, text: "New words.", direction: null, character: "Intruder", kind: "action" },
+        { index: 2, text: "More new words.", direction: "flat", character: "Intruder" },
+      ],
+      scene: { ...sampleScene(2), location: "Moon base" },
+      title: "Hijacked",
+      credits: 0,
+    });
+
+    const outcome = await service.generate(store.generation(story, { operation: "dialogue", target: 2 }));
+
+    const expected = sampleEpisodeScript(3);
+    expected.scenes[1].lines[1] = { kind: "dialogue", character: "Mara Quinn", text: "New words.", direction: null };
+    expected.scenes[1].lines[2] = { kind: "dialogue", character: "Elias Venn", text: "More new words.", direction: "flat" };
+    expect(store.versions.get(outcome.versionId)?.content).toEqual(expected);
+  });
+
+  it("retries with a correction note when the indexes aren't the scene's dialogue lines, then saves (charged once)", async () => {
+    const { service, store, provider, credits, limiter } = setup();
+    const { story } = store.seedScripted();
+    provider
+      .respondWith({ dialogue: [{ index: 0, text: "SECRET-ACTION-TEXT", direction: null }, { index: 1, text: "Fine.", direction: null }] })
+      .respondWith(rewrittenDialogue());
+
+    const outcome = await service.generate(store.generation(story, { operation: "dialogue", target: 2 }));
+
+    expect(outcome.status).toBe("completed");
+    expect(provider.requests).toHaveLength(2);
+    expect(logger.warn).toHaveBeenCalledWith(
+      "episodes.invalid_output",
+      expect.objectContaining({ attempt: 1, issues: ["dialogue[0].index", "dialogue"] }),
+    );
+    const retry = provider.requests[1].prompt;
+    expect(retry).toContain("- dialogue[0].index: Line 0 isn't one of the scene's dialogue lines (1, 2).");
+    expect(retry).toContain("- dialogue: Missing dialogue lines: 2. Return one entry per dialogue line.");
+    expect(retry).not.toContain("SECRET-ACTION-TEXT");
+    expect(credits.deduct).toHaveBeenCalledTimes(1);
+    expect(credits.refund).not.toHaveBeenCalled();
+    expect(credits.balance(USER)).toBe(BALANCE - 3);
+    expect(store.versions.get(outcome.versionId)?.content).toEqual(withRewrittenDialogue(sampleEpisodeScript(3), 2));
+    expect(limiter.used("aiFailures", USER)).toBe(0);
+  });
+
+  const line = (index: number) => ({ index, text: `Line ${index}.`, direction: null });
+  it.each([
+    ["an action line", { dialogue: [line(0), line(1), line(2)] }, ["dialogue[0].index"]],
+    ["too few lines", { dialogue: [line(1)] }, ["dialogue"]],
+    ["the same line twice", { dialogue: [line(1), line(1), line(2)] }, ["dialogue[1].index"]],
+    ["a line the scene doesn't have", { dialogue: [line(1), line(2), line(3)] }, ["dialogue[2].index"]],
+    // Too few entries, and the two lines missing.
+    ["no lines at all", { dialogue: [] }, ["dialogue", "dialogue"]],
+    ["a whole scene instead", { scene: sampleScene(2) }, ["dialogue"]],
+  ] as const)("refunds dialogue that names %s on both attempts (INVALID_OUTPUT, a counted failure)", async (_name, answer, issues) => {
+    const { service, store, provider, credits, limiter } = setup();
+    const { story, version: v1 } = store.seedScripted();
+    provider.respondWith(clone(answer)).respondWith(clone(answer));
+
+    await expectEpisodeError(service.generate(store.generation(story, { operation: "dialogue", target: 2 })), "GENERATION_FAILED");
+
+    expect(provider.requests).toHaveLength(2);
+    expect(logger.warn).toHaveBeenCalledWith("episodes.invalid_output", expect.objectContaining({ attempt: 2, issues }));
+    const failed = [...store.versions.values()].find((row) => row.id !== v1.id)!;
+    expect(failed).toMatchObject({ kind: "dialogue", target: 2, status: "failed", error_code: "INVALID_OUTPUT", credits_refunded: true, content: null });
+    expect(store.repo.markCompleted).not.toHaveBeenCalled();
+    expect(credits.refund).toHaveBeenCalledTimes(1);
+    expect(credits.refundedReferences()).toEqual([`episode:${failed.id}`]);
+    expect(credits.balance(USER)).toBe(BALANCE);
+    expect(store.currentOf(story.id)).toBe(v1.id);
+    // Invalid output counts toward the user's daily failure budget.
+    expect(limiter.used("aiFailures", USER)).toBe(1);
+  });
+
+  it("retries, then refunds, dialogue that would make the whole script too long", async () => {
+    const { service, store, provider, credits } = setup();
+    const current = fullScript();
+    expect(parseEpisodeScript(current).success).toBe(true);
+    const { story, version: v1 } = store.seedScripted({ script: current });
+    const long = { dialogue: [1, 2].map((index) => ({ index, text: "y".repeat(400), direction: "d".repeat(120) })) };
+    provider.respondWith(clone(long)).respondWith(clone(long));
+
+    await expectEpisodeError(service.generate(store.generation(story, { operation: "dialogue", target: 2 })), "GENERATION_FAILED");
+
+    const merged = { ...current, scenes: current.scenes.map((scene) => (scene.number === 2 ? mergeDialogue(scene, long.dialogue) : scene)) };
+    const length = renderScreenplay(merged).length;
+    expect(length).toBeGreaterThan(SCREENPLAY_MAX);
+    expect(provider.requests[1].prompt).toContain(
+      `- dialogue: Too long for the episode: with this dialogue its screenplay would have ${length} characters, at most ${SCREENPLAY_MAX}. Shorten the dialogue by at least ${length - SCREENPLAY_MAX} characters.`,
+    );
+    expect(provider.requests[1].prompt).not.toContain("- scenes");
+    const failed = [...store.versions.values()].find((row) => row.id !== v1.id)!;
+    expect(failed).toMatchObject({ status: "failed", error_code: "INVALID_OUTPUT", credits_refunded: true });
+    expect(store.currentOf(story.id)).toBe(v1.id);
+    expect(credits.balance(USER)).toBe(BALANCE);
+  });
+
+  it("refuses a scene without dialogue before claiming, charging or using an attempt (NO_DIALOGUE)", async () => {
+    const { service, store, provider, credits, limiter } = setup();
+    const script = sampleEpisodeScript(3);
+    script.scenes[1].lines = [{ kind: "action", character: null, text: "Silence. The tide comes in.", direction: null }];
+    const { story } = store.seedScripted({ script });
+
+    const error = await expectEpisodeError(
+      service.generate(store.generation(story, { operation: "dialogue", target: 2 })),
+      "NO_DIALOGUE",
+    );
+
+    expect(error.message).toBe(EPISODE_ERROR_MESSAGES.NO_DIALOGUE);
+    expect(error.message).toMatch(/You haven't been charged/);
+    expect(store.repo.claimVersion).not.toHaveBeenCalled();
+    expect(provider.requests).toHaveLength(0);
+    expect(credits.deduct).not.toHaveBeenCalled();
+    expect(limiter.used("aiAttempts", USER)).toBe(0);
+    // The scene itself can still be regenerated.
+    provider.respondWith({ scene: sampleScene(2) });
+    await expect(service.generate(store.generation(story, { operation: "scene", target: 2 }))).resolves.toMatchObject({
+      status: "completed",
+    });
+  });
+
+  it.each([[0], [4], [12], [null]])("refuses the dialogue of scene %s of a 3-scene script without charging (TARGET_NOT_FOUND)", async (target) => {
+    const { service, store, provider, credits } = setup();
+    const { story } = store.seedScripted();
+
+    await expectEpisodeError(service.generate(store.generation(story, { operation: "dialogue", target })), "TARGET_NOT_FOUND");
+
+    expect(store.repo.claimVersion).not.toHaveBeenCalled();
+    expect(provider.requests).toHaveLength(0);
+    expect(credits.deduct).not.toHaveBeenCalled();
+  });
+
+  it("refuses a dialogue rewrite before the episode has a script (NOT_READY)", async () => {
+    const { service, store, provider, credits } = setup();
+    const story = store.seedStory();
+
+    await expectEpisodeError(service.generate(store.generation(story, { operation: "dialogue", target: 1 })), "NOT_READY");
+
+    expect(store.repo.ensureEpisode).not.toHaveBeenCalled();
+    expect(store.repo.claimVersion).not.toHaveBeenCalled();
+    expect(provider.requests).toHaveLength(0);
+    expect(credits.deduct).not.toHaveBeenCalled();
+  });
+
+  it("refuses, uncharged, a dialogue rewrite from a stale page (EPISODE_CHANGED)", async () => {
+    const { service, store, provider, credits } = setup();
+    const { story, episode, version: v1 } = store.seedScripted();
+    const v2 = store.seedVersion(episode, { kind: "dialogue", target: 1, credits_charged: SCENE_COST });
+
+    await expectEpisodeError(
+      service.generate(store.generation(story, { operation: "dialogue", target: 2, baseVersionId: v1.id })),
+      "EPISODE_CHANGED",
+    );
+
+    expect(store.repo.claimVersion).not.toHaveBeenCalled();
+    expect(provider.requests).toHaveLength(0);
+    expect(credits.deduct).not.toHaveBeenCalled();
+    expect(store.currentOf(story.id)).toBe(v2.id);
+  });
+
+  it("is refused while another change of the episode runs (one at a time), charging nothing", async () => {
+    const { service, store, provider, credits } = setup();
+    const { story, episode, version: v1 } = store.seedScripted();
+    store.seedVersion(episode, { status: "processing", kind: "scene", target: 1, credits_charged: SCENE_COST });
+
+    await expectEpisodeError(
+      service.generate(store.generation(story, { operation: "dialogue", target: 2 })),
+      "GENERATION_IN_PROGRESS",
+    );
+
+    expect(provider.requests).toHaveLength(0);
+    expect(credits.deduct).not.toHaveBeenCalled();
+    expect(store.currentOf(story.id)).toBe(v1.id);
+  });
+
+  it("returns the existing version for a replayed dialogue request without charging or generating again", async () => {
+    const { service, store, provider, credits } = setup();
+    const { story } = store.seedScripted();
+    provider.respondWith(rewrittenDialogue());
+    const input = store.generation(story, { operation: "dialogue", target: 2 });
+
+    const first = await service.generate(input);
+    // The same submission again (its base is no longer current, but a replay never gets that far).
+    const again = await service.generate(input);
+
+    expect(again).toEqual({ ...first, replayed: true });
+    expect(provider.requests).toHaveLength(1);
+    expect(credits.deduct).toHaveBeenCalledTimes(1);
+    expect(credits.balance(USER)).toBe(BALANCE - 3);
+  });
+
+  it("charges once for a double submit that arrives while the first is still running", async () => {
+    const { service, store, provider, credits } = setup();
+    const { story } = store.seedScripted();
+    provider.latencyMs = 20;
+    provider.respondWith(rewrittenDialogue());
+    const input = store.generation(story, { operation: "dialogue", target: 2 });
+
+    const [first, second] = await Promise.all([service.generate(input), service.generate(input)]);
+
+    expect(new Set([first.versionId, second.versionId]).size).toBe(1);
+    expect(provider.requests).toHaveLength(1);
+    expect(credits.deduct).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[AIErrorCode[], EpisodeErrorCode]>([
+    [["TIMEOUT"], "GENERATION_FAILED"],
+    [["UNAVAILABLE", "UNAVAILABLE"], "GENERATOR_BUSY"],
+  ])("refunds a provider failure (%s) after charging", async (failures, code) => {
+    const { service, store, provider, credits } = setup();
+    const { story, version: v1 } = store.seedScripted();
+    for (const failure of failures) provider.failWith(failure);
+
+    await expectEpisodeError(service.generate(store.generation(story, { operation: "dialogue", target: 2 })), code);
+
+    const failed = [...store.versions.values()].find((row) => row.id !== v1.id)!;
+    expect(failed).toMatchObject({ kind: "dialogue", status: "failed", error_code: failures[0], credits_refunded: true });
+    expect(credits.deduct).toHaveBeenCalledTimes(1);
+    expect(credits.refundedReferences()).toEqual([`episode:${failed.id}`]);
+    expect(credits.balance(USER)).toBe(BALANCE);
+    expect(store.currentOf(story.id)).toBe(v1.id);
+  });
+
+  it("frees the claim when credits are short, and refuses past the per-user limits before claiming", async () => {
+    const { service, store, provider, credits, limiter } = setup({ balance: 2 });
+    const { story } = store.seedScripted();
+
+    await expectEpisodeError(service.generate(store.generation(story, { operation: "dialogue", target: 2 })), "INSUFFICIENT_CREDITS");
+    expect([...store.versions.values()].filter((row) => row.kind === "dialogue")).toHaveLength(0);
+    expect(provider.requests).toHaveLength(0);
+
+    credits.setBalance(USER, BALANCE);
+    limiter.setUsed("aiAttempts", USER, RATE_LIMITS.aiAttempts.limit);
+    await expectEpisodeError(service.generate(store.generation(story, { operation: "dialogue", target: 2 })), "ATTEMPT_LIMIT");
+    expect(store.repo.claimVersion).toHaveBeenCalledTimes(1);
+    expect(provider.requests).toHaveLength(0);
+  });
+
+  it("settles an interrupted dialogue rewrite first (failed, refunded once), so the scene can be rewritten again", async () => {
+    const { service, store, provider, credits, clock } = setup();
+    const { story, episode } = store.seedScripted();
+    const stuck = store.seedVersion(episode, { status: "processing", kind: "dialogue", target: 2, credits_charged: SCENE_COST });
+    credits.seedCharge(stuck.id, USER, SCENE_COST);
+    clock.time += EPISODE_GENERATION_STALE_AFTER_MS + MINUTE;
+    provider.respondWith(rewrittenDialogue());
+
+    const outcome = await service.generate(store.generation(story, { operation: "dialogue", target: 2 }));
+
+    expect(store.versions.get(stuck.id)).toMatchObject({ status: "failed", error_code: "INTERRUPTED", credits_refunded: true });
+    expect(credits.refundedReferences()).toEqual([`episode:${stuck.id}`]);
+    expect(outcome.status).toBe("completed");
+    expect(credits.balance(USER)).toBe(BALANCE - SCENE_COST);
+  });
+
+  it("never logs the direction or the stored or generated dialogue", async () => {
+    const { service, store, provider } = setup();
+    const { story } = store.seedScripted();
+    provider
+      .respondWith({ dialogue: [{ index: 0, text: "LEAKED-REJECTED", direction: null }] })
+      .respondWith(rewrittenDialogue());
+
+    await service.generate(store.generation(story, { operation: "dialogue", target: 2, direction: "SECRET-DIRECTION" }));
+
+    const logged = JSON.stringify([
+      ...vi.mocked(logger.info).mock.calls,
+      ...vi.mocked(logger.warn).mock.calls,
+      ...vi.mocked(logger.error).mock.calls,
+    ]);
+    for (const secret of ["SECRET-DIRECTION", "LEAKED-REJECTED", "She was buried", "You signed it after she died."]) {
+      expect(logged).not.toContain(secret);
+    }
   });
 });
 
@@ -2450,6 +2865,7 @@ describe("costs", () => {
   it.each([
     ["episode", 10],
     ["scene", 3],
+    ["dialogue", 3],
   ] as const)("a %s change costs %i credits", (operation, cost) => {
     expect(episodeOperationCost(operation)).toBe(cost);
   });
@@ -2460,7 +2876,7 @@ describe("time budget", () => {
     const page = readFileSync("app/dashboard/stories/[id]/episodes/[number]/page.tsx", "utf8");
     const maxDurationMs = Number(/export const maxDuration = (\d+);/.exec(page)?.[1]) * 1000;
     expect(maxDurationMs).toBeGreaterThan(0);
-    for (const name of ["generateEpisodeScript", "regenerateEpisodeScene"] as const) {
+    for (const name of ["generateEpisodeScript", "regenerateEpisodeScene", "regenerateEpisodeDialogue"] as const) {
       // Each attempt's timeout is capped at what's left of the deadline; 30 s covers saving and settling.
       expect(AI_OPERATIONS[name].deadlineMs + 30_000).toBeLessThanOrEqual(maxDurationMs);
     }

@@ -4,7 +4,12 @@ import { z } from "zod";
 import {
   LINE_KINDS,
   SCREENPLAY_MAX,
+  dialogueLineIndices,
+  dialogueRegenerationSchema,
   episodeScriptSchema,
+  mergeDialogue,
+  parseDialogueInScript,
+  parseDialogueRegeneration,
   parseEpisodeScript,
   parseSceneInScript,
   parseSceneRegeneration,
@@ -88,6 +93,7 @@ describe("episode output schemas are bounded", () => {
   it.each([
     ["episodeScriptSchema", episodeScriptSchema],
     ["sceneRegenerationSchema", sceneRegenerationSchema],
+    ["dialogueRegenerationSchema", dialogueRegenerationSchema],
   ] as const)("%s bounds every string and list", (_name, schema) => {
     expect(unboundedNodes(z.toJSONSchema(schema))).toEqual([]);
   });
@@ -368,5 +374,146 @@ describe("parseSceneInScript", () => {
     const result = parseSceneInScript({ scene: rewritten(2) }, swapped, 2);
     expect(pathsOf(result)).toEqual(["scene.number", "scene"]);
     expect(result.error?.issues[1].message).toBe("Doesn't fit the rest of the episode's script.");
+  });
+});
+
+// ------------------------------------------------------------------ dialogue
+
+/** sampleScene(): line 0 is action, lines 1 and 2 are Mara's and Elias's dialogue. */
+const entry = (index: number, text = `Line ${index}.`, direction: string | null = null) => ({ index, text, direction });
+
+describe("dialogueLineIndices", () => {
+  it("lists where a scene's dialogue lines are, in order", () => {
+    expect(dialogueLineIndices(sampleScene(1))).toEqual([1, 2]);
+    expect(dialogueLineIndices({ ...sampleScene(1), lines: [action("Rain."), dialogue("Mara", "No."), action("Thunder."), dialogue("Elias", "Yes.")] })).toEqual([1, 3]);
+    expect(dialogueLineIndices({ ...sampleScene(1), lines: [action("Silence.")] })).toEqual([]);
+  });
+});
+
+describe("parseDialogueRegeneration", () => {
+  it("accepts exactly one entry per dialogue line, in any order", () => {
+    const result = parseDialogueRegeneration({ dialogue: [entry(2, " Two. ", " flat "), entry(1)] }, [1, 2]);
+    expect(result.success).toBe(true);
+    expect(result.data).toEqual({ dialogue: [entry(2, "Two.", "flat"), entry(1)] });
+  });
+
+  it("drops anything that isn't an index, words or delivery (speakers and kinds never come from the model)", () => {
+    const result = parseDialogueRegeneration(
+      { dialogue: [{ ...entry(1), character: "Intruder", kind: "action" }, entry(2)], scene: sampleScene(1) },
+      [1, 2],
+    );
+    expect(result.data).toEqual({ dialogue: [entry(1), entry(2)] });
+  });
+
+  it("refuses an action line, a line the scene doesn't have, the same line twice, and a missing line — by index only", () => {
+    const issues = (dialogueEntries: unknown[]) =>
+      parseDialogueRegeneration({ dialogue: dialogueEntries }, [1, 2]).error?.issues.map((issue) => [issue.path.join("."), issue.message]);
+
+    expect(issues([entry(0, "SECRET"), entry(1), entry(2)])).toEqual([
+      ["dialogue.0.index", "Line 0 isn't one of the scene's dialogue lines (1, 2)."],
+    ]);
+    expect(issues([entry(1), entry(2), entry(3)])).toEqual([["dialogue.2.index", "Line 3 isn't one of the scene's dialogue lines (1, 2)."]]);
+    expect(issues([entry(1), entry(1), entry(2)])).toEqual([["dialogue.1.index", "Line 1 is listed more than once."]]);
+    expect(issues([entry(2)])).toEqual([["dialogue", "Missing dialogue lines: 1. Return one entry per dialogue line."]]);
+    for (const message of (issues([entry(0, "SECRET")]) ?? []).map(([, text]) => text)) expect(message).not.toContain("SECRET");
+  });
+
+  it("rejects anything that isn't a list of rewritten lines", () => {
+    for (const value of [null, "lines", [], {}, { dialogue: "x" }, { dialogue: [] }, { scene: sampleScene(1) }]) {
+      expect(parseDialogueRegeneration(value, [1, 2]).success, JSON.stringify(value)).toBe(false);
+    }
+    for (const bad of [{ index: -1 }, { index: 1.5 }, { index: "1" }, { index: 30 }, { text: "" }, { text: "   " }, { text: null }]) {
+      expect(parseDialogueRegeneration({ dialogue: [{ ...entry(1), ...bad }, entry(2)] }, [1, 2]).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it("bounds the words, the delivery and the number of lines like a script's dialogue", () => {
+    expect(pathsOf(parseDialogueRegeneration({ dialogue: [entry(1, "x".repeat(401)), entry(2)] }, [1, 2]))).toEqual(["dialogue.0.text"]);
+    expect(pathsOf(parseDialogueRegeneration({ dialogue: [entry(1, "Fine.", "d".repeat(121)), entry(2)] }, [1, 2]))).toEqual([
+      "dialogue.0.direction",
+    ]);
+    expect(parseDialogueRegeneration({ dialogue: [entry(1, "x".repeat(400), "d".repeat(120)), entry(2)] }, [1, 2]).success).toBe(true);
+    const all = Array.from({ length: EPISODE_LIMITS.linesPerSceneMax }, (_, index) => index);
+    expect(parseDialogueRegeneration({ dialogue: all.map((index) => entry(index)) }, all).success).toBe(true);
+    expect(pathsOf(parseDialogueRegeneration({ dialogue: [...all, 0].map((index) => entry(index)) }, all))).toContain("dialogue");
+    const json = z.toJSONSchema(dialogueRegenerationSchema) as unknown as {
+      properties: { dialogue: { minItems: number; maxItems: number; items: { properties: Record<string, Loose> } } };
+    };
+    expect(json.properties.dialogue).toMatchObject({ minItems: 1, maxItems: 30 });
+    expect(json.properties.dialogue.items.properties.index).toMatchObject({ minimum: 0, maximum: 29 });
+  });
+});
+
+describe("mergeDialogue", () => {
+  it("replaces only the dialogue lines' words and delivery; kinds, speakers, action and the rest of the scene stay", () => {
+    const scene = sampleScene(2);
+    const merged = mergeDialogue(scene, [entry(2, "Ink dries.", "smiling"), entry(1, "She was buried.")]);
+
+    expect(merged).toEqual({
+      ...scene,
+      lines: [
+        scene.lines[0],
+        { kind: "dialogue", character: "Mara Quinn", text: "She was buried.", direction: null },
+        { kind: "dialogue", character: "Elias Venn", text: "Ink dries.", direction: "smiling" },
+      ],
+    });
+    expect(scene).toEqual(sampleScene(2));
+  });
+
+  it("never rewrites an action line, even when asked", () => {
+    const scene = sampleScene(2);
+    expect(mergeDialogue(scene, [entry(0, "Explosions.", "loud")]).lines[0]).toEqual(scene.lines[0]);
+  });
+});
+
+describe("parseDialogueInScript", () => {
+  it("returns the episode's full script with only the scene's dialogue rewritten", () => {
+    const script = sampleEpisodeScript(3);
+    const result = parseDialogueInScript({ dialogue: [entry(1, "New."), entry(2, "Newer.", "dry")] }, script, 3);
+
+    expect(result.success).toBe(true);
+    const scene = script.scenes[2];
+    expect(result.data).toEqual({
+      ...script,
+      scenes: [script.scenes[0], script.scenes[1], mergeDialogue(scene, [entry(1, "New."), entry(2, "Newer.", "dry")])],
+    });
+  });
+
+  it("paths the answer's own problems against it ({ dialogue })", () => {
+    expect(pathsOf(parseDialogueInScript({ dialogue: [entry(0), entry(1), entry(2)] }, sampleEpisodeScript(3), 2))).toEqual([
+      "dialogue.0.index",
+    ]);
+    expect(pathsOf(parseDialogueInScript({ dialogue: [entry(1, "")] }, sampleEpisodeScript(3), 2))).toEqual([
+      "dialogue.0.text",
+      "dialogue",
+    ]);
+  });
+
+  it("points dialogue that makes the screenplay too long at the answer, with the limit and how much to cut", () => {
+    const script = scriptOfLength(SCREENPLAY_MAX - 100);
+    const long = [entry(1, "y".repeat(400), "d".repeat(120)), entry(2, "y".repeat(400), "d".repeat(120))];
+    const merged = { ...script, scenes: script.scenes.map((scene, i) => (i === 1 ? mergeDialogue(scene, long) : scene)) };
+    const length = renderScreenplay(merged).length;
+    expect(length).toBeGreaterThan(SCREENPLAY_MAX);
+
+    const result = parseDialogueInScript({ dialogue: long }, script, 2);
+
+    expect(pathsOf(result)).toEqual(["dialogue"]);
+    expect(result.error?.issues[0].message).toBe(
+      `Too long for the episode: with this dialogue its screenplay would have ${length} characters, at most ${SCREENPLAY_MAX}. Shorten the dialogue by at least ${length - SCREENPLAY_MAX} characters.`,
+    );
+  });
+
+  it("maps any other whole-script problem to the answer as a whole", () => {
+    // Scenes stored out of order (never written by the app).
+    const swapped = sampleEpisodeScript(3);
+    swapped.scenes = [swapped.scenes[1], swapped.scenes[0], swapped.scenes[2]];
+    const result = parseDialogueInScript({ dialogue: [entry(1), entry(2)] }, swapped, 2);
+    expect(pathsOf(result)).toEqual(["dialogue", "dialogue"]);
+    expect(result.error?.issues[0].message).toBe("Doesn't fit the rest of the episode's script.");
+  });
+
+  it("refuses a scene the script doesn't have", () => {
+    expect(parseDialogueInScript({ dialogue: [entry(1), entry(2)] }, sampleEpisodeScript(3), 4).success).toBe(false);
   });
 });

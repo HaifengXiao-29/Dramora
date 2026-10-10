@@ -5,6 +5,7 @@ import { useActionState } from "react";
 import { toast } from "sonner";
 
 import { FormMessage, SubmitButton } from "@/components/forms/form-fields";
+import { deleteProjectDescription } from "@/components/projects/delete-copy";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -59,9 +60,7 @@ export function DeleteProjectDialog({ action, projectName, variant = "button" }:
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Delete this project?</AlertDialogTitle>
-          <AlertDialogDescription>
-            &ldquo;{projectName}&rdquo; will be permanently deleted. This cannot be undone.
-          </AlertDialogDescription>
+          <AlertDialogDescription>{deleteProjectDescription(projectName)}</AlertDialogDescription>
         </AlertDialogHeader>
         <FormMessage state={state} />
         {/* A plain submit button (not AlertDialogAction) keeps the dialog

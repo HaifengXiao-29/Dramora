@@ -2,11 +2,17 @@ import { ChevronDown, FileText, Info, Loader2, Sparkles } from "lucide-react";
 import Link from "next/link";
 
 import { GenerateDialog } from "@/components/stories/generate-dialog";
-import { CHARACTER_ROLE_LABELS } from "@/components/stories/labels";
+import {
+  CHARACTER_ROLE_LABELS,
+  creditsLabel,
+  outlineGenerationDescription,
+  storyGenerationDescription,
+} from "@/components/stories/labels";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { OutlineEpisode, StoryBible, StoryCharacter, StoryContent } from "@/lib/ai/schemas/story";
+import { episodeOperationCost } from "@/lib/config/episodes";
 import { storyOperationCost } from "@/lib/config/stories";
 import { cn } from "@/lib/utils";
 
@@ -42,6 +48,8 @@ type StoryContentViewProps = {
   meta: React.ReactNode;
   /** The episodes' scripts, for links to the episode workspace. */
   episodeScripts?: EpisodeScripts;
+  /** Scripts this view's outline doesn't reach, listed separately under "Episode scripts" (for a note). */
+  scriptsListedSeparately?: number;
 };
 
 export function StoryContentView({
@@ -51,6 +59,7 @@ export function StoryContentView({
   episodeCount,
   meta,
   episodeScripts = {},
+  scriptsListedSeparately = 0,
 }: StoryContentViewProps) {
   const { bible, outline } = content;
   const storyCost = storyOperationCost("story", episodeCount);
@@ -81,11 +90,7 @@ export function StoryContentView({
             operation="story"
             cost={storyCost}
             title="Regenerate the whole story?"
-            description={
-              outline
-                ? "Writes a new overview, characters, world and season arc from your brief. This starts a new episode outline — the current story and its outline stay in the version history."
-                : "Writes a new overview, characters, world and season arc from your brief. The current version stays in the version history."
-            }
+            description={storyGenerationDescription({ regenerate: true, hasOutline: Boolean(outline) })}
             triggerLabel="Regenerate story"
             confirmLabel="Regenerate story"
             directionPlaceholder="e.g. Make it darker and move the setting to Seoul"
@@ -116,6 +121,7 @@ export function StoryContentView({
         editable={editable}
         episodeCount={episodeCount}
         episodeScripts={episodeScripts}
+        scriptsListedSeparately={scriptsListedSeparately}
       />
     </section>
   );
@@ -390,20 +396,32 @@ function ArcSection({ arc }: { arc: StoryBible["arc"] }) {
   );
 }
 
+/** Where episode scripts are written: the outline's rows (the Episode Generator's entry point). */
 function EpisodesSection({
   storyId,
   outline,
   editable,
   episodeCount,
   episodeScripts,
+  scriptsListedSeparately,
 }: {
   storyId: string;
   outline: StoryContent["outline"];
   editable: boolean;
   episodeCount: number;
   episodeScripts: EpisodeScripts;
+  scriptsListedSeparately: number;
 }) {
   const outlineCost = storyOperationCost("outline", episodeCount);
+  const scriptCost = creditsLabel(episodeOperationCost("episode"));
+  const keptScripts =
+    scriptsListedSeparately > 0 ? (
+      <p className="mt-3 max-w-md text-sm text-muted-foreground">
+        {scriptsListedSeparately === 1
+          ? "Your episode script is kept — it's listed under Episode scripts below."
+          : `Your ${scriptsListedSeparately} episode scripts are kept — they're listed under Episode scripts below.`}
+      </p>
+    ) : null;
 
   if (!outline) {
     return (
@@ -412,16 +430,17 @@ function EpisodesSection({
           <p className="text-base font-semibold">No episode outline yet</p>
           <p className="mt-1 max-w-md text-sm text-muted-foreground">
             {editable
-              ? `Plan ${episodeCount} episodes from this story — a hook, conflict, key events, reveal and cliffhanger for each.`
+              ? `Plan ${episodeCount} episodes from this story — a hook, conflict, key events, reveal and cliffhanger for each. Then write each episode's script from the outline (${scriptCost} each).`
               : "This version doesn't include an episode outline."}
           </p>
+          {keptScripts}
           {editable ? (
             <div className="mt-6 w-full sm:w-auto">
               <GenerateDialog
                 operation="outline"
                 cost={outlineCost}
                 title="Generate the episode outline"
-                description={`Plans ${episodeCount} episodes — hook, conflict, key events, reveal and cliffhanger for each — from the current story and your brief.`}
+                description={outlineGenerationDescription({ hasOutline: false, episodeCount })}
                 triggerLabel="Generate outline"
                 confirmLabel="Generate outline"
                 directionPlaceholder="e.g. Put the first big reveal in episode 3"
@@ -442,14 +461,18 @@ function EpisodesSection({
     <Section
       id="story-episodes"
       title="Episode outline"
-      description={`${outline.episodes.length} episodes. Select an episode to see its beats.`}
+      description={
+        editable
+          ? `${outline.episodes.length} episodes. Write each episode's script from here (${scriptCost} each); open an episode to see its beats.`
+          : `${outline.episodes.length} episodes. Open an episode to see its beats.`
+      }
       action={
         editable ? (
           <GenerateDialog
             operation="outline"
             cost={outlineCost}
             title="Regenerate the episode outline?"
-            description={`Writes a new ${episodeCount}-episode outline for the current story. The current outline stays in the version history.`}
+            description={outlineGenerationDescription({ hasOutline: true, episodeCount })}
             triggerLabel="Regenerate outline"
             confirmLabel="Regenerate outline"
             directionPlaceholder="e.g. Faster pacing — the marriage deal should happen in episode 1"
@@ -483,6 +506,11 @@ function EpisodesSection({
   );
 }
 
+/**
+ * One outline entry. The script action sits beside the row (never inside the
+ * <summary>), so it's visible without expanding; the beats and regenerating
+ * this outline entry are in the expanded part.
+ */
 function EpisodeItem({
   storyId,
   episode,
@@ -504,10 +532,12 @@ function EpisodeItem({
     { label: "Emotional objective", value: episode.emotionalObjective },
     { label: "Cliffhanger", value: episode.cliffhanger },
   ];
+  const hasScript = Boolean(script?.hasScript);
+  const writing = Boolean(script?.processing);
 
   return (
-    <li>
-      <details className="group rounded-lg border">
+    <li className="flex flex-col rounded-lg border sm:flex-row sm:items-start">
+      <details className="group min-w-0 flex-1">
         <summary className="flex min-h-11 cursor-pointer list-none items-start gap-3 rounded-lg px-3 py-3 outline-none hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 sm:px-4 [&::-webkit-details-marker]:hidden">
           <span
             aria-hidden="true"
@@ -519,14 +549,14 @@ function EpisodeItem({
             <span className="block font-medium break-words">
               <span className="sr-only">Episode {episode.number}: </span>
               {episode.title}
-              {editable && (script?.processing || script?.hasScript) ? (
-                <Badge variant={script.processing ? "outline" : "secondary"} className="ml-2 align-middle">
-                  {script.processing ? (
+              {editable && (writing || hasScript) ? (
+                <Badge variant={writing ? "outline" : "secondary"} className="ml-2 align-middle">
+                  {writing ? (
                     <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                   ) : (
                     <FileText aria-hidden="true" />
                   )}
-                  {script.processing ? "Writing script" : "Script"}
+                  {writing ? "Writing script" : "Script"}
                 </Badge>
               ) : null}
             </span>
@@ -544,31 +574,19 @@ function EpisodeItem({
           <TextList title="Major events" items={episode.majorEvents} empty="No major events listed." ordered />
           <Details columns={2} items={beats} />
           {editable ? (
-            <div className="flex flex-col gap-2 border-t pt-3 sm:flex-row sm:flex-wrap sm:items-center">
-              <Button
-                asChild
-                variant={script?.hasScript || script?.processing ? "outline" : "default"}
-                className="h-11 px-3 lg:h-7 lg:px-2.5 lg:text-[0.8rem]"
-              >
-                <Link href={`/dashboard/stories/${storyId}/episodes/${episode.number}`}>
-                  {script?.processing ? (
-                    <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                  ) : (
-                    <FileText aria-hidden="true" />
-                  )}
-                  {script?.processing ? "Writing…" : script?.hasScript ? "Open script" : "Write script"}
-                  <span className="sr-only"> for episode {episode.number}</span>
-                </Link>
-              </Button>
+            <div className="space-y-2 border-t pt-3">
+              <p className="text-xs text-muted-foreground">
+                Rewrites this outline entry only — the episode&apos;s script isn&apos;t changed.
+              </p>
               <GenerateDialog
                 operation="episode"
                 target={episode.number}
                 cost={cost}
-                title={`Regenerate episode ${episode.number}?`}
-                description="Rewrites this episode to fit the episodes around it. The other episodes stay the same, and the current version stays in the version history."
-                triggerLabel="Regenerate"
-                triggerContext={`episode ${episode.number}`}
-                confirmLabel="Regenerate episode"
+                title={`Regenerate the outline entry for episode ${episode.number}?`}
+                description="Rewrites this episode's outline entry (summary, events and beats) to fit the episodes around it. Its script isn't changed. The other episodes stay the same, and the current version stays in the version history."
+                triggerLabel="Regenerate outline entry"
+                triggerContext={`for episode ${episode.number}`}
+                confirmLabel="Regenerate outline entry"
                 directionPlaceholder="e.g. End on a stronger cliffhanger"
                 variant="ghost"
                 size="sm"
@@ -578,6 +596,25 @@ function EpisodeItem({
           ) : null}
         </div>
       </details>
+      {editable ? (
+        <div className="shrink-0 px-3 pb-3 sm:py-3 sm:pr-4 sm:pl-0">
+          <Button
+            asChild
+            variant={hasScript || writing ? "outline" : "default"}
+            className="h-11 w-full px-3 sm:w-auto lg:h-7 lg:px-2.5 lg:text-[0.8rem]"
+          >
+            <Link href={`/dashboard/stories/${storyId}/episodes/${episode.number}`}>
+              {writing ? (
+                <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              ) : (
+                <FileText aria-hidden="true" />
+              )}
+              {writing ? "Writing…" : hasScript ? "Open script" : "Write script"}
+              <span className="sr-only"> for episode {episode.number}</span>
+            </Link>
+          </Button>
+        </div>
+      ) : null}
     </li>
   );
 }

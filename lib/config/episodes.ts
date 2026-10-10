@@ -23,15 +23,35 @@ export const EPISODE_LIMITS = {
   versionsMax: 100,
 } as const;
 
-/** What a script change is (episode_versions.kind). */
-export type EpisodeOperation = "episode" | "scene";
+/**
+ * What a script change is (episode_versions.kind): the whole episode, one
+ * scene, or only the dialogue of one scene — or a free edit of the text.
+ */
+export type EpisodeOperation = "episode" | "scene" | "dialogue";
 export type EpisodeVersionKind = EpisodeOperation | "edit";
 
-export const EPISODE_OPERATIONS: readonly EpisodeOperation[] = ["episode", "scene"];
+export const EPISODE_OPERATIONS: readonly EpisodeOperation[] = ["episode", "scene", "dialogue"];
 
-/** Server-controlled cost of an episode operation (the UI shows the same numbers). Edits are free. */
+/** Operations on one scene of the current script: their target is the scene number (1…scenesMax). */
+export type SceneOperation = Exclude<EpisodeOperation, "episode">;
+
+export function isSceneOperation(operation: EpisodeOperation): operation is SceneOperation {
+  return operation !== "episode";
+}
+
+/**
+ * Server-controlled cost of an episode operation (the UI shows the same
+ * numbers). Rewriting a scene's dialogue costs what regenerating the scene
+ * does. Edits are free.
+ */
 export function episodeOperationCost(operation: EpisodeOperation): number {
-  return operation === "episode" ? CREDIT_COSTS.GENERATE_EPISODE_SCRIPT : CREDIT_COSTS.REGENERATE_EPISODE_SCENE;
+  switch (operation) {
+    case "episode":
+      return CREDIT_COSTS.GENERATE_EPISODE_SCRIPT;
+    case "scene":
+    case "dialogue":
+      return CREDIT_COSTS.REGENERATE_EPISODE_SCENE;
+  }
 }
 
 export const TIMES_OF_DAY = [

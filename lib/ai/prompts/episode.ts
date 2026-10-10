@@ -1,6 +1,6 @@
 import { neutralizeTags, singleLine } from "@/lib/ai/prompts/fence";
 import type { StoryBrief } from "@/lib/ai/prompts/story";
-import type { EpisodeScript } from "@/lib/ai/schemas/episode";
+import { dialogueLineIndices, type EpisodeScript } from "@/lib/ai/schemas/episode";
 import type { EpisodeOutline, StoryBible } from "@/lib/ai/schemas/story";
 
 /**
@@ -136,6 +136,61 @@ export function buildScenePrompt(input: {
     jsonBlock("story", storyContext(input.bible)),
     input.outline ? jsonBlock("outline", outlineContext(input.outline, input.episodeNumber)) : null,
     jsonBlock("script", input.script),
+    directionBlock(input.direction),
+  ]);
+}
+
+/** What a dialogue rewrite aims for when the user gave no direction. */
+export const DEFAULT_DIALOGUE_AIM =
+  "sharper, more natural dialogue that reveals character and raises tension, in the same speakers and beats";
+
+/**
+ * The script as the model sees it for a dialogue rewrite: unchanged, except
+ * that the rewritten scene's lines carry their index (the key of the answer).
+ */
+function indexedScript(script: EpisodeScript, sceneNumber: number) {
+  return {
+    ...script,
+    scenes: script.scenes.map((scene) =>
+      scene.number === sceneNumber ? { ...scene, lines: scene.lines.map((line, index) => ({ index, ...line })) } : scene,
+    ),
+  };
+}
+
+/**
+ * Rewrites only what the characters say in one scene. The task names the
+ * scene and its dialogue lines by number only (never stored or typed text);
+ * the server keeps everything else and checks the answer's indexes
+ * (parseDialogueInScript), so the prompt only has to ask for it.
+ */
+export function buildDialoguePrompt(input: {
+  brief: StoryBrief;
+  bible: StoryBible;
+  outline: EpisodeOutline | null;
+  episodeNumber: number;
+  script: EpisodeScript;
+  sceneNumber: number;
+  direction: string | null;
+}): string {
+  const n = input.sceneNumber;
+  const scene = input.script.scenes.find((candidate) => candidate.number === n);
+  const indices = (scene ? dialogueLineIndices(scene) : []).join(", ");
+  const directed = Boolean(input.direction?.trim());
+  const task = [
+    `Task: rewrite only the dialogue of scene ${n} of the episode script in <script>, ${directed ? "as <direction> asks" : `for ${DEFAULT_DIALOGUE_AIM}`}.`,
+    ` In <script>, scene ${n}'s lines carry their "index"; its dialogue lines are at indexes ${indices}.`,
+    ' For each of them return its "index" with new words ("text") and a brief emotional or delivery direction ("direction"), for the same speaker at the same point in the scene.',
+    " Keep everything else exactly as it is: the action lines, who speaks each line, the order and number of lines, and the scene's location, time of day, characters, summary, visual and audio direction, transition and scene hook — the new dialogue must fit them.",
+    directed ? " Where <direction> asks for more than the dialogue can carry, change only the dialogue." : "",
+    ` Return one entry for each of the indexes ${indices} and no others.`,
+  ].join("");
+
+  return join([
+    task,
+    briefBlock(input.brief),
+    jsonBlock("story", storyContext(input.bible)),
+    input.outline ? jsonBlock("outline", outlineContext(input.outline, input.episodeNumber)) : null,
+    jsonBlock("script", indexedScript(input.script, n)),
     directionBlock(input.direction),
   ]);
 }

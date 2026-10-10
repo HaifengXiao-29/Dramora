@@ -5,6 +5,7 @@ import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 import { useActionState, useEffect, useRef, useState } from "react";
 
+import { CreditTopUpHint } from "@/components/credits/credit-top-up-hint";
 import {
   BRIEF_FIELD_ORDER,
   briefFieldId,
@@ -19,6 +20,7 @@ import { newRequestId } from "@/components/stories/request-id";
 import { StoryBriefFields } from "@/components/stories/story-brief-fields";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { formatCredits } from "@/lib/config/credits";
 import { storyOperationCost } from "@/lib/config/stories";
 import { createStoryAction, type StoryFormState } from "@/lib/stories/actions";
@@ -32,6 +34,8 @@ type NewStoryFormProps = {
   balance: number | null;
   /** False when no AI provider is configured in this environment. */
   available: boolean;
+  /** How this user can get more credits right now (getCreditTopUpPath() on the server). */
+  creditPath: CreditTopUpPath;
   cancelHref: string;
 };
 
@@ -50,7 +54,15 @@ function isNavigation(error: unknown): boolean {
   }
 }
 
-export function NewStoryForm({ projects, analyses, defaults, balance, available, cancelHref }: NewStoryFormProps) {
+export function NewStoryForm({
+  projects,
+  analyses,
+  defaults,
+  balance,
+  available,
+  creditPath,
+  cancelHref,
+}: NewStoryFormProps) {
   const [values, setValues] = useState<StoryBriefValues>(defaults);
   /** Errors found before submitting; replaced by the server's answer on the next submission. */
   const [localErrors, setLocalErrors] = useState<BriefErrors | null>(null);
@@ -169,7 +181,7 @@ export function NewStoryForm({ projects, analyses, defaults, balance, available,
             <AlertDescription>
               <p>
                 Generating the story costs {creditsLabel(cost)} and you have {creditsLabel(balance ?? 0)}. You can save
-                the brief now and generate it once you have more credits — <Link href="/dashboard/billing">view plans</Link>.
+                the brief now and generate it from the story page later. <CreditTopUpHint path={creditPath} />
               </p>
             </AlertDescription>
           </Alert>
