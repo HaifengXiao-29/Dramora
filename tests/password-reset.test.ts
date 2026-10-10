@@ -8,7 +8,11 @@ const mocks = vi.hoisted(() => ({
   updateUser: vi.fn(),
   cookieGet: vi.fn(),
   cookieSet: vi.fn(),
+  cookieDelete: vi.fn(),
+  cookieJar: [] as { name: string; value: string }[],
+  signOut: vi.fn(),
   consumeRateLimit: vi.fn<(name: string, subject: string) => Promise<boolean>>(),
+  requestHeaders: new Headers(),
   revalidatePath: vi.fn(),
   redirect: vi.fn((url: string) => {
     throw Object.assign(new Error("NEXT_REDIRECT"), { url });
@@ -17,8 +21,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("server-only", () => ({}));
 vi.mock("next/headers", () => ({
-  cookies: async () => ({ get: mocks.cookieGet, set: mocks.cookieSet }),
-  headers: async () => new Headers({ "x-forwarded-for": "203.0.113.7" }),
+  cookies: async () => ({ get: mocks.cookieGet, set: mocks.cookieSet, getAll: () => mocks.cookieJar, delete: mocks.cookieDelete }),
+  headers: async () => mocks.requestHeaders,
 }));
 vi.mock("@/lib/rate-limit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/rate-limit")>()),
@@ -35,7 +39,7 @@ vi.mock("@/lib/env", async (importOriginal) => ({
   getAppUrl: () => "https://app.example.com",
 }));
 
-import { requestPasswordReset, resetPassword } from "@/lib/auth/password-actions";
+import { cancelPasswordReset, requestPasswordReset, resetPassword } from "@/lib/auth/password-actions";
 import {
   PASSWORD_RESET_MESSAGES,
   passwordUpdateErrorMessage,
@@ -43,8 +47,10 @@ import {
   resetRequestErrorMessage,
 } from "@/lib/auth/password-errors";
 import { RECOVERY_COOKIE, RECOVERY_PATHS } from "@/lib/auth/recovery";
+import { SESSION_UNVERIFIED_HEADER } from "@/lib/auth/stored-session";
 import { safeRedirectPath } from "@/lib/auth/redirect";
 import { ERROR_MESSAGES } from "@/lib/errors";
+import { logger } from "@/lib/logger";
 import { getNoticeMessage } from "@/lib/notices";
 import { forgotPasswordSchema, resetPasswordSchema } from "@/lib/validation/password";
 
@@ -71,6 +77,7 @@ function signedIn({ recovery }: { recovery: boolean }) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.requestHeaders = new Headers({ "x-forwarded-for": "203.0.113.7" });
   mocks.isSupabaseConfigured.mockReturnValue(true);
   mocks.createClient.mockResolvedValue({ auth: { resetPasswordForEmail: mocks.resetPasswordForEmail } });
   mocks.resetPasswordForEmail.mockResolvedValue({ data: {}, error: null });
@@ -78,6 +85,8 @@ beforeEach(() => {
   mocks.getAuthContext.mockResolvedValue(null);
   mocks.cookieGet.mockReturnValue(undefined);
   mocks.consumeRateLimit.mockResolvedValue(true);
+  mocks.cookieJar = [];
+  mocks.signOut.mockResolvedValue({ error: null });
 });
 
 describe("password reset validation", () => {
@@ -268,4 +277,71 @@ describe("resetPassword", () => {
     expect(mocks.cookieSet).not.toHaveBeenCalled();
     expect(mocks.redirect).not.toHaveBeenCalled();
   });
+});
+
+describe("cancelPasswordReset", () => {
+  beforeEach(() => {
+    mocks.createClient.mockResolvedValue({ auth: { signOut: mocks.signOut } });
+  });
+
+  async function cancel(): Promise<string> {
+    const error = await cancelPasswordReset().catch((caught: unknown) => caught as { url?: string });
+    if (!error?.url) throw new Error("expected a redirect");
+    return error.url;
+  }
+
+  it("signs this browser out, clears the marker and goes to sign-in with a notice", async () => {
+    signedIn({ recovery: true });
+    const url = await cancel();
+    expect(mocks.signOut).toHaveBeenCalledWith({ scope: "local" });
+    expect(mocks.cookieSet).toHaveBeenCalledWith(
+      RECOVERY_COOKIE,
+      "",
+      expect.objectContaining({ maxAge: 0, path: RECOVERY_PATHS.reset, httpOnly: true }),
+    );
+    expect(url).toBe("/login?notice=password-reset-cancelled");
+    expect(safeRedirectPath(url)).toBe(url);
+    expect(getNoticeMessage("password-reset-cancelled")).toMatch(/signed out/);
+    // Never changes the password, and never leads into the app signed in.
+    expect(mocks.updateUser).not.toHaveBeenCalled();
+    expect(url).not.toMatch(/dashboard/);
+  });
+
+  it.each([
+    ["an error", async () => ({ error: { code: "unexpected_failure" } })],
+    [
+      "a thrown exception",
+      async () => {
+        throw new TypeError("fetch failed");
+      },
+    ],
+  ])("deletes this browser's session cookies when the sign-out fails with %s", async (_label, failure) => {
+    mocks.signOut.mockImplementation(failure);
+    mocks.cookieJar = [
+      { name: "sb-127-auth-token.0", value: "x" },
+      { name: "sb-127-auth-token.1", value: "x" },
+      { name: "theme", value: "dark" },
+    ];
+    expect(await cancel()).toBe("/login?notice=password-reset-cancelled");
+    expect(mocks.cookieDelete.mock.calls.map(([name]) => name)).toEqual(["sb-127-auth-token.0", "sb-127-auth-token.1"]);
+    expect(mocks.cookieSet).toHaveBeenCalledWith(RECOVERY_COOKIE, "", expect.objectContaining({ maxAge: 0 }));
+    expect(logger.warn).toHaveBeenCalledWith("auth.password_reset_cancel_sign_out_failed", { code: expect.any(String) });
+  });
+
+  it.each(["malformed", "throttled", "timeout"])(
+    "deletes this browser's session cookies without asking Supabase when the proxy couldn't verify the session (%s)",
+    async (reason) => {
+      mocks.requestHeaders = new Headers({ [SESSION_UNVERIFIED_HEADER]: reason });
+      mocks.cookieJar = [
+        { name: "sb-127-auth-token", value: "x" },
+        { name: "sb-127-auth-token.0", value: "x" },
+        { name: "theme", value: "dark" },
+      ];
+      expect(await cancel()).toBe("/login?notice=password-reset-cancelled");
+      // Signing out would load the session — and refresh one the proxy held back from a refresh.
+      expect(mocks.signOut).not.toHaveBeenCalled();
+      expect(mocks.cookieDelete.mock.calls.map(([name]) => name)).toEqual(["sb-127-auth-token", "sb-127-auth-token.0"]);
+      expect(mocks.cookieSet).toHaveBeenCalledWith(RECOVERY_COOKIE, "", expect.objectContaining({ maxAge: 0 }));
+    },
+  );
 });

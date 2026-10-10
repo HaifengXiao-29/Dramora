@@ -7,7 +7,7 @@ vi.mock("@/lib/logger", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import type { AIErrorCode } from "@/lib/ai/errors";
+import { AIError, type AIErrorCode } from "@/lib/ai/errors";
 import { AI_OPERATIONS } from "@/lib/ai/operations";
 import { repositoryError } from "@/lib/ai/paid-operation";
 import { ANALYZER_SYSTEM_PROMPT } from "@/lib/ai/prompts/analyze-drama";
@@ -1006,6 +1006,33 @@ describe("analyze — per-user limits", () => {
   });
 });
 
+describe("analyze — failure logs", () => {
+  it("ties a provider failure's log lines to the run and the user, and logs its diagnostics on the failed line", async () => {
+    const { service, store, provider } = setup();
+    const failure = (requestId: string) =>
+      new AIError("UNAVAILABLE", "fake UNAVAILABLE", { details: { status: 529, type: "overloaded_error", requestId } });
+    vi.spyOn(provider, "generateStructured").mockRejectedValueOnce(failure("req_first")).mockRejectedValueOnce(failure("req_retry"));
+
+    await expectAnalyzerError(service.analyze(request()), "ANALYZER_BUSY");
+
+    const [row] = store.rows.values();
+    const ids = { analysisId: row.id, userId: USER };
+    const diagnostics = { providerStatus: 529, providerErrorType: "overloaded_error" };
+    expect(logger.warn).toHaveBeenCalledWith(
+      "analyzer.attempt_failed",
+      expect.objectContaining({ ...ids, attempt: 1, code: "UNAVAILABLE", ...diagnostics, providerRequestId: "req_first" }),
+    );
+    expect(logger.error).toHaveBeenCalledWith(
+      "analyzer.generation_failed",
+      expect.objectContaining({ ...ids, attempts: 2, code: "UNAVAILABLE", ...diagnostics, providerRequestId: "req_retry" }),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      "analyzer.failed",
+      expect.objectContaining({ ...ids, errorCode: "UNAVAILABLE", refunded: true, ...diagnostics, providerRequestId: "req_retry" }),
+    );
+  });
+});
+
 describe("analyze — failed runs record their token usage", () => {
   it("stores the tokens of every answered attempt on the failed row, and logs them", async () => {
     const { service, provider, store } = setup();
@@ -1239,9 +1266,11 @@ describe("logging", () => {
     const { service, provider } = setup();
     provider.respondWith({ ...sampleAnalysis(), weaknesses: [OUTPUT_MARKER.repeat(40)] }).respondWith(sampleAnalysis());
 
-    await service.analyze(request());
+    const { analysisId } = await service.analyze(request());
 
     expect(logger.warn).toHaveBeenCalledWith("analyzer.invalid_output", {
+      analysisId,
+      userId: USER,
       operation: "analyzeDrama",
       attempt: 1,
       issues: ["weaknesses[0]"],

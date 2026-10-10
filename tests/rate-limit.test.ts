@@ -49,6 +49,24 @@ describe("consumeRateLimit", () => {
     expect(logger.warn).toHaveBeenCalledWith("rate_limit.exceeded", { limit: "loginPerEmail" });
   });
 
+  it("names every limit's bucket so the database's bucket check accepts it", async () => {
+    // rate_limit_counters.bucket: check (bucket ~ '^[a-z][a-z0-9_]{0,63}$').
+    mocks.rpc.mockResolvedValue({ data: true, error: null });
+    const buckets: Record<string, string> = {};
+    for (const name of Object.keys(RATE_LIMITS) as (keyof typeof RATE_LIMITS)[]) {
+      await consumeRateLimit(name, "c:abc");
+      buckets[name] = (mocks.rpc.mock.lastCall?.[1] as { p_bucket: string }).p_bucket;
+      expect(buckets[name]).toMatch(/^[a-z][a-z0-9_]{0,63}$/);
+    }
+    expect(buckets).toMatchObject({
+      callbackPerClient: "callback_per_client",
+      sessionRefreshPerClient: "session_refresh_per_client",
+      resetPerEmail: "reset_per_email",
+    });
+    // Distinct limits never share a bucket.
+    expect(new Set(Object.values(buckets)).size).toBe(Object.keys(RATE_LIMITS).length);
+  });
+
   it("fails open (and logs) when the limiter can't be reached", async () => {
     mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: "PGRST000", message: "down" } });
     expect(await consumeRateLimit("signupPerClient", "c:abc")).toBe(true);

@@ -9,6 +9,7 @@ import { CreditTopUpHint } from "@/components/credits/credit-top-up-hint";
 import {
   BRIEF_FIELD_ORDER,
   briefFieldId,
+  briefFingerprint,
   checkBrief,
   type BriefErrors,
   type BriefField,
@@ -78,7 +79,8 @@ export function NewStoryForm({
 
   const [state, formAction, pending] = useActionState(
     async (previous: StoryFormState, formData: FormData): Promise<StoryFormState> => {
-      const fingerprint = [...BRIEF_FIELD_ORDER, "intent"].map((field) => String(formData.get(field) ?? "")).join("\u0000");
+      // The brief only: switching between "Save" and "Create & generate" keeps the id.
+      const fingerprint = briefFingerprint(formData);
       if (attempt.current?.fingerprint !== fingerprint) attempt.current = { id: newRequestId(), fingerprint };
       formData.set("requestId", attempt.current.id);
 

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { getAppUrl, getPublicAppUrl } from "@/lib/env";
+import { getAppUrl, getPublicAppUrl, parseRequirePublicAppUrl } from "@/lib/env";
 import { logger } from "@/lib/logger";
 
 /**
@@ -43,11 +43,11 @@ function env(name: string): string | null {
 /** Problems already logged by this process (config is static, so once is enough). */
 const logged = new Set<string>();
 
-function logOnce(event: string, context: Record<string, unknown>) {
+function logOnce(event: string, context: Record<string, unknown>, level: "warn" | "error" = "error") {
   const key = `${event}:${JSON.stringify(context)}`;
   if (logged.has(key)) return;
   logged.add(key);
-  logger.error(event, context);
+  logger[level](event, context);
 }
 
 /** The mode of STRIPE_SECRET_KEY from its prefix, or null if missing/malformed. Ignores STRIPE_EXPECTED_MODE. */
@@ -57,14 +57,70 @@ export function getStripeKeyMode(): StripeMode | null {
 }
 
 /**
- * STRIPE_EXPECTED_MODE (server-only): the Stripe mode this deployment must
- * run in — "live" in Production, "test" everywhere else. Null when unset;
- * "invalid" for any other value (which fails closed).
+ * Where the expected Stripe mode comes from: STRIPE_EXPECTED_MODE ("set"),
+ * the VERCEL_ENV default ("vercel_env"), or nowhere ("none": no check).
+ */
+export type ExpectedStripeModeSource = "set" | "vercel_env" | "none";
+
+type ExpectedStripeMode = { mode: StripeMode | "invalid"; source: "set" | "vercel_env" };
+
+/**
+ * STRIPE_EXPECTED_MODE when set ("invalid" for any value other than live or
+ * test). When it is unset on Vercel (VERCEL_ENV set), the mode is derived so a
+ * forgotten variable fails closed: production → live, any other Vercel
+ * environment (preview, development — also `vercel env pull`) → test. Off
+ * Vercel (local development, tests, CI) unset means no check.
+ */
+function expectedStripeMode(): ExpectedStripeMode | null {
+  const value = env("STRIPE_EXPECTED_MODE");
+  if (value) return { mode: value === "live" || value === "test" ? value : "invalid", source: "set" };
+  const vercelEnv = env("VERCEL_ENV");
+  if (!vercelEnv) return null;
+  return { mode: vercelDefaultMode(vercelEnv), source: "vercel_env" };
+}
+
+/** The Stripe mode a Vercel environment expects by default: production → live, anything else → test. */
+function vercelDefaultMode(vercelEnv: string): StripeMode {
+  return vercelEnv === "production" ? "live" : "test";
+}
+
+/**
+ * An explicit STRIPE_EXPECTED_MODE wins over the VERCEL_ENV default (e.g. a
+ * staging project's Production running in test mode), but never silently:
+ * copying .env.example's STRIPE_EXPECTED_MODE=test into Vercel Production
+ * would otherwise open test-mode billing there with no trace. Warns once,
+ * with modes and Vercel's environment name only. EXPECT_BILLING_LIVE=true is
+ * what actually stops it (lib/billing/public-pricing.ts).
+ */
+function warnOnExpectedModeOverride() {
+  const expected = expectedStripeMode();
+  const vercelEnv = env("VERCEL_ENV");
+  if (!vercelEnv || expected?.source !== "set" || expected.mode === "invalid") return;
+  const defaultMode = vercelDefaultMode(vercelEnv);
+  if (expected.mode === defaultMode) return;
+  logOnce(
+    "billing.expected_mode_override",
+    {
+      expectedMode: expected.mode,
+      defaultMode,
+      vercelEnv: ["production", "preview", "development"].includes(vercelEnv) ? vercelEnv : "other",
+    },
+    "warn",
+  );
+}
+
+/**
+ * The Stripe mode this deployment must run in — "live" in Production, "test"
+ * everywhere else: STRIPE_EXPECTED_MODE, or its VERCEL_ENV default (see
+ * expectedStripeMode). Null when there is no check (unset off Vercel);
+ * "invalid" for an unrecognised STRIPE_EXPECTED_MODE (which fails closed).
  */
 export function getExpectedStripeMode(): StripeMode | "invalid" | null {
-  const value = env("STRIPE_EXPECTED_MODE");
-  if (!value) return null;
-  return value === "live" || value === "test" ? value : "invalid";
+  return expectedStripeMode()?.mode ?? null;
+}
+
+export function getExpectedStripeModeSource(): ExpectedStripeModeSource {
+  return expectedStripeMode()?.source ?? "none";
 }
 
 /**
@@ -72,28 +128,37 @@ export function getExpectedStripeMode(): StripeMode | "invalid" | null {
  * Never contains the key itself.
  */
 export function getStripeModeProblem(): string | null {
-  const expected = getExpectedStripeMode();
+  const expected = expectedStripeMode();
   if (expected === null) return null;
-  if (expected === "invalid") return "STRIPE_EXPECTED_MODE must be live or test";
+  if (expected.mode === "invalid") return "STRIPE_EXPECTED_MODE must be live or test";
   const actual = getStripeKeyMode();
-  if (actual && actual !== expected) {
-    return `STRIPE_EXPECTED_MODE=${expected} but STRIPE_SECRET_KEY is a ${actual}-mode key`;
+  if (!actual || actual === expected.mode) return null;
+  if (expected.source === "vercel_env") {
+    const deployment = expected.mode === "live" ? "Vercel Production" : "a Vercel Preview/Development deployment";
+    return `STRIPE_EXPECTED_MODE is unset, so ${deployment} expects a ${expected.mode}-mode key, but STRIPE_SECRET_KEY is a ${actual}-mode key`;
   }
-  return null;
+  return `STRIPE_EXPECTED_MODE=${expected.mode} but STRIPE_SECRET_KEY is a ${actual}-mode key`;
 }
 
 /**
  * The Stripe API key, or null if missing/malformed or of the wrong mode for
- * this environment (STRIPE_EXPECTED_MODE). Enough for webhook processing.
+ * this environment (getExpectedStripeMode). Enough for webhook processing.
  */
 export function getStripeKey(): StripeKey | null {
   const secretKey = env("STRIPE_SECRET_KEY");
   const mode = getStripeKeyMode();
   if (!secretKey || !mode) return null;
   if (getStripeModeProblem()) {
-    logOnce("billing.mode_mismatch", { expectedMode: getExpectedStripeMode(), keyMode: mode });
+    const derived = getExpectedStripeModeSource() === "vercel_env";
+    logOnce("billing.mode_mismatch", {
+      expectedMode: getExpectedStripeMode(),
+      keyMode: mode,
+      // Modes and the source only: never the key.
+      ...(derived ? { expectedModeFrom: "VERCEL_ENV" } : {}),
+    });
     return null;
   }
+  warnOnExpectedModeOverride();
   return { secretKey, mode };
 }
 
@@ -104,17 +169,32 @@ export function getWebhookSecret(): string | null {
 }
 
 /**
+ * EXPECT_BILLING_LIVE, the build guard in lib/billing/public-pricing.ts:
+ * true / false (trimmed, case-insensitive), null when unset, and "invalid"
+ * for any other value — which fails the build instead of silently switching
+ * the guard off.
+ */
+export function getExpectBillingLive(): boolean | "invalid" | null {
+  const value = env("EXPECT_BILLING_LIVE")?.toLowerCase();
+  if (!value) return null;
+  if (value === "true") return true;
+  if (value === "false") return false;
+  return "invalid";
+}
+
+/**
  * Whether links users follow back from Stripe (Checkout success/cancel, the
  * portal's return URL) must point at a public https origin: in any production
- * build or server (NODE_ENV / VERCEL_ENV), with REQUIRE_PUBLIC_APP_URL=1 (the
- * same switch as the SEO guard in lib/seo.ts), and always with a live key.
+ * build or server (NODE_ENV / VERCEL_ENV), with REQUIRE_PUBLIC_APP_URL on (the
+ * same switch and parse as the SEO guard in lib/seo.ts), and always with a
+ * live key.
  */
 export function requiresPublicAppUrl(mode: StripeMode): boolean {
   return (
     mode === "live" ||
     process.env.NODE_ENV === "production" ||
     process.env.VERCEL_ENV === "production" ||
-    process.env.REQUIRE_PUBLIC_APP_URL === "1"
+    parseRequirePublicAppUrl(process.env.REQUIRE_PUBLIC_APP_URL)
   );
 }
 

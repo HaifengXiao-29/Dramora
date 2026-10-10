@@ -26,7 +26,14 @@ vi.mock("@/lib/rate-limit", async (importOriginal) => ({
   consumeRateLimit: mocks.consume,
 }));
 
-import { allowLoginAttempt, allowSignupAttempt, checkResetRequest, clientRateLimitKey } from "@/lib/auth/throttle";
+import {
+  allowCallbackAttempt,
+  allowLoginAttempt,
+  allowSessionRefresh,
+  allowSignupAttempt,
+  checkResetRequest,
+  clientRateLimitKey,
+} from "@/lib/auth/throttle";
 import { hashSubject } from "@/lib/rate-limit";
 
 const CLIENT = "203.0.113.7";
@@ -154,12 +161,41 @@ describe("sign up", () => {
 });
 
 describe("password reset requests", () => {
-  it("counts per client, then per email (independent of the client)", async () => {
+  const clientSubject = hashSubject("client", CLIENT);
+  const pairSubject = `${clientSubject}:${hashSubject("email", EMAIL)}`;
+
+  it("counts per client, then per client and email", async () => {
     expect(await checkResetRequest(EMAIL)).toBe("allowed");
     expect(consumed()).toEqual([
-      ["resetPerClient", hashSubject("client", CLIENT)],
-      ["resetPerEmail", hashSubject("email", EMAIL)],
+      ["resetPerClient", clientSubject],
+      ["resetPerEmail", pairSubject],
     ]);
+  });
+
+  it("counts an address per client, so another client can't hold back its owner's reset emails", async () => {
+    // Someone else asking for resets of this address uses only their own budget.
+    await checkResetRequest(EMAIL);
+    fromClient("198.51.100.9");
+    await checkResetRequest(EMAIL);
+    const [attacker, owner] = mocks.consume.mock.calls
+      .filter(([name]) => name === "resetPerEmail")
+      .map(([, subject]) => subject);
+    expect(attacker).not.toBe(owner);
+    expect(owner).toBe(`${hashSubject("client", "198.51.100.9")}:${hashSubject("email", EMAIL)}`);
+    // Never a subject that is the address alone (shared by every client).
+    expect(mocks.consume.mock.calls.map(([, subject]) => subject)).not.toContain(hashSubject("email", EMAIL));
+  });
+
+  it("normalizes the email and never stores the raw address or IP", async () => {
+    await checkResetRequest("  Victim@Example.COM ");
+    expect(consumed()).toEqual([
+      ["resetPerClient", clientSubject],
+      ["resetPerEmail", pairSubject],
+    ]);
+    for (const [, subject] of consumed()) {
+      expect(subject).not.toMatch(/victim|example|203\.0/i);
+      expect(subject.length).toBeLessThanOrEqual(128);
+    }
   });
 
   it("reports the per-client limit first, without counting the email", async () => {
@@ -173,10 +209,56 @@ describe("password reset requests", () => {
     expect(await checkResetRequest(EMAIL)).toBe("email_limited");
   });
 
-  it("still limits the email without a client address", async () => {
+  it("still limits the email without a client address (as one unknown client)", async () => {
     fromClient(null);
     exhausted("resetPerEmail");
     expect(await checkResetRequest(EMAIL)).toBe("email_limited");
-    expect(consumed().map(([name]) => name)).toEqual(["resetPerEmail"]);
+    expect(consumed()).toEqual([["resetPerEmail", `${hashSubject("client", "unknown")}:${hashSubject("email", EMAIL)}`]]);
+  });
+});
+
+describe("auth email links (/auth/callback)", () => {
+  it("counts per client", async () => {
+    expect(await allowCallbackAttempt()).toBe(true);
+    expect(consumed()).toEqual([["callbackPerClient", hashSubject("client", CLIENT)]]);
+    exhausted("callbackPerClient");
+    expect(await allowCallbackAttempt()).toBe(false);
+  });
+
+  it("counts an IPv6 client per /64", async () => {
+    fromClient("2001:db8:1:2::1");
+    await allowCallbackAttempt();
+    fromClient("2001:db8:1:2::ffff");
+    await allowCallbackAttempt();
+    expect(consumed()).toEqual([
+      ["callbackPerClient", hashSubject("client", "2001:db8:1:2::/64")],
+      ["callbackPerClient", hashSubject("client", "2001:db8:1:2::/64")],
+    ]);
+  });
+
+  it("isn't shared by everyone when the client is unknown", async () => {
+    fromClient(null);
+    expect(await allowCallbackAttempt()).toBe(true);
+    mocks.headersThrow = true;
+    expect(await allowCallbackAttempt()).toBe(true);
+    expect(mocks.consume).not.toHaveBeenCalled();
+  });
+});
+
+describe("session refreshes (the proxy)", () => {
+  it("counts the client of the headers it is given, not headers()", async () => {
+    // The proxy has no request scope: next/headers would throw there.
+    mocks.headersThrow = true;
+    const requestHeaders = new Headers({ "x-forwarded-for": "198.51.100.9, 10.0.0.1" });
+    expect(await allowSessionRefresh(requestHeaders)).toBe(true);
+    expect(consumed()).toEqual([["sessionRefreshPerClient", hashSubject("client", "198.51.100.9")]]);
+    exhausted("sessionRefreshPerClient");
+    expect(await allowSessionRefresh(requestHeaders)).toBe(false);
+    for (const [, subject] of consumed()) expect(subject).not.toContain("198.51");
+  });
+
+  it("isn't shared by everyone when the client is unknown", async () => {
+    expect(await allowSessionRefresh(new Headers())).toBe(true);
+    expect(mocks.consume).not.toHaveBeenCalled();
   });
 });

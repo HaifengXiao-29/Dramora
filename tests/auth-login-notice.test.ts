@@ -40,6 +40,12 @@ describe("sign-in page notices", () => {
     expect(await render({ notice: "email-confirmed" })).toContain(CONFIRMED);
   });
 
+  it("says a cancelled password reset signed the browser out", async () => {
+    const html = await render({ notice: "password-reset-cancelled" });
+    expect(html).toContain(NOTICES["password-reset-cancelled"]);
+    expect(html).not.toContain(CONFIRMED);
+  });
+
   it("ignores notice codes it doesn't show, and unknown ones", async () => {
     for (const notice of ["project-deleted", "already-signed-in", "<script>alert(1)</script>", "toString"]) {
       const html = await render({ next: "/dashboard", notice });

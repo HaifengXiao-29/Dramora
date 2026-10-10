@@ -2,7 +2,7 @@ import "server-only";
 
 import type { z } from "zod";
 
-import { AIError, isAIError, type AIErrorCode, type AIUsage } from "@/lib/ai/errors";
+import { AIError, isAIError, type AIErrorCode, type AIErrorDetails, type AIUsage } from "@/lib/ai/errors";
 import type { AIOperationConfig } from "@/lib/ai/operations";
 import { INVALID_JSON_CORRECTION, buildSchemaCorrection, formatIssuePath, withCorrection } from "@/lib/ai/prompts/correction";
 import type { AIProvider } from "@/lib/ai/provider";
@@ -66,16 +66,29 @@ function addUsage(total: AIUsage | null, usage: AIUsage | undefined): AIUsage | 
   };
 }
 
+/** Log fields of a provider failure's safe diagnostics (status, error type, request id). */
+function providerFields(details: AIErrorDetails | undefined) {
+  return {
+    ...(details?.status === undefined ? {} : { providerStatus: details.status }),
+    ...(details?.type === undefined ? {} : { providerErrorType: details.type }),
+    ...(details?.requestId === undefined ? {} : { providerRequestId: details.requestId }),
+  };
+}
+
 /** Safe log fields of a failure: its provider diagnostics and token usage (never content). */
 function failureFields(error: AIError, usage: AIUsage | null | undefined) {
   return {
     code: error.code,
-    ...(error.details?.status === undefined ? {} : { providerStatus: error.details.status }),
-    ...(error.details?.type === undefined ? {} : { providerErrorType: error.details.type }),
-    ...(error.details?.requestId === undefined ? {} : { providerRequestId: error.details.requestId }),
+    ...providerFields(error.details),
     ...(usage ? { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens } : {}),
   };
 }
+
+/**
+ * Ids that tie a run's log lines together, e.g. { analysisId, userId } — the
+ * same keys as the tool's other lines (`<prefix>.failed`). Ids only.
+ */
+export type RunLogContext = Readonly<Record<string, string>>;
 
 /**
  * Calls the provider and validates the result. Retries once on invalid output
@@ -87,6 +100,8 @@ function failureFields(error: AIError, usage: AIUsage | null | undefined) {
  *
  * `schema` is what the provider is constrained to; `validate` may be stricter
  * (e.g. an exact episode count) — output that fails it counts as invalid.
+ * `logContext` (the run's id and the user id) goes on every log line, so a
+ * provider failure's diagnostics can be matched to the run and the user.
  */
 export async function generateValidated<T>(options: {
   provider: AIProvider;
@@ -98,8 +113,11 @@ export async function generateValidated<T>(options: {
   validate: (output: unknown) => z.ZodSafeParseResult<T>;
   now: () => Date;
   logPrefix: string;
+  logContext?: RunLogContext;
 }): Promise<ValidatedGeneration<T>> {
   const { provider, config, now, logPrefix, operation } = options;
+  // Spread first on every line below, so the line's own fields always win.
+  const ids = options.logContext ?? {};
   const deadline = now().getTime() + config.deadlineMs;
   /** Tokens of every answered attempt; null while no attempt got an answer. */
   let usage: AIUsage | null = null;
@@ -112,7 +130,7 @@ export async function generateValidated<T>(options: {
     const startedAt = now().getTime();
     const remainingMs = deadline - startedAt;
     if (attempt > 1 && remainingMs < Math.max(MIN_RETRY_MS, lastAttemptMs)) {
-      logger.warn(`${logPrefix}.retry_skipped`, { operation, attempt, remainingMs, lastAttemptMs });
+      logger.warn(`${logPrefix}.retry_skipped`, { ...ids, operation, attempt, remainingMs, lastAttemptMs });
       break;
     }
     attempts = attempt;
@@ -137,7 +155,7 @@ export async function generateValidated<T>(options: {
       lastError = error;
       if (!RETRYABLE.has(error.code)) break;
       // Unparseable output and transient failures get the same single retry as schema-invalid output.
-      logger.warn(`${logPrefix}.attempt_failed`, { operation, attempt, ...failureFields(error, error.usage) });
+      logger.warn(`${logPrefix}.attempt_failed`, { ...ids, operation, attempt, ...failureFields(error, error.usage) });
       correction = error.code === "INVALID_OUTPUT" ? INVALID_JSON_CORRECTION : null;
       continue;
     }
@@ -149,6 +167,7 @@ export async function generateValidated<T>(options: {
 
     // Field paths only — never log the content.
     logger.warn(`${logPrefix}.invalid_output`, {
+      ...ids,
       operation,
       attempt,
       issues: parsed.error.issues.slice(0, 5).map((issue) => (issue.path.length ? formatIssuePath(issue.path) : issue.message)),
@@ -162,7 +181,7 @@ export async function generateValidated<T>(options: {
   const base = lastError ?? new AIError("INVALID_OUTPUT", "No valid output.");
   const failure = usage ? base.withUsage(usage) : base;
   const level = PROVIDER_FAILURES.has(failure.code) ? "error" : "warn";
-  logger[level](`${logPrefix}.generation_failed`, { operation, attempts, ...failureFields(failure, usage) });
+  logger[level](`${logPrefix}.generation_failed`, { ...ids, operation, attempts, ...failureFields(failure, usage) });
   throw failure;
 }
 
@@ -295,6 +314,7 @@ export function createSettlement(options: {
     latencyMs: number | undefined,
     usage: AIUsage | undefined,
     contentRejected: boolean,
+    details: AIErrorDetails | undefined,
   ): Promise<boolean> {
     const tokens = usage ? { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens } : {};
     let failed: boolean;
@@ -318,16 +338,18 @@ export function createSettlement(options: {
       ...(contentRejected ? { contentRejected } : {}),
       ...(latencyMs === undefined ? {} : { latencyMs }),
       ...tokens,
+      ...providerFields(details),
     });
     return true;
   }
 
   /**
    * Records the failure (with the tokens it used, when known), then refunds.
-   * Returns false when the row was no longer processing (completed, or
-   * settled elsewhere) — nothing is refunded then. Never throws: if the
-   * failure can't be recorded, the run stays processing and the stale sweep
-   * fails and refunds it later.
+   * `details`: the provider failure's safe diagnostics (AIError.details), for
+   * the `<prefix>.failed` line. Returns false when the row was no longer
+   * processing (completed, or settled elsewhere) — nothing is refunded then.
+   * Never throws: if the failure can't be recorded, the run stays processing
+   * and the stale sweep fails and refunds it later.
    */
   function settleFailure(
     userId: string,
@@ -336,8 +358,9 @@ export function createSettlement(options: {
     claimedAt: string,
     latencyMs?: number,
     usage?: AIUsage,
+    details?: AIErrorDetails,
   ): Promise<boolean> {
-    return settle(userId, id, errorCode, claimedAt, latencyMs, usage, false);
+    return settle(userId, id, errorCode, claimedAt, latencyMs, usage, false, details);
   }
 
   /**
@@ -356,7 +379,7 @@ export function createSettlement(options: {
     latencyMs: number,
     usage: AIUsage,
   ): Promise<boolean> {
-    return settle(userId, id, "SAVE_FAILED", claimedAt, latencyMs, usage, saveError instanceof ContentRejectedError);
+    return settle(userId, id, "SAVE_FAILED", claimedAt, latencyMs, usage, saveError instanceof ContentRejectedError, undefined);
   }
 
   return { refund, settleFailure, settleSaveFailure };

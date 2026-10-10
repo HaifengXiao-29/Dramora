@@ -12,6 +12,7 @@ import {
 import { RECOVERY_PATHS, clearRecovery, hasRecovery } from "@/lib/auth/recovery";
 import { ROUTES } from "@/lib/auth/redirect";
 import { getAuthContext } from "@/lib/auth/session";
+import { endRequestSession } from "@/lib/auth/session-cookies";
 import { checkResetRequest } from "@/lib/auth/throttle";
 import { getAppUrl, isSupabaseConfigured } from "@/lib/env";
 import { ERROR_MESSAGES } from "@/lib/errors";
@@ -109,4 +110,26 @@ export async function resetPassword(
   logger.info("auth.password_reset_completed", { userId: context.user.id });
   revalidatePath("/", "layout");
   redirect(withNotice(ROUTES.dashboard, "password-updated"));
+}
+
+/**
+ * The reset page's only other way out: signs this browser out (local scope;
+ * its session cookies are deleted directly if Supabase can't be reached, or
+ * if the proxy couldn't verify the session — endRequestSession in
+ * lib/auth/session-cookies.ts) and clears the recovery marker. A reset link
+ * signs the browser in, and it confirms an address that wasn't confirmed
+ * yet — whose password may have been set by someone else who registered it
+ * first. So the recovery flow ends with a new password or signed out,
+ * never signed in with the old password.
+ */
+export async function cancelPasswordReset(): Promise<void> {
+  if (isSupabaseConfigured()) {
+    const supabase = await createClient();
+    const failure = await endRequestSession(supabase.auth);
+    if (failure) logger.warn("auth.password_reset_cancel_sign_out_failed", { code: failure });
+    await clearRecovery();
+    logger.info("auth.password_reset_cancelled");
+  }
+  revalidatePath("/", "layout");
+  redirect(withNotice(ROUTES.login, "password-reset-cancelled"));
 }

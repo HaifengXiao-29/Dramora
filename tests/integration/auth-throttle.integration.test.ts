@@ -17,7 +17,14 @@ vi.mock("next/headers", () => ({
   headers: async () => new Headers({ "x-forwarded-for": client.address }),
 }));
 
-import { allowLoginAttempt, allowSignupAttempt, checkResetRequest, clientRateLimitKey } from "@/lib/auth/throttle";
+import {
+  allowCallbackAttempt,
+  allowLoginAttempt,
+  allowSessionRefresh,
+  allowSignupAttempt,
+  checkResetRequest,
+  clientRateLimitKey,
+} from "@/lib/auth/throttle";
 import { RATE_LIMITS } from "@/lib/config/rate-limits";
 import { hashSubject } from "@/lib/rate-limit";
 import type { Database } from "@/types/database";
@@ -93,15 +100,45 @@ describe.skipIf(!runnable)("auth throttles (local Supabase)", () => {
     expect(await allowLoginAttempt(email)).toBe(true);
   });
 
-  it("holds back reset emails per address, whichever client asks", async () => {
+  it("holds back reset emails per client and address, never another client's", async () => {
     const email = `reset-${randomUUID()}@example.com`;
+    const other = `reset-other-${randomUUID()}@example.com`;
+    newClient(email, other);
     const { limit } = RATE_LIMITS.resetPerEmail;
     const results: string[] = [];
-    for (let attempt = 0; attempt <= limit; attempt += 1) {
-      newClient(email);
-      results.push(await checkResetRequest(email));
-    }
+    for (let attempt = 0; attempt <= limit; attempt += 1) results.push(await checkResetRequest(email));
     expect(results.slice(0, limit)).toEqual(Array(limit).fill("allowed"));
     expect(results[limit]).toBe("email_limited");
+
+    // Another address from this client still works, and so does the owner from
+    // their own client: someone else's requests can't hold back their email.
+    expect(await checkResetRequest(other)).toBe("allowed");
+    newClient(email);
+    expect(await checkResetRequest(email)).toBe("allowed");
+  });
+
+  it("refuses auth links from one client after the limit, but not from another", async () => {
+    newClient();
+    const { limit } = RATE_LIMITS.callbackPerClient;
+    const results: boolean[] = [];
+    for (let attempt = 0; attempt <= limit; attempt += 1) results.push(await allowCallbackAttempt());
+    expect(results.slice(0, limit).every(Boolean)).toBe(true);
+    expect(results[limit]).toBe(false);
+
+    newClient();
+    expect(await allowCallbackAttempt()).toBe(true);
+  });
+
+  it("refuses session refreshes from one client after the limit, but not from another", async () => {
+    newClient();
+    const requestHeaders = () => new Headers({ "x-forwarded-for": client.address });
+    const { limit } = RATE_LIMITS.sessionRefreshPerClient;
+    const results: boolean[] = [];
+    for (let attempt = 0; attempt <= limit; attempt += 1) results.push(await allowSessionRefresh(requestHeaders()));
+    expect(results.slice(0, limit).every(Boolean)).toBe(true);
+    expect(results[limit]).toBe(false);
+
+    newClient();
+    expect(await allowSessionRefresh(requestHeaders())).toBe(true);
   });
 });

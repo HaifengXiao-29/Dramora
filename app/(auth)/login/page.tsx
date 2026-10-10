@@ -19,9 +19,10 @@ function firstParam(value: string | string[] | undefined): string | undefined {
 /**
  * `?notice=` codes this page shows inline (fixed text from lib/notices.ts;
  * auth pages have no FlashToast). /auth/callback sends confirmed signups
- * here: confirming never signs the browser in.
+ * here: confirming never signs the browser in. So does the reset page's
+ * Cancel, which signs the browser out.
  */
-const LOGIN_NOTICES: readonly NoticeCode[] = ["email-confirmed"];
+const LOGIN_NOTICES: readonly NoticeCode[] = ["email-confirmed", "password-reset-cancelled"];
 
 function loginNotice(code: string | undefined): string | null {
   const known = LOGIN_NOTICES.find((candidate) => candidate === code);

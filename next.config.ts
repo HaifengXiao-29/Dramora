@@ -27,9 +27,13 @@ import type { NextConfig } from "next";
  * build whose NEXT_PUBLIC_APP_URL is plain-http loopback (`next start` on
  * http://localhost for local testing; the same hosts as the Secure-cookie
  * exception in lib/supabase/cookies.ts). A deployment that must be public —
- * Vercel production or preview (always https), or REQUIRE_PUBLIC_APP_URL=1
+ * Vercel production or preview (always https), or REQUIRE_PUBLIC_APP_URL on
  * (the guard in lib/seo.ts) — never gets the exception, whatever the app URL
- * says. Values are read when Next evaluates headers() at build time.
+ * says. REQUIRE_PUBLIC_APP_URL is parsed like parseRequirePublicAppUrl in
+ * lib/env.ts ("1"/"true" on, unset/"0"/"false" off, anything else on); this
+ * file can't import app modules, so the parse is repeated here and
+ * tests/security-headers.test.ts checks that the two agree. Values are read
+ * when Next evaluates headers() at build time.
  */
 
 const STRIPE_HOSTED_PAGES = ["https://checkout.stripe.com", "https://billing.stripe.com", "https://invoice.stripe.com"];
@@ -46,14 +50,20 @@ function isLoopbackHttpUrl(value: string): boolean {
   }
 }
 
+/** REQUIRE_PUBLIC_APP_URL, parsed exactly like parseRequirePublicAppUrl (lib/env.ts): a typo fails closed. */
+function requirePublicAppUrl(): boolean {
+  const value = process.env.REQUIRE_PUBLIC_APP_URL?.trim().toLowerCase() ?? "";
+  return value !== "" && value !== "0" && value !== "false";
+}
+
 /**
  * Whether this build is deployed publicly over https: Vercel production and
- * preview deployments, and any build that declares REQUIRE_PUBLIC_APP_URL=1
+ * preview deployments, and any build that turns REQUIRE_PUBLIC_APP_URL on
  * (lib/seo.ts refuses a localhost app URL for the same builds).
  */
 function isPublicDeployment(): boolean {
   const vercelEnv = process.env.VERCEL_ENV;
-  return vercelEnv === "production" || vercelEnv === "preview" || process.env.REQUIRE_PUBLIC_APP_URL === "1";
+  return vercelEnv === "production" || vercelEnv === "preview" || requirePublicAppUrl();
 }
 
 /** HSTS and upgrade-insecure-requests: production builds, except a local plain-http loopback build. */

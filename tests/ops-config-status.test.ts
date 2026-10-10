@@ -65,6 +65,7 @@ describe("getConfigStatus", () => {
       billingConfigured: true,
       stripeKeyMode: "live",
       stripeExpectedMode: "live",
+      stripeExpectedModeSource: "set",
       stripeModeOk: true,
       webhookSecret: true,
       purchasablePlans: 2,
@@ -87,6 +88,7 @@ describe("getConfigStatus", () => {
       billingConfigured: false,
       stripeKeyMode: "none",
       stripeExpectedMode: "unset",
+      stripeExpectedModeSource: "none",
       stripeModeOk: true,
       webhookSecret: false,
       purchasablePlans: 0,
@@ -123,11 +125,65 @@ describe("getConfigStatus", () => {
       cronSecret: false,
       aiConfigured: false,
       aiModel: null,
-      expectBillingLive: "unset",
+      // A typo is not "unset": the build guard fails on it.
+      expectBillingLive: "invalid",
     });
 
     vi.stubEnv("STRIPE_EXPECTED_MODE", "production");
     expect(getConfigStatus()).toMatchObject({ stripeExpectedMode: "invalid", stripeModeOk: false });
+  });
+
+  it.each([
+    ["production", "sk_test_secretvalue789", "live", "test"],
+    ["preview", "rk_live_secretvalue789", "test", "live"],
+  ])(
+    "reports the VERCEL_ENV=%s default for an unset STRIPE_EXPECTED_MODE (key %s refused)",
+    (vercelEnv, key, expectedMode, keyMode) => {
+      stubAll({ ...SECRETS, STRIPE_SECRET_KEY: key, VERCEL_ENV: vercelEnv });
+      expect(getConfigStatus()).toMatchObject({
+        vercelEnv,
+        stripeKeyMode: keyMode,
+        stripeExpectedMode: expectedMode,
+        stripeExpectedModeSource: "vercel_env",
+        stripeModeOk: false,
+        billingConfigured: false,
+      });
+
+      vi.stubEnv("STRIPE_SECRET_KEY", key.replace(keyMode, expectedMode));
+      expect(getConfigStatus()).toMatchObject({ stripeModeOk: true, billingConfigured: true });
+    },
+  );
+
+  it.each([
+    ["true", "true"],
+    [" TRUE ", "true"],
+    ["False", "false"],
+    ["", "unset"],
+    ["1", "invalid"],
+    ["yes", "invalid"],
+  ])("reports EXPECT_BILLING_LIVE=%j as %s", (value, reported) => {
+    vi.stubEnv("EXPECT_BILLING_LIVE", value);
+    expect(getConfigStatus().expectBillingLive).toBe(reported);
+  });
+
+  it.each([
+    ["1", true],
+    ["true", true],
+    [" TRUE ", true],
+    ["ture", true],
+    ["0", false],
+    ["false", false],
+    ["", false],
+  ])("reports REQUIRE_PUBLIC_APP_URL=%j as %s (unrecognised values fail closed)", (value, reported) => {
+    vi.stubEnv("REQUIRE_PUBLIC_APP_URL", value);
+    expect(getConfigStatus().requirePublicAppUrl).toBe(reported);
+  });
+
+  it("reports a non-canonical app URL as not public", () => {
+    for (const url of ["https://www.dramora-prod.com?", "https://www.dramora-prod.com#", "https://localhost."]) {
+      vi.stubEnv("NEXT_PUBLIC_APP_URL", url);
+      expect(getConfigStatus().appUrlPublicHttps).toBe(false);
+    }
   });
 
   it("names the Anthropic SDK variables that are set, never their values", () => {
@@ -154,6 +210,25 @@ describe("logConfigStatus", () => {
     for (const value of Object.values(SECRETS)) expect(logged).not.toContain(value);
     expect(logged).not.toContain("prodref123");
     expect(logged).not.toContain("dramora-prod.com");
+  });
+
+  it("surfaces an explicit STRIPE_EXPECTED_MODE that overrides the VERCEL_ENV default at startup (modes only)", () => {
+    stubAll({ ...SECRETS, STRIPE_SECRET_KEY: "sk_test_secretvalue789", STRIPE_EXPECTED_MODE: "test", VERCEL_ENV: "production" });
+
+    logConfigStatus();
+
+    expect(logger.info).toHaveBeenCalledWith(
+      "config.status",
+      expect.objectContaining({ billingConfigured: true, stripeExpectedMode: "test", stripeExpectedModeSource: "set" }),
+    );
+    expect(logger.warn).toHaveBeenCalledWith("billing.expected_mode_override", {
+      expectedMode: "test",
+      defaultMode: "live",
+      vercelEnv: "production",
+    });
+    const logged = JSON.stringify([vi.mocked(logger.info).mock.calls, vi.mocked(logger.warn).mock.calls]);
+    expect(logged).not.toContain("sk_test_secretvalue789");
+    for (const value of Object.values(SECRETS)) expect(logged).not.toContain(value);
   });
 
   it("warns when Anthropic SDK overrides are set", () => {

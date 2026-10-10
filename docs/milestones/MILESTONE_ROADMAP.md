@@ -178,7 +178,7 @@ Core capabilities:
 
 Do not unnecessarily lock the product to a specific video/audio provider.
 
-### M5–M7 finishing pass (commit pending)
+### M5–M7 finishing pass (commit 46d1547)
 
 Follow-up work on M5–M7, done after M9: no new tools and no media providers.
 Details in README.md (the three AI tool sections and "Credit system").
@@ -285,6 +285,60 @@ Areas:
 * recovery documentation
 
 Production deployment itself requires explicit Product Owner authorization.
+
+### M9 completion pass
+
+What a re-verification of M9 after the M5–M7 finishing pass found, and how
+it was closed. Every code fix has a regression test shown to fail without
+it. Still nothing is deployed, and live Stripe, SMTP, backups and CI remain
+unverified or inactive. Details in README.md and
+`docs/PRODUCTION_CHECKLIST.md`.
+
+Closed:
+
+* auth: sign-up shows only address-independent errors (allow-list; the rest
+  answer like a sent confirmation); the reset budget counts per client +
+  email; per-client budgets for auth email links and for refreshing an
+  expiring session cookie, counted before Supabase is asked; malformed
+  session cookies count as signed out without Supabase; every session check
+  (proxy, `getAuthContext()`) is bounded by 3.5 s, and an unverified request
+  is marked for the code behind the proxy instead of having its cookies
+  touched; every protected route passes through the proxy whatever its last
+  segment (matcher test); the reset page itself offers only a new password
+  or "Cancel and sign out" (the recovery session is still a full session —
+  accepted limitation below)
+* billing/config: `STRIPE_EXPECTED_MODE` defaults from `VERCEL_ENV` when
+  unset (an explicit override warns); `EXPECT_BILLING_LIVE=true` needs a live
+  key; `EXPECT_BILLING_LIVE` / `REQUIRE_PUBLIC_APP_URL` parsed strictly;
+  `NEXT_PUBLIC_APP_URL` must be exactly a canonical public origin; Stripe
+  error messages kept out of webhook logs and `error_message`; integration
+  tests for webhook redelivery after a failed completion and for the billing
+  functions' and columns' privileges
+* AI/logging: the per-attempt timeout covers the response body (`TIMEOUT`);
+  run and user ids on generation logs, provider diagnostics on the failed
+  line; refused rows never logged from database errors; failure-budget codes
+  pinned by tests
+* guards: tests for the server-only boundary, the service-role allow-list
+  and the Node/PostgreSQL versions (lockfile engines `24.x`); a PostgreSQL
+  major warning in `scripts/test-db.sh`; SQL self-check of the harness's
+  default privileges, a read allow-list for `authenticated`, exact index
+  definitions; the new-story request id no longer depends on the button
+* docs: deploy ordering, migration naming and remote-reset warnings; the
+  restore runbook for Stripe customer mappings; alerts for refresh 429s,
+  auth timeouts, override and duplicate-subscription events; sizing guidance
+
+Accepted limitations (checklist §11): brief edits during an outline run; an
+Analyzer resubmit after a reload is a new paid run; project creation isn't
+idempotent; the failed-attempts bound shares the version-limit message;
+provider-side enum/length constraints are hints only; an unverified session
+is signed out only in this browser; no automatic re-link of Stripe customers
+after a restore; the recovery session is still a full session (only the UI
+exit was removed).
+
+Product Owner decisions (checklist §4, §11): `TIMEOUT` counting until
+throughput is measured on staging; the per-account failure-budget residual;
+anonymous visit counts as an upper bound; story deletion; confining recovery
+sessions / secure password change; plus the earlier M9 decisions.
 
 ---
 

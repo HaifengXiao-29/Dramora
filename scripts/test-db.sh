@@ -5,8 +5,9 @@
 # billing mode, ops, anonymous sessions, and the concurrency tests). Every
 # suite is required. Requires PostgreSQL client/server binaries (initdb,
 # pg_ctl, psql) on PATH — e.g. `brew install postgresql@17` (production runs
-# PostgreSQL 17). No Docker required; `npm run test:db:docker` runs the same
-# script in postgres:17.
+# PostgreSQL 17, supabase/config.toml major_version; another major runs with a
+# WARNING). No Docker required; `npm run test:db:docker` runs the same script
+# in postgres:17.
 #
 # Usage: npm run test:db
 set -euo pipefail
@@ -55,6 +56,29 @@ fi
 
 PSQL=(psql -X -q -v ON_ERROR_STOP=1 -h "$TMP" -p "$PORT" -U postgres -d postgres)
 
+# Production runs the PostgreSQL major in supabase/config.toml ([db]
+# major_version). A native server of another major still runs every suite —
+# this gate must work on any machine — but the run says so, at the start and
+# again after the result: `npm run test:db:docker` is the production-major gate.
+# Usage: pg_major_warning <expected major> <server_version_num> <server_version>
+pg_major_warning() {
+  local major=$(($2 / 10000))
+  if [ -z "$1" ]; then
+    echo "WARNING: supabase/config.toml sets no [db] major_version, so the PostgreSQL version ($3) can't be checked."
+  elif [ "$major" -ne "$1" ]; then
+    echo "WARNING: these tests ran on PostgreSQL $3, but production runs PostgreSQL $1 (supabase/config.toml major_version). Results can differ between majors: run 'npm run test:db:docker' to test on PostgreSQL $1."
+  fi
+}
+
+EXPECTED_PG_MAJOR="$(awk '/^\[/ { section = $0 } section == "[db]" && sub(/^major_version[ \t]*=[ \t]*/, "") { sub(/[^0-9].*$/, ""); print; exit }' \
+  "$ROOT/supabase/config.toml")"
+SERVER_VERSION="$("${PSQL[@]}" -At -c 'show server_version')"
+PG_WARNING="$(pg_major_warning "$EXPECTED_PG_MAJOR" "$("${PSQL[@]}" -At -c 'show server_version_num')" "$SERVER_VERSION")"
+echo "Using PostgreSQL $SERVER_VERSION ($(command -v postgres || command -v initdb))"
+if [ -n "$PG_WARNING" ]; then
+  echo "$PG_WARNING" >&2
+fi
+
 "${PSQL[@]}" -f "$ROOT/scripts/db/auth-stub.sql" >/dev/null
 
 for migration in "$ROOT"/supabase/migrations/*.sql; do
@@ -96,3 +120,6 @@ echo "Running per-user cap concurrency tests"
 PSQL_ARGS="${PSQL[*]}" bash "$ROOT/scripts/db/hardening-concurrency.sh"
 
 echo "All database tests passed."
+if [ -n "$PG_WARNING" ]; then
+  echo "$PG_WARNING" >&2
+fi

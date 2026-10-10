@@ -12,8 +12,9 @@ import "server-only";
  *
  * Errors passed as `context.error` are reduced to safe scalar fields (see
  * serializeError): never headers, request/response bodies or SDK payloads,
- * strings are truncated with emails and key-like secrets redacted, and stack
- * traces are kept only in development. Anthropic and Stripe API errors (an
+ * nor the row a database constraint refused (its `details`), strings are
+ * truncated with emails and key-like secrets redacted, and stack traces are
+ * kept only in development. Anthropic and Stripe API errors (an
  * HTTP response from the provider) are logged without their message, which
  * quotes the provider's response and can echo the request.
  *
@@ -115,6 +116,19 @@ function isProviderResponseError(source: Record<string, unknown>, error: object)
   return status !== undefined && classNames(error).some((name) => name === "APIError" || name === "StripeError");
 }
 
+/**
+ * True when a database error's `details` quote the row it refused: Postgres
+ * puts the offending values there for every integrity-constraint violation
+ * (class 23 — not-null, foreign key, unique, check, exclusion: "Failing row
+ * contains (…)", "Key (email)=(…) already exists."), and for service-role
+ * writes that row can hold users' scripts. The code and the message (which
+ * names the constraint, never the values) are still logged.
+ */
+function detailsQuoteRow(code: unknown, details: unknown): boolean {
+  if (typeof code === "string" && /^23[0-9A-Z]{3}$/.test(code)) return true;
+  return typeof details === "string" && details.includes("Failing row contains");
+}
+
 /** Drops undefined fields so log lines stay compact. */
 function compact(fields: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
@@ -152,8 +166,8 @@ function serializeObject(error: object, depth: number): Record<string, unknown> 
     // Stripe: which parameter was rejected, and a card decline reason.
     param: text(source.param, MAX_SHORT_LENGTH),
     declineCode: text(source.decline_code, MAX_SHORT_LENGTH),
-    // PostgREST / Postgres diagnostics.
-    details: providerResponse ? undefined : text(source.details),
+    // PostgREST / Postgres diagnostics (bounded and redacted), never a quoted row.
+    details: providerResponse || detailsQuoteRow(source.code, source.details) ? undefined : text(source.details),
     hint: providerResponse ? undefined : text(source.hint),
     digest: text(source.digest, MAX_SHORT_LENGTH),
     cause,
@@ -170,7 +184,8 @@ function serializeValue(error: unknown, depth: number): Record<string, unknown> 
 /**
  * Reduces an error to safe, bounded scalar fields. Never includes headers,
  * request or response bodies (Stripe `raw`, Anthropic `error`), payment
- * objects or arbitrary properties; stacks only when NODE_ENV=development.
+ * objects, a refused row (detailsQuoteRow) or arbitrary properties; stacks
+ * only when NODE_ENV=development.
  * Provider API errors (isProviderResponseError) are logged without their
  * message: status, type, codes and request id only.
  */

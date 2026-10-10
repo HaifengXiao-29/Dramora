@@ -1,6 +1,6 @@
 import "server-only";
 
-import Anthropic from "@anthropic-ai/sdk";
+import Anthropic, { APIPromise } from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 
 import { ANTHROPIC_API_BASE_URL, type AIConfig } from "@/lib/ai/config";
@@ -17,9 +17,16 @@ import type { AIProvider, StructuredRequest, StructuredResponse } from "@/lib/ai
  * Failures carry what is safe to log (HTTP status, provider error type,
  * request id — never the provider's message or content) and, when a response
  * arrived, its token usage, so failed spend stays visible.
+ *
+ * Each call is bounded as a whole by the request's timeoutMs: the SDK's own
+ * `timeout` only covers the wait for the response headers, so a body that
+ * stalls after them would otherwise hang until the route's maxDuration (and
+ * the run would end as INTERRUPTED much later). See withAttemptDeadline.
  */
 
 type MessagesClient = Pick<Anthropic, "messages">;
+
+const TIMEOUT_MESSAGE = "The AI request timed out.";
 
 /** Diagnostics of an SDK error: status, error type and request id only. */
 function sdkDetails(error: unknown): AIErrorDetails | undefined {
@@ -27,11 +34,16 @@ function sdkDetails(error: unknown): AIErrorDetails | undefined {
   return safeDetails({ status: error.status, type: error.type, requestId: error.requestID });
 }
 
-function toAIError(error: unknown): AIError {
+/**
+ * `afterHeaders`: what the response headers said (the request id) when the
+ * call failed after they arrived — e.g. the connection dropped mid-body,
+ * where the error itself carries nothing.
+ */
+function toAIError(error: unknown, afterHeaders?: AIErrorDetails): AIError {
   if (error instanceof AIError) return error;
-  const options = { cause: error, details: sdkDetails(error) };
+  const options = { cause: error, details: sdkDetails(error) ?? afterHeaders };
   if (error instanceof Anthropic.APIUserAbortError || error instanceof Anthropic.APIConnectionTimeoutError) {
-    return new AIError("TIMEOUT", "The AI request timed out.", options);
+    return new AIError("TIMEOUT", TIMEOUT_MESSAGE, options);
   }
   if (error instanceof Anthropic.RateLimitError) {
     return new AIError("RATE_LIMITED", "The AI provider is rate limiting requests.", options);
@@ -48,6 +60,54 @@ function toAIError(error: unknown): AIError {
   }
   // 5xx, 529 overloaded, connection failures and anything unexpected.
   return new AIError("UNAVAILABLE", "The AI provider is unavailable.", options);
+}
+
+/**
+ * Runs one provider call bounded as a whole — response headers and body — by
+ * `timeoutMs`, and maps its failure to an AIError. When the time is up, the
+ * call's signal is aborted (the SDK passes it to fetch, which cancels the
+ * request, also while the body is being read) and the attempt ends at once
+ * with TIMEOUT, even if the fetch underneath ignored the abort. Whatever the
+ * abort surfaced as (the SDK's APIUserAbortError, an AbortError from reading
+ * the body) is a TIMEOUT, not UNAVAILABLE: retrying it would only wait as
+ * long again.
+ *
+ * The provider's request id is kept as soon as the response headers arrive
+ * (before the body is read), so a call that fails after them — a body that
+ * stalls until the deadline, a connection that drops mid-body — still
+ * reports the id the call can be looked up with. Only the SDK's APIPromise
+ * exposes the headers early; any other promise just goes without.
+ */
+async function withAttemptDeadline<T>(timeoutMs: number, call: (signal: AbortSignal) => PromiseLike<T>): Promise<T> {
+  const controller = new AbortController();
+  let afterHeaders: AIErrorDetails | undefined;
+  const timedOut = (cause?: unknown) => new AIError("TIMEOUT", TIMEOUT_MESSAGE, { cause, details: afterHeaders });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(timedOut());
+    }, timeoutMs);
+  });
+  try {
+    const pending = call(controller.signal);
+    if (pending instanceof APIPromise) {
+      // Asked before the call is awaited, so the id is kept before a failure of the body can surface.
+      // A failure before the headers is the call's own (handled below): nothing to keep then.
+      pending.asResponse().then(
+        (response) => {
+          afterHeaders = safeDetails({ requestId: response.headers.get("request-id") });
+        },
+        () => undefined,
+      );
+    }
+    return await Promise.race([pending, expired]);
+  } catch (error) {
+    if (controller.signal.aborted) throw error instanceof AIError ? error : timedOut(error);
+    throw toAIError(error, afterHeaders);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -79,9 +139,8 @@ export function createAnthropicProvider(config: AIConfig, client?: MessagesClien
     model: config.model,
 
     async generateStructured(request: StructuredRequest): Promise<StructuredResponse> {
-      let message: Anthropic.Message & { _request_id?: string | null };
-      try {
-        message = await anthropic.messages.create(
+      const message: Anthropic.Message & { _request_id?: string | null } = await withAttemptDeadline(request.timeoutMs, (signal) =>
+        anthropic.messages.create(
           {
             model: config.model,
             max_tokens: request.maxOutputTokens,
@@ -93,11 +152,10 @@ export function createAnthropicProvider(config: AIConfig, client?: MessagesClien
               ...(request.effort === null ? {} : { effort: request.effort }),
             },
           },
-          { timeout: request.timeoutMs, maxRetries: 0 },
-        );
-      } catch (error) {
-        throw toAIError(error);
-      }
+          // `timeout` bounds the wait for the headers (the SDK's own timer); `signal` the whole call.
+          { timeout: request.timeoutMs, maxRetries: 0, signal },
+        ),
+      );
 
       // A response arrived: it was billed, whatever happens next.
       const usage: AIUsage = { inputTokens: message.usage.input_tokens, outputTokens: message.usage.output_tokens };

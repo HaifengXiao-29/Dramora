@@ -99,7 +99,7 @@ export function createAnalyzerService(deps: AnalyzerDeps) {
   }
 
   /** Calls the provider and validates the result (bounded retry, time budget). */
-  function generate(provider: AIProvider, request: AnalyzeRequest) {
+  function generate(provider: AIProvider, request: AnalyzeRequest, analysisId: string) {
     return generateValidated<DramaAnalysis>({
       provider,
       operation: "analyzeDrama",
@@ -115,6 +115,7 @@ export function createAnalyzerService(deps: AnalyzerDeps) {
       validate: parseDramaAnalysis,
       now: deps.now,
       logPrefix: "analyzer",
+      logContext: { analysisId, userId: request.userId },
     });
   }
 
@@ -210,12 +211,13 @@ export function createAnalyzerService(deps: AnalyzerDeps) {
     const startedAt = deps.now().getTime();
     let result: Awaited<ReturnType<typeof generate>>;
     try {
-      result = await generate(provider, request);
+      result = await generate(provider, request, analysisId);
     } catch (error) {
       const code: AnalysisFailureCode = isAIError(error) ? error.code : "INTERNAL";
       if (!isAIError(error)) logger.error("analyzer.generate_crashed", { analysisId, error });
       const usage = isAIError(error) ? error.usage : undefined;
-      await settleFailure(request.userId, analysisId, code, claimedAt, deps.now().getTime() - startedAt, usage);
+      const details = isAIError(error) ? error.details : undefined;
+      await settleFailure(request.userId, analysisId, code, claimedAt, deps.now().getTime() - startedAt, usage, details);
       throw new AnalyzerError(code === "RATE_LIMITED" || code === "UNAVAILABLE" ? "ANALYZER_BUSY" : "ANALYSIS_FAILED", {
         cause: error,
       });

@@ -71,7 +71,7 @@ class ClockedProvider extends FakeAIProvider {
   }
 }
 
-function setup(options: { config?: Partial<AIOperationConfig>; attemptMs?: number[] } = {}) {
+function setup(options: { config?: Partial<AIOperationConfig>; attemptMs?: number[]; logContext?: Record<string, string> } = {}) {
   const clock = { time: START };
   let attempt = 0;
   const provider = new ClockedProvider(() => {
@@ -88,6 +88,7 @@ function setup(options: { config?: Partial<AIOperationConfig>; attemptMs?: numbe
       validate,
       now: () => new Date(clock.time),
       logPrefix: "testing",
+      ...(options.logContext ? { logContext: options.logContext } : {}),
     });
   return { provider, run, clock };
 }
@@ -406,6 +407,67 @@ describe("generateValidated", () => {
     expect(JSON.stringify(vi.mocked(logger.warn).mock.calls)).not.toContain(secret);
   });
 
+  it("puts the run's ids on every line it logs, so a provider failure can be matched to the run and the user", async () => {
+    const ids = { thingId: RUN, userId: USER };
+    {
+      const { provider, run } = setup({ logContext: ids });
+      const failure = new AIError("UNAVAILABLE", "fake", { details: { status: 529, type: "overloaded_error", requestId: "req_first" } });
+      vi.spyOn(provider, "generateStructured").mockRejectedValueOnce(failure);
+      provider.respondWith({});
+
+      await expectAIError(run(), "INVALID_OUTPUT");
+
+      expect(vi.mocked(logger.warn).mock.calls).toEqual([
+        [
+          "testing.attempt_failed",
+          {
+            ...ids,
+            operation: "testOperation",
+            attempt: 1,
+            code: "UNAVAILABLE",
+            providerStatus: 529,
+            providerErrorType: "overloaded_error",
+            providerRequestId: "req_first",
+          },
+        ],
+        ["testing.invalid_output", { ...ids, operation: "testOperation", attempt: 2, issues: ["items"], inputTokens: 1200, outputTokens: 900 }],
+        ["testing.generation_failed", { ...ids, operation: "testOperation", attempts: 2, code: "INVALID_OUTPUT", inputTokens: 1200, outputTokens: 900 }],
+      ]);
+    }
+    {
+      vi.mocked(logger.warn).mockClear();
+      const { provider, run } = setup({ logContext: ids, attemptMs: [75_001] });
+      provider.respondWith({});
+
+      await expectAIError(run(), "INVALID_OUTPUT");
+
+      expect(logger.warn).toHaveBeenCalledWith("testing.retry_skipped", {
+        ...ids,
+        operation: "testOperation",
+        attempt: 2,
+        remainingMs: 74_999,
+        lastAttemptMs: 75_001,
+      });
+    }
+    {
+      const { provider, run } = setup({ logContext: ids, config: { maxAttempts: 1 } });
+      provider.failWith("TIMEOUT");
+
+      await expectAIError(run(), "TIMEOUT");
+
+      expect(logger.error).toHaveBeenCalledWith("testing.generation_failed", { ...ids, operation: "testOperation", attempts: 1, code: "TIMEOUT" });
+    }
+  });
+
+  it("never lets the log context replace a line's own fields", async () => {
+    const { provider, run } = setup({ logContext: { userId: USER, code: "FORGED", operation: "forged" }, config: { maxAttempts: 1 } });
+    provider.failWith("REFUSED");
+
+    await expectAIError(run(), "REFUSED");
+
+    expect(logger.warn).toHaveBeenCalledWith("testing.generation_failed", { userId: USER, operation: "testOperation", attempts: 1, code: "REFUSED" });
+  });
+
   it("logs the message of a root-level issue (no path)", async () => {
     const { provider, run } = setup({ config: { maxAttempts: 1 } });
     provider.respondWith("not an object");
@@ -525,6 +587,25 @@ describe("createSettlement", () => {
         inputTokens: 4000,
         outputTokens: 16_000,
       });
+    });
+
+    it("adds the provider failure's diagnostics to the failed line (not to the row)", async () => {
+      const { settleFailure, store } = setupSettlement();
+      const details = { status: 529, type: "overloaded_error", requestId: "req_011retry" };
+
+      await settleFailure(USER, RUN, "UNAVAILABLE", OLD_CLAIM, 2500, undefined, details);
+
+      expect(logger.warn).toHaveBeenCalledWith("things.failed", {
+        thingId: RUN,
+        userId: USER,
+        errorCode: "UNAVAILABLE",
+        refunded: true,
+        latencyMs: 2500,
+        providerStatus: 529,
+        providerErrorType: "overloaded_error",
+        providerRequestId: "req_011retry",
+      });
+      expect(store.markFailed).toHaveBeenCalledWith(RUN, { errorCode: "UNAVAILABLE", refunded: false, latencyMs: 2500 });
     });
 
     it("counts a recorded failure toward the user's failure budget (once, and only when it was recorded)", async () => {
@@ -750,7 +831,11 @@ describe("createAIQuota", () => {
   });
 
   describe("recordFailure", () => {
-    it.each([...COUNTED_FAILURES])("counts a %s failure", async (code) => {
+    it("counts exactly the failures the request itself can cause", () => {
+      expect([...COUNTED_FAILURES].sort()).toEqual(["INVALID_OUTPUT", "OUTPUT_TOO_LONG", "REFUSED", "TIMEOUT"]);
+    });
+
+    it.each(["REFUSED", "OUTPUT_TOO_LONG", "INVALID_OUTPUT", "TIMEOUT"])("counts a %s failure", async (code) => {
       const { quota, limiter } = setupQuota();
       await quota.recordFailure(USER, code);
       expect(limiter.used("aiFailures", USER)).toBe(1);

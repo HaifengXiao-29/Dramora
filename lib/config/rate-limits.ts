@@ -19,9 +19,22 @@ export const RATE_LIMITS = {
   loginPerClient: { limit: 50, windowSeconds: 10 * 60 },
   /** Sign-ups per client. */
   signupPerClient: { limit: 10, windowSeconds: 60 * 60 },
-  /** Password-reset emails per email address, and per client. */
+  /**
+   * Password-reset emails per client and email (so nobody else can use up an
+   * address's budget and hold back its owner's reset emails), and requests
+   * per client. Supabase's per-address email frequency limits mail flooding.
+   */
   resetPerEmail: { limit: 5, windowSeconds: 60 * 60 },
   resetPerClient: { limit: 20, windowSeconds: 60 * 60 },
+  /** Auth email links used per client (/auth/callback: code exchanges and signup confirmations). */
+  callbackPerClient: { limit: 10, windowSeconds: 10 * 60 },
+  /**
+   * Session refreshes per client: counted by the proxy only for a session
+   * cookie that is about to expire, before Supabase is asked to refresh it.
+   * Supabase's own refresh limit counts this server's IP for every user, so
+   * one client must not be able to use it up.
+   */
+  sessionRefreshPerClient: { limit: 30, windowSeconds: 5 * 60 },
   /** Stories created per user per day (projects are capped per user in the database). */
   contentCreates: { limit: 100, windowSeconds: 24 * 60 * 60 },
   /** Free screenplay edits saved per user per day. */

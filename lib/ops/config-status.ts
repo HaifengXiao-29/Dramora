@@ -2,14 +2,17 @@ import "server-only";
 
 import { getAIConfig } from "@/lib/ai/config";
 import {
+  getExpectBillingLive,
   getExpectedStripeMode,
+  getExpectedStripeModeSource,
   getStripeKeyMode,
   getStripeModeProblem,
   getWebhookSecret,
   isBillingConfigured,
+  type ExpectedStripeModeSource,
 } from "@/lib/billing/config";
 import { purchasablePlanKeys } from "@/lib/billing/plans";
-import { getPublicAppUrl, getSupabaseConfig } from "@/lib/env";
+import { getPublicAppUrl, getSupabaseConfig, parseRequirePublicAppUrl } from "@/lib/env";
 import { getServiceRoleKey } from "@/lib/env.server";
 import { logger } from "@/lib/logger";
 import { getCronSecret } from "@/lib/ops/cron-auth";
@@ -47,20 +50,26 @@ export type ConfigStatus = {
   billingConfigured: boolean;
   /** Mode of STRIPE_SECRET_KEY from its prefix ("none" when missing or malformed). */
   stripeKeyMode: "test" | "live" | "none";
-  /** STRIPE_EXPECTED_MODE as set (live | test), "unset", or "invalid". */
+  /**
+   * The Stripe mode this deployment must use (live | test): STRIPE_EXPECTED_MODE,
+   * or when it is unset on Vercel the VERCEL_ENV default (production → live,
+   * otherwise test); "unset" (no check, off Vercel only) or "invalid".
+   */
   stripeExpectedMode: "test" | "live" | "unset" | "invalid";
-  /** False when STRIPE_EXPECTED_MODE is invalid or doesn't match the key (billing is then off). */
+  /** Where stripeExpectedMode comes from: "set" (STRIPE_EXPECTED_MODE), "vercel_env" (default) or "none". */
+  stripeExpectedModeSource: ExpectedStripeModeSource;
+  /** False when the expected mode is invalid or doesn't match the key (billing is then off). */
   stripeModeOk: boolean;
   webhookSecret: boolean;
   /** Paid plans with a valid STRIPE_*_PRICE_ID. */
   purchasablePlans: number;
-  /** EXPECT_BILLING_LIVE build guard: "true" | "false" | "unset" (other values are ignored by the guard). */
-  expectBillingLive: "true" | "false" | "unset";
+  /** EXPECT_BILLING_LIVE build guard: "true" | "false" | "unset", or "invalid" (fails the build). */
+  expectBillingLive: "true" | "false" | "unset" | "invalid";
   aiConfigured: boolean;
   aiModel: string | null;
-  /** NEXT_PUBLIC_APP_URL is a public https origin (not localhost, no path). */
+  /** NEXT_PUBLIC_APP_URL is a canonical public https origin (not localhost, no path, query or fragment). */
   appUrlPublicHttps: boolean;
-  /** REQUIRE_PUBLIC_APP_URL=1 (the public-URL guard outside Vercel production). */
+  /** REQUIRE_PUBLIC_APP_URL is on ("1"/"true", or any unrecognised value): the public-URL guard outside Vercel production. */
   requirePublicAppUrl: boolean;
   /** CRON_SECRET set (≥ 16 characters): the maintenance cron refuses to run without it. */
   cronSecret: boolean;
@@ -83,8 +92,12 @@ function probe<T>(read: () => T, fallback: T): T {
   }
 }
 
+function expectBillingLiveStatus(): ConfigStatus["expectBillingLive"] {
+  const value = getExpectBillingLive();
+  return value === null ? "unset" : value === "invalid" ? "invalid" : value ? "true" : "false";
+}
+
 export function getConfigStatus(): ConfigStatus {
-  const expectBillingLive = process.env.EXPECT_BILLING_LIVE;
   const ai = probe(() => getAIConfig(), null);
   return {
     nodeEnv: process.env.NODE_ENV ?? "unset",
@@ -94,14 +107,15 @@ export function getConfigStatus(): ConfigStatus {
     billingConfigured: probe(() => isBillingConfigured(), false),
     stripeKeyMode: probe(() => getStripeKeyMode() ?? "none", "none"),
     stripeExpectedMode: probe(() => getExpectedStripeMode() ?? "unset", "invalid"),
+    stripeExpectedModeSource: probe(() => getExpectedStripeModeSource(), "none"),
     stripeModeOk: probe(() => getStripeModeProblem() === null, false),
     webhookSecret: probe(() => getWebhookSecret() !== null, false),
     purchasablePlans: probe(() => purchasablePlanKeys().length, 0),
-    expectBillingLive: expectBillingLive === "true" || expectBillingLive === "false" ? expectBillingLive : "unset",
+    expectBillingLive: probe(expectBillingLiveStatus, "invalid"),
     aiConfigured: ai !== null,
     aiModel: ai?.model ?? null,
     appUrlPublicHttps: probe(() => getPublicAppUrl() !== null, false),
-    requirePublicAppUrl: process.env.REQUIRE_PUBLIC_APP_URL === "1",
+    requirePublicAppUrl: parseRequirePublicAppUrl(process.env.REQUIRE_PUBLIC_APP_URL),
     cronSecret: probe(() => getCronSecret() !== null, false),
     rateLimitSalt: isSet("RATE_LIMIT_SALT"),
     anthropicEnvOverrides: FORBIDDEN_ANTHROPIC_ENV.filter((name) => isSet(name)),

@@ -22,7 +22,11 @@ export type StructuredRequest = {
   temperature: number | null;
   /** null = the model's default. */
   effort: ReasoningEffort | null;
-  /** For this one attempt; adapters make no retries of their own (callers decide). */
+  /**
+   * For this one attempt as a whole — waiting for the response and reading
+   * it — after which the adapter throws TIMEOUT. Adapters make no retries of
+   * their own (callers decide).
+   */
   timeoutMs: number;
 };
 

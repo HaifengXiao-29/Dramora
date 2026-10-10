@@ -3,12 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   isBillingConfigured: vi.fn<() => boolean>(),
   getStripeModeProblem: vi.fn<() => string | null>(() => null),
+  getStripeKeyMode: vi.fn<() => "test" | "live" | null>(() => null),
   purchasablePlanKeys: vi.fn<() => PaidPlanId[]>(),
 }));
 
-vi.mock("@/lib/billing/config", () => ({
+// The real EXPECT_BILLING_LIVE parse (getExpectBillingLive); the Stripe state is mocked.
+vi.mock("@/lib/billing/config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/billing/config")>()),
   isBillingConfigured: mocks.isBillingConfigured,
   getStripeModeProblem: mocks.getStripeModeProblem,
+  getStripeKeyMode: mocks.getStripeKeyMode,
 }));
 vi.mock("@/lib/billing/plans", () => ({ purchasablePlanKeys: mocks.purchasablePlanKeys }));
 
@@ -43,6 +47,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.clearAllMocks();
   mocks.getStripeModeProblem.mockReturnValue(null);
+  mocks.getStripeKeyMode.mockReturnValue(null);
 });
 
 describe("getPublicPricing", () => {
@@ -129,16 +134,49 @@ describe("EXPECT_BILLING_LIVE build guard", () => {
   it.each([
     ["true", true, ["pro"] as PaidPlanId[]],
     ["false", false, [] as PaidPlanId[]],
-  ])("passes when EXPECT_BILLING_LIVE=%s matches", (expected, configured, keys) => {
+  ])("passes when EXPECT_BILLING_LIVE=%s matches (with a live key)", (expected, configured, keys) => {
     billing(configured, keys);
+    mocks.getStripeKeyMode.mockReturnValue("live");
     vi.stubEnv("EXPECT_BILLING_LIVE", expected);
     expect(getPublicPricing().billingLive).toBe(expected === "true");
   });
 
-  it.each(["", "yes", "1"])("ignores EXPECT_BILLING_LIVE=%j", (value) => {
+  it.each(["test", null] as const)("throws when billing is expected live and open, but the key is %j (not live)", (mode) => {
+    billing(true, ["pro"]);
+    mocks.getStripeKeyMode.mockReturnValue(mode);
+    vi.stubEnv("EXPECT_BILLING_LIVE", "true");
+    expect(() => getPublicPricing()).toThrow(
+      "EXPECT_BILLING_LIVE=true but STRIPE_SECRET_KEY is not a live-mode key: paid plans would take test payments.",
+    );
+  });
+
+  it("passes with EXPECT_BILLING_LIVE=false while plans are closed, whatever the key's mode", () => {
+    billing(false, []);
+    vi.stubEnv("EXPECT_BILLING_LIVE", "false");
+    for (const mode of ["test", "live", null] as const) {
+      mocks.getStripeKeyMode.mockReturnValue(mode);
+      expect(getPublicPricing().billingLive).toBe(false);
+    }
+  });
+
+  it.each(["", "  "])("ignores an unset EXPECT_BILLING_LIVE (%j)", (value) => {
     billing(false, []);
     vi.stubEnv("EXPECT_BILLING_LIVE", value);
     expect(() => getPublicPricing()).not.toThrow();
+  });
+
+  it.each([" TRUE ", "True"])("reads EXPECT_BILLING_LIVE=%j as true (trimmed, case-insensitive)", (value) => {
+    billing(false, []);
+    vi.stubEnv("EXPECT_BILLING_LIVE", value);
+    expect(() => getPublicPricing()).toThrow("EXPECT_BILLING_LIVE=true but paid plans are not open.");
+  });
+
+  it.each(["yes", "1", "0", "no", "ture"])("fails the build on an unrecognised EXPECT_BILLING_LIVE=%j", (value) => {
+    for (const configured of [false, true]) {
+      billing(configured, configured ? ["pro"] : []);
+      vi.stubEnv("EXPECT_BILLING_LIVE", value);
+      expect(() => getPublicPricing()).toThrow("EXPECT_BILLING_LIVE must be true or false (or unset).");
+    }
   });
 
   it.each(["true", "false"])(

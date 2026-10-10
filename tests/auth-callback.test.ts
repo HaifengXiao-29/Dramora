@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => {
     signOut: vi.fn(),
     cookieSet: vi.fn(),
     cookieDelete: vi.fn((name: string) => jar.delete(name)),
+    consume: vi.fn<(name: string, subject: string) => Promise<boolean>>(),
   };
 });
 
@@ -28,6 +29,11 @@ vi.mock("next/headers", () => ({
     getAll: () => [...mocks.jar.entries()].map(([name, value]) => ({ name, value })),
     delete: mocks.cookieDelete,
   }),
+  headers: async () => new Headers({ "x-forwarded-for": "203.0.113.7" }),
+}));
+vi.mock("@/lib/rate-limit", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/rate-limit")>()),
+  consumeRateLimit: mocks.consume,
 }));
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
@@ -48,8 +54,10 @@ vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: 
 import { GET } from "@/app/auth/callback/route";
 import { RECOVERY_COOKIE } from "@/lib/auth/recovery";
 import { safeRedirectPath } from "@/lib/auth/redirect";
+import { SESSION_UNVERIFIED_HEADER } from "@/lib/auth/stored-session";
 import { logger } from "@/lib/logger";
 import { getNoticeMessage } from "@/lib/notices";
+import { hashSubject } from "@/lib/rate-limit";
 
 import { HOSTILE_REDIRECTS } from "./support/auth-redirects";
 
@@ -100,6 +108,86 @@ beforeEach(() => {
   mocks.signOut.mockImplementation(signsOut);
   // No session in this browser.
   mocks.getClaims.mockResolvedValue({ data: null, error: null });
+  mocks.consume.mockResolvedValue(true);
+});
+
+describe("/auth/callback throttle", () => {
+  const supabaseCalls = () =>
+    mocks.exchangeCodeForSession.mock.calls.length + mocks.verifyOtp.mock.calls.length + mocks.getClaims.mock.calls.length;
+
+  it.each([
+    ["a code", "code=abc&next=/dashboard"],
+    ["a reset code", "code=abc&next=/reset-password"],
+    ["a signup token hash", "token_hash=t&type=signup&next=/dashboard"],
+  ])("counts this client's link checks before %s is sent to Supabase", async (_label, query) => {
+    mocks.exchangeCodeForSession.mockImplementation(async () => {
+      expect(mocks.consume).toHaveBeenCalledWith("callbackPerClient", hashSubject("client", "203.0.113.7"));
+      return exchanged(null);
+    });
+    mocks.getClaims.mockImplementation(async () => {
+      expect(mocks.consume).toHaveBeenCalledTimes(1);
+      return { data: null, error: null };
+    });
+    await call(query);
+    expect(mocks.consume).toHaveBeenCalledTimes(1);
+    expect(supabaseCalls()).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["a code", "code=abc&next=/dashboard", `${ORIGIN}/login?error=confirmation_failed`],
+    ["a reset code", "code=abc&next=/reset-password", `${ORIGIN}/forgot-password?error=link_expired`],
+    ["a signup token hash", "token_hash=t&type=signup&next=/dashboard", `${ORIGIN}/login?error=confirmation_failed`],
+  ])("over the limit, answers %s like an unusable link without asking Supabase", async (_label, query, target) => {
+    mocks.consume.mockResolvedValue(false);
+    const response = await call(query);
+    expect(location(response)).toBe(target);
+    expect(supabaseCalls()).toBe(0);
+    // The link isn't used and nothing in this browser changes.
+    expect(mocks.signOut).not.toHaveBeenCalled();
+    expect(mocks.cookieSet).not.toHaveBeenCalled();
+    expect(mocks.cookieDelete).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith("auth.callback_throttled", expect.objectContaining({ isRecovery: query.includes("reset") }));
+  });
+
+  it("doesn't count links it refuses anyway (never sent to Supabase)", async () => {
+    for (const query of ["token_hash=t&type=recovery&next=/reset-password", "token_hash=t&type=email&next=/dashboard", "token_hash=t&type=signup&next=/reset-password", "next=/dashboard"]) {
+      await call(query);
+    }
+    expect(mocks.consume).not.toHaveBeenCalled();
+    expect(supabaseCalls()).toBe(0);
+  });
+});
+
+describe("/auth/callback behind a session the proxy couldn't verify", () => {
+  const unverified = (query: string, reason: string) =>
+    GET(new NextRequest(`${ORIGIN}/auth/callback?${query}`, { headers: { [SESSION_UNVERIFIED_HEADER]: reason } }));
+
+  it.each(["throttled", "timeout", "anything else"])(
+    "doesn't use a signup token hash (it could replace this browser's session), nor count it (%s)",
+    async (reason) => {
+      const response = await unverified("token_hash=t&type=signup&next=/dashboard", reason);
+      expect(location(response)).toBe(`${ORIGIN}/login?error=confirmation_failed`);
+      expect(mocks.getClaims).not.toHaveBeenCalled();
+      expect(mocks.verifyOtp).not.toHaveBeenCalled();
+      expect(mocks.consume).not.toHaveBeenCalled();
+      expect(mocks.cookieDelete).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledWith("auth.callback_otp_session_unverified", {
+        reason: reason === "throttled" ? "throttled" : "timeout",
+      });
+    },
+  );
+
+  it("uses it when the cookie isn't a session at all (malformed)", async () => {
+    const response = await unverified("token_hash=t&type=signup&next=/dashboard", "malformed");
+    expect(mocks.verifyOtp).toHaveBeenCalledWith({ type: "signup", token_hash: "t" });
+    expect(location(response)).toBe(confirmed());
+  });
+
+  it.each(["malformed", "throttled", "timeout"])("still exchanges a code (bound to this browser) (%s)", async (reason) => {
+    const response = await unverified("code=abc&next=/dashboard", reason);
+    expect(mocks.exchangeCodeForSession).toHaveBeenCalledWith("abc");
+    expect(location(response)).toBe(confirmed());
+  });
 });
 
 describe("/auth/callback", () => {

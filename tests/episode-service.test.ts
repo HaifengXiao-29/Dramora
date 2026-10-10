@@ -7,7 +7,7 @@ vi.mock("@/lib/logger", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import type { AIErrorCode } from "@/lib/ai/errors";
+import { AIError, type AIErrorCode } from "@/lib/ai/errors";
 import { AI_OPERATIONS } from "@/lib/ai/operations";
 import { repositoryError } from "@/lib/ai/paid-operation";
 import {
@@ -2475,6 +2475,31 @@ describe("per-user limits", () => {
 
     expect(logger.warn).toHaveBeenCalledWith("ai_quota.refused", { userId: USER, reason: "EDIT_LIMIT" });
     expect(store.repo.claimVersion).not.toHaveBeenCalled();
+  });
+
+  it("ties a provider failure's log lines to the run and the user, and logs its diagnostics on the failed line", async () => {
+    const { service, store, provider } = setup();
+    const failure = (requestId: string) =>
+      new AIError("UNAVAILABLE", "fake UNAVAILABLE", { details: { status: 529, type: "overloaded_error", requestId } });
+    vi.spyOn(provider, "generateStructured").mockRejectedValueOnce(failure("req_first")).mockRejectedValueOnce(failure("req_retry"));
+
+    await expectEpisodeError(service.generate(store.generation(store.seedStory())), "GENERATOR_BUSY");
+
+    const [version] = [...store.versions.values()].filter((row) => row.status === "failed");
+    const ids = { versionId: version.id, userId: USER };
+    const diagnostics = { providerStatus: 529, providerErrorType: "overloaded_error" };
+    expect(logger.warn).toHaveBeenCalledWith(
+      "episodes.attempt_failed",
+      expect.objectContaining({ ...ids, attempt: 1, code: "UNAVAILABLE", ...diagnostics, providerRequestId: "req_first" }),
+    );
+    expect(logger.error).toHaveBeenCalledWith(
+      "episodes.generation_failed",
+      expect.objectContaining({ ...ids, attempts: 2, code: "UNAVAILABLE", ...diagnostics, providerRequestId: "req_retry" }),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      "episodes.failed",
+      expect.objectContaining({ ...ids, errorCode: "UNAVAILABLE", refunded: true, ...diagnostics, providerRequestId: "req_retry" }),
+    );
   });
 
   it("uses the failure budget for a run that timed out, and stores what an invalid script cost", async () => {

@@ -4,6 +4,7 @@ import {
   MissingConfigError,
   getAppUrl,
   getSupabaseConfig,
+  parseRequirePublicAppUrl,
   requireSupabaseConfig,
 } from "@/lib/env";
 
@@ -44,5 +45,25 @@ describe("getAppUrl", () => {
   it("strips trailing slashes", () => {
     vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://app.example.com/");
     expect(getAppUrl()).toBe("https://app.example.com");
+  });
+});
+
+describe("parseRequirePublicAppUrl", () => {
+  it.each([
+    [undefined, false],
+    ["", false],
+    ["  ", false],
+    ["0", false],
+    ["false", false],
+    [" FALSE ", false],
+    ["1", true],
+    ["true", true],
+    [" True ", true],
+    // Anything else is a typo of "on": fail closed.
+    ["yes", true],
+    ["ture", true],
+    ["2", true],
+  ])("parses %j as %s", (value, on) => {
+    expect(parseRequirePublicAppUrl(value)).toBe(on);
   });
 });

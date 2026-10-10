@@ -7,7 +7,7 @@ import { parsePaidPlanKey } from "@/lib/billing/plans";
 import type { BillingRepository } from "@/lib/billing/repository";
 import type { BillingService, SyncResult } from "@/lib/billing/service";
 import { isSubscriptionStatus } from "@/lib/billing/types";
-import { logger } from "@/lib/logger";
+import { logger, redactText } from "@/lib/logger";
 
 /**
  * Stripe webhook processing.
@@ -60,23 +60,50 @@ export type WebhookDeps = {
   mode: () => StripeMode | null;
 };
 
+const MAX_DESCRIPTION_LENGTH = 500;
+
+function isHttpStatus(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599;
+}
+
 /**
- * A short, safe description for logs and the event record (no payloads).
- * Keeps Stripe's request id and HTTP status so a failure can be found in
- * Stripe → Developers → Logs.
+ * True for a Stripe API error carrying Stripe's HTTP response — the same
+ * test as the logger's (lib/logger.ts): by shape (statusCode, raw, rawType,
+ * which the SDK always assigns; class names don't survive minification),
+ * with the SDK base class name as a fallback.
+ */
+function isStripeResponseError(error: Error): boolean {
+  const source = error as unknown as Record<string, unknown>;
+  if (!isHttpStatus(source.statusCode)) return false;
+  if ("raw" in source && "rawType" in source) return true;
+  for (let proto = Object.getPrototypeOf(error); proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+    if ((proto as { constructor?: { name?: unknown } }).constructor?.name === "StripeError") return true;
+  }
+  return false;
+}
+
+/**
+ * A short, safe description for logs and the event record
+ * (stripe_webhook_events.error_message): never a payload. Keeps Stripe's
+ * error type, code, HTTP status and request id so a failure can be found in
+ * Stripe → Developers → Logs, but not the message of a Stripe API error: it
+ * quotes Stripe's response, which can repeat submitted parameters (emails,
+ * names) — the logger drops it for the same reason. Emails and key-like
+ * secrets are redacted from what remains, which is stored.
  */
 export function describeError(error: unknown): string {
   if (error instanceof Error) {
     const withType = error as Error & { type?: string; code?: string; statusCode?: unknown; requestId?: unknown };
     const prefix = [error.name, withType.type, withType.code].filter(Boolean).join("/");
     const details = [
-      typeof withType.statusCode === "number" ? `status ${withType.statusCode}` : null,
+      isHttpStatus(withType.statusCode) ? `status ${withType.statusCode}` : null,
       typeof withType.requestId === "string" ? `request ${withType.requestId}` : null,
     ].filter(Boolean);
     const suffix = details.length > 0 ? ` (${details.join(", ")})` : "";
-    return `${prefix}: ${error.message}${suffix}`.slice(0, 500);
+    const message = isStripeResponseError(error) ? "" : `: ${error.message}`;
+    return redactText(`${prefix}${message}${suffix}`, MAX_DESCRIPTION_LENGTH);
   }
-  return String(error).slice(0, 500);
+  return redactText(String(error), MAX_DESCRIPTION_LENGTH);
 }
 
 /**

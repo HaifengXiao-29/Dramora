@@ -83,14 +83,14 @@ environment** (Production, Preview, Development) — see **Deployment**.
 | `NEXT_PUBLIC_SUPABASE_URL`      | Yes      | Yes                | Your Supabase project URL, e.g. `https://abcd1234.supabase.co`. |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Yes      | Yes                | The project's public client key — the legacy **anon** key or the newer **publishable** key (`sb_publishable_…`). Safe to expose: all data access is enforced by Row Level Security. |
 | `SUPABASE_SERVICE_ROLE_KEY`     | Yes      | **Never**          | Secret key that bypasses RLS. Used **only** by server-only code: the credit service, the billing service, the AI tools' persistence and quota, analytics, the rate limiter and the maintenance sweep. Without it the app runs but credits are unavailable, the AI tools fail, webhooks return 503, rate limits fail open and the cron returns 503. Never prefix it with `NEXT_PUBLIC_`. Local stack: `npx supabase status` → `SERVICE_ROLE_KEY`. |
-| `NEXT_PUBLIC_APP_URL`           | Prod     | Yes                | Public origin of the app (https, no path or trailing slash), used for auth email links, Stripe return URLs, canonical/OG URLs and the Secure-cookie/HTTPS-header decision. Inlined at build time. Defaults to `http://localhost:3000`. **In production it must be a public https origin**, or paid plans stay closed (`billing.app_url_invalid`) and a Vercel production build fails. |
+| `NEXT_PUBLIC_APP_URL`           | Prod     | Yes                | Public origin of the app (https, no path or trailing slash), used for auth email links, Stripe return URLs, canonical/OG URLs and the Secure-cookie/HTTPS-header decision. Inlined at build time. Defaults to `http://localhost:3000`. **In production it must be a public https origin**, or paid plans stay closed (`billing.app_url_invalid`) and a Vercel production build fails. It must be *exactly* the origin (`isPublicHttpsUrl`, `lib/env.ts`): lower-case or punycode host, no `?`, `#`, `:443` or trailing dot, and not a reserved name (`.localhost`, `.local`, `.localdomain`, `.internal`, `.test`, `.invalid`, `.example`, `.arpa`, `.onion`, `.alt`) — anything else counts as not public. |
 | `STRIPE_SECRET_KEY`             | Billing  | **Never**          | Stripe secret or restricted key (`sk_test_…`/`rk_test_…` in development and Preview, `sk_live_…`/`rk_live_…` in Production only). The mode comes from the prefix. |
 | `STRIPE_WEBHOOK_SECRET`         | Billing  | **Never**          | Webhook signing secret (`whsec_…`) from `stripe listen` or the Dashboard endpoint. **Billing only counts as configured with it:** without it paid plans stay closed (`billing.not_configured`) and webhooks return 503. |
 | `STRIPE_CREATOR_PRICE_ID` / `STRIPE_PRO_PRICE_ID` / `STRIPE_STUDIO_PRICE_ID` | Billing | No (server-only) | Stripe Price IDs for the paid plans (`npm run stripe:setup` prints them). A plan without one can't be bought. |
 | `STRIPE_PORTAL_CONFIGURATION_ID` | Billing | No (server-only)   | Billing Portal configuration (`bpc_…`) from `npm run stripe:setup`. Required: the app verifies in Stripe that plan switching is off and cancellation is at period end before opening the portal. |
-| `STRIPE_EXPECTED_MODE`          | Prod     | No (server-only)   | `live` in Production, `test` in Preview and Development. A key of the other mode is refused (billing unavailable, webhooks 503, `billing.mode_mismatch`); any other value fails closed; unset = no check. |
-| `EXPECT_BILLING_LIVE`           | No       | No (build guard)   | `true` / `false`, checked during `next build` (`/` is prerendered with the pricing state): `true` fails the build unless paid plans are open, `false` fails it if they are, and either fails on a `STRIPE_EXPECTED_MODE` mismatch. Production: `false` until launch, then `true`. |
-| `REQUIRE_PUBLIC_APP_URL`        | No       | No (build guard)   | `1` enforces the public-URL checks outside Vercel production (the build fails unless `NEXT_PUBLIC_APP_URL` is a public https origin). On Vercel, `VERCEL_ENV=production` already does this. |
+| `STRIPE_EXPECTED_MODE`          | Prod     | No (server-only)   | `live` in Production, `test` in Preview and Development — set it explicitly in every scope. A key of the other mode is refused (billing unavailable, webhooks 503, `billing.mode_mismatch`); any other value (also `LIVE`) fails closed. Unset on Vercel, it follows `VERCEL_ENV` and fails closed the same way (`production` → `live`, `preview`/`development` → `test`); unset off Vercel (local, CI) = no check. An explicit value wins over that default, logging `billing.expected_mode_override` (warn) when they differ — then only the `EXPECT_BILLING_LIVE` build guard keeps a test key from opening paid plans in Production (`true` requires a live key, `false` refuses open plans). |
+| `EXPECT_BILLING_LIVE`           | No       | No (build guard)   | `true` / `false` (trimmed, case-insensitive; any other non-empty value fails the build), checked during `next build` (`/` is prerendered with the pricing state): `true` fails the build unless paid plans are open **with a live key**, `false` fails it if they are open, and either fails on an expected-mode mismatch. Production: `false` until launch, then `true`. |
+| `REQUIRE_PUBLIC_APP_URL`        | No       | No (build guard)   | `1` or `true` enforces the public-URL checks outside Vercel production (the build fails unless `NEXT_PUBLIC_APP_URL` is a public https origin); unset, `0` or `false` = off; any other value also turns it on (trimmed, case-insensitive). On Vercel, `VERCEL_ENV=production` already does this. |
 | `ANTHROPIC_API_KEY`             | AI tools | **Never**          | Anthropic API key (`sk-ant-…`). Read only by `lib/ai/config.ts`. Without it the Drama Analyzer, the Story Generator and the Episode Generator show as unavailable and nothing is charged; tests never need it. Set a spend limit in the Anthropic Console. |
 | `AI_PROVIDER`                   | No       | No (server-only)   | AI provider adapter. Defaults to `anthropic` (the only adapter today); any other value disables the AI tools (`ai.config_invalid`). |
 | `AI_MODEL`                      | No       | No (server-only)   | Model id used for every AI operation. Defaults to `DEFAULT_MODEL` (`claude-sonnet-5-5`) in `lib/ai/config.ts` and must be one of `SUPPORTED_MODELS` there; any other value disables the AI tools (`ai.config_invalid`). Credit prices assume the default — switching needs a pricing review. Clients can never choose it. |
@@ -117,8 +117,9 @@ configure (in development) instead of crashing.
    `.env.local` (`SUPABASE_SERVICE_ROLE_KEY` is required for credits, the AI
    tools and rate limits).
 3. **Authentication → URL Configuration**:
-   - **Site URL:** `http://localhost:3000` (your production URL once deployed,
-     the same origin as `NEXT_PUBLIC_APP_URL`).
+   - **Site URL:** `http://localhost:3000` (in the production project, your
+     production URL — set before the first deploy — the same origin as
+     `NEXT_PUBLIC_APP_URL`).
    - **Redirect URLs:** add `http://localhost:3000/auth/callback?**` (in the
      production project, only `https://<your-domain>/auth/callback?**` — no
      localhost entries). The callback carries a `?next=` path, e.g. for
@@ -130,7 +131,9 @@ configure (in development) instead of crashing.
      confirmed. Sign in to continue.") and the user signs in with their
      password (see **Accounts**).
    - *Confirm email* **off**: users are signed in immediately after sign-up
-     (convenient for local testing only).
+     (convenient for local testing only). A repeat sign-up with an address
+     that already has an account gets the same "check your email" answer, and
+     no email is sent (no enumeration).
    - **Anonymous sign-ins off** (as in `supabase/config.toml`). The app
      treats an anonymous session as signed out, and the database denies it
      all Data API access (`20261009150000_anonymous_guard.sql`).
@@ -162,9 +165,14 @@ configure (in development) instead of crashing.
 7. **Supabase's per-IP Auth rate limits (sign-ups and sign-ins, token
    refreshes, verifications) see only this app's server**, because every Auth
    call comes from it — they count all users together, so size them for total
-   traffic. The per-client and per-email
-   limits are the app's own (`lib/auth/throttle.ts`, see **Rate limits and
-   abuse controls**).
+   traffic. A token refresh refused with 429 signs that user out (auth-js
+   drops the session; logged as `auth.proxy_get_claims_failed` with status
+   429): each active session refreshes about once per JWT expiry (3,600 s),
+   so set **token refreshes** (per 5 minutes) well above peak active sessions
+   per hour ÷ 12 — e.g. twice that. The per-client and per-email limits are
+   the app's own (`lib/auth/throttle.ts`, see **Rate limits and abuse
+   controls**), including budgets for auth email links and session refreshes
+   so one client can't use up Supabase's shared buckets.
 8. Configure the hosted project in the dashboard: `supabase/config.toml` holds
    local-only values (localhost site URL, confirmations off), so never
    `supabase config push` it to production.
@@ -263,6 +271,20 @@ npm run db:push
 npm run db:types                    # regenerate types/database.ts from the linked project
 npm run db:types:local              # …or from the local stack (types/database.ts is generated — don't hand-edit it)
 ```
+
+- **Naming:** a new migration's timestamp must sort after the newest
+  existing one (`ls supabase/migrations | tail -1`) and must never be dated
+  ahead of the time it is committed. `migration new` uses the current UTC
+  time, so a future-dated file already in the folder would make the new one
+  sort before it — `npm run test:db` and `db push` apply files in name order.
+- **Order of later deploys:** push a migration to staging, then production,
+  *before* merging code that depends on it (Vercel deploys `main` on merge),
+  and keep every migration compatible with the code already deployed —
+  expand first (add), switch the code, contract later (remove) in a separate
+  migration.
+- **Never** run `supabase db reset --linked` or `supabase migration down
+  --linked` against production: they reset or roll back the linked remote
+  database.
 
 **Local Supabase stack (optional, needs Docker):** `npx supabase start` runs
 Postgres, Auth and Studio locally and applies the migrations (and
@@ -421,11 +443,18 @@ An event is marked `processed` only after every effect succeeded; failures are
 recorded and retried. Every effect is itself idempotent — subscriptions are
 upserted by Stripe id from a fresh fetch (so delivery order doesn't matter, and
 an older snapshot never overwrites a newer one), and credit grants use
-deterministic references in the credit ledger.
+deterministic references in the credit ledger. A failed event's
+`error_message` (and its `billing.webhook_failed` line) keeps the error's
+name, type, code, HTTP status and Stripe request id — enough to find it in
+Stripe → Developers → Logs — but never the message of a Stripe API error,
+which can quote submitted parameters; what remains is redacted and capped at
+500 characters (`describeError`, `lib/billing/webhooks.ts`).
 
 **Recovery:** "Refresh status" on the billing page re-syncs the user's
-subscriptions from Stripe and re-applies grants for their latest paid invoices
-(at most once every 30 seconds per user; can never double-grant).
+subscriptions from Stripe and re-applies the grant of each subscription's
+latest paid invoice (at most once every 30 seconds per user; can never
+double-grant). It needs the user's customer mapping (`stripe_customers`):
+without one it does nothing (see the restore runbook in checklist §10).
 
 **Changing a plan's price** creates a new Stripe price; existing subscribers on
 the old price are then unrecognized (no credits, "couldn't match your
@@ -447,12 +476,27 @@ opposed to Stripe simply not being set up) logs one line
 and a localhost URL therefore shows billing unavailable, by design. Webhooks
 need only the key, the webhook secret and the service role.
 
+The same check gates what existing subscribers do in the app — cancel,
+resume, the Billing Portal (payment method) and Refresh status
+(`BILLING_NOT_CONFIGURED`). So a broken webhook secret, expected mode or app
+URL after launch also takes away in-app cancellation: treat
+`billing.not_configured` / `billing.mode_mismatch` / `billing.app_url_invalid`
+as urgent while subscriptions exist, and handle cancellations in the Stripe
+Dashboard until it is fixed (checklist §9, §10).
+
 ### Test and live mode
 
 - **Expected mode.** `STRIPE_EXPECTED_MODE` (`live` in Production, `test`
   elsewhere) is checked against the key's prefix; a mismatch makes billing
   unavailable and webhooks return 503, and with `EXPECT_BILLING_LIVE` set the
-  build fails.
+  build fails. Unset on Vercel, the expected mode follows `VERCEL_ENV`
+  (`production` → live, otherwise test; `billing.mode_mismatch` then carries
+  `expectedModeFrom: "VERCEL_ENV"`), so a forgotten variable fails closed;
+  only off Vercel does unset mean no check. An explicit value wins (e.g. a
+  staging project's Production in test mode) and logs
+  `billing.expected_mode_override` once. The `EXPECT_BILLING_LIVE` build
+  guard then stops test-mode billing in Production: `true` additionally
+  requires a live key, `false` refuses open plans.
 - **Webhook events of the other mode** (`event.livemode` ≠ the key's mode) are
   answered `200 ignored` and logged as `billing.webhook_mode_mismatch` — never
   claimed, synced or credited.
@@ -578,7 +622,8 @@ charged. The browser never chooses the provider, model, token limits or cost.
 the Zod schema (structured outputs). That fixes the shape (types and required
 fields); the SDK turns the schema's limits and enums into descriptions, so
 they are only hints — the service validates every response with the Zod
-schema before saving it. Invalid output and transient provider failures (5xx,
+schema before saving it (known limitation: an answer outside an enum or a
+limit costs a billed attempt and the retry). Invalid output and transient provider failures (5xx,
 overloaded, connection errors) are retried once, within the operation's time
 budget; a retry after rejected output carries a correction note built only
 from field paths and the schema's own rules (`lib/ai/prompts/correction.ts`),
@@ -598,7 +643,12 @@ toward the failure budget; a save lost to an outage, or one that updated no
 row, never counts. A failed run still stores the tokens of
 every answer the provider billed (`*.generation_failed` logs carry the
 provider status, error type, request id and tokens, never content), so failed
-spend stays visible.
+spend stays visible. Every generation log line (`*.attempt_failed`,
+`*.invalid_output`, `*.retry_skipped`, `*.generation_failed`) carries the
+run's id (`analysisId` / `versionId`) and `userId`, and the settlement line
+`*.failed` also carries `providerStatus`, `providerErrorType` and
+`providerRequestId` (log only, not stored), so a user's failed run can be
+matched to the provider request support needs.
 
 **Credit flow and refunds.**
 
@@ -633,7 +683,10 @@ browser for each submission. A double click, a browser or network retry or a
 resubmitted form carries the same id, hits the unique `(user_id, request_id)`
 constraint and gets the existing analysis back — no second charge, no second
 AI call. After a failed (refunded) analysis the form issues a fresh id, so
-trying again is a new request.
+trying again is a new request. The id lives in the open page: after a reload
+or in another tab, submitting the same text while the first analysis still
+runs is a second paid analysis (an accepted limitation — the history list
+shows the running one; re-running is also a deliberate feature).
 
 **Try again and Run again.** A failed analysis offers *Try again*
 (`/dashboard/analyzer?retry=<id>`) and a completed one **Run again · 10
@@ -666,7 +719,11 @@ string must be storable — no U+0000 or lone surrogate,
 by Zod and by database constraints); reasoning effort `low` (extraction and
 writing need little, and it keeps latency and cost down); at most 16,000
 output tokens, reasoning included; **180 s timeout per attempt**, at most 2
-attempts and 240 s in total. A retry starts only if at least
+attempts and 240 s in total. The timeout bounds the whole call, response
+body included (`withAttemptDeadline` in `lib/ai/anthropic.ts` aborts the
+request): a response that stalls ends as `TIMEOUT` — not retried, refunded,
+counted toward the failure budget — instead of hanging until `maxDuration`.
+A retry starts only if at least
 `max(45 s, the failed attempt's duration)` of the budget is left
 (`MIN_RETRY_MS`), so an analysis whose first answer took more than 120 s isn't
 retried (logged as `analyzer.retry_skipped`). The 240 s budget stays below
@@ -816,6 +873,9 @@ shared `generateValidated` + `createSettlement` blocks:
    of racing on the same base version. The current version and, for an
    outline, the brief's episode count are checked again right after the
    claim (a change meanwhile deletes the unstarted claim and refuses).
+   After that the brief can still be edited while the outline runs (an
+   accepted limitation): the version stores the brief it used, so a finished
+   outline can disagree with a brief edited meanwhile.
 3. It **deducts** the server-side cost through the credit service with the
    reference `story:{version id}`. Not enough credits → the unstarted row is
    deleted and nothing is charged.
@@ -834,7 +894,8 @@ the existing version back — no second charge or AI call. Creating a story is
 idempotent too (`stories.request_id`): a replay returns the story without
 being counted, and a new story uses one unit of the daily creation limit
 atomically before it is inserted (100 per day; the database also caps each
-user at 1,000 stories).
+user at 1,000 stories — stories can't be deleted yet, so that is a lifetime
+cap until the product owner decides on deletion, checklist §11).
 
 **Versioning and restore.** Every completed generation is a new
 `story_versions` row holding the whole story; regenerating one part copies the
@@ -1056,7 +1117,8 @@ episode route's `maxDuration` must stay above the 240 s budget and below the
 6-minute stale threshold. An edit that changes nothing is refused, and an
 episode keeps at most 100 versions — generations and edits; failed attempts
 don't count and have a separate bound of 1,000 (database triggers; free edits can't grow
-storage without bound). Line endings are normalized before limits are checked (form posts send
+storage without bound). Known limitation: reaching the failed-attempts bound
+shows the same "limit of 100 versions" message. Line endings are normalized before limits are checked (form posts send
 CRLF), here and in the Analyzer and Story Generator.
 
 **Data and access.** `episodes` has one row per scripted episode of a story
@@ -1084,12 +1146,20 @@ ownership, the `dialogue` kind).
 **Sign-up and email confirmation.** With *Confirm email* on (required in
 production), an accepted sign-up always gets the same "check your email for
 a confirmation link" answer: for a new address, an unconfirmed one, one that
-already has a confirmed account (Supabase sends nothing then), and when
-Supabase's `over_email_send_rate_limit` held the email back — so the form
-can't reveal which addresses have accounts. Supabase reports its project-wide
-hourly email budget with the same code, so while that budget is used up new
-sign-ups get the same answer and no email; the `auth.signup_failed` log line
-carries the code (size the email limits — see the checklist). Opening the
+already has a confirmed account (Supabase sends nothing then), and for every
+Supabase error that depends on the address — so the form can't reveal which
+addresses have accounts. Only errors Supabase gives before it looks for an
+account are shown (an allow-list, `signupErrorMessage` in
+`lib/auth/errors.ts`): the app's own throttle, Supabase's request limit
+(`over_request_rate_limit` or a bare 429), `weak_password`,
+`email_address_invalid`, `validation_failed`, `signup_disabled`, and the
+not-configured state. Everything else — `over_email_send_rate_limit`, a
+confirmation email that couldn't be sent or isn't allowed, an outage, an
+unknown code — gets the "check your email" answer and an error-level
+`auth.signup_failed` line with the code and `shown: false`. Supabase reports
+its project-wide hourly email budget as `over_email_send_rate_limit` too, so
+while that budget is used up (or the mailer is broken) new sign-ups get the
+same answer and no email — watch that log line (see the checklist). Opening the
 confirmation link (`?code=` or token hash) never leaves the browser signed
 in: `/auth/callback` ends the session the link created
 (`signOut({ scope: "local" })`, falling back to deleting this browser's
@@ -1106,7 +1176,11 @@ position gets "Incorrect email or password" and resets the password.
 reset link without revealing whether an account exists (every outcome shows the
 same message; only an invalid address, the app's per-client limit or
 Supabase's request limit — which counts the server's IP — is reported; the
-per-address limit is answered exactly like a sent email).
+per-address limit is answered exactly like a sent email). The per-address
+budget is counted per client + email, so nobody else can use up an address's
+budget and silently hold back its owner's reset emails; against one inbox
+being flooded from many clients, the app relies on Supabase's minimum
+interval between emails to the same address and its email budget.
 The link's target is fixed on the server (`/auth/callback?next=/reset-password`).
 The callback signs the user in with a recovery session and sets a 30-minute,
 httpOnly marker cookie holding that user's id, scoped to `/reset-password` and
@@ -1116,11 +1190,49 @@ link. That is a convenience guard, not a server-side control: the marker is
 unsigned, and Supabase itself lets any signed-in session change its password
 (`secure_password_change` is off, the Supabase default — turning on
 reauthentication is a product decision). The new password follows the signup rules;
-afterwards the user lands on the dashboard. Settings → Account links to the
+afterwards the user lands on the dashboard. The page's only other exit is
+**Cancel and sign out** (`cancelPasswordReset`: local sign-out, recovery
+marker cleared, then `/login?notice=password-reset-cancelled`); there is no
+link into the app that keeps the old password, because a reset link also
+confirms an address that wasn't confirmed yet — and that account's password
+may have been chosen by whoever registered the address first. Residual
+(accepted for now, checklist §11): only the UI exit was removed. The recovery
+session is still a full session, so typing `/dashboard` (or the logo →
+*Sign in*) keeps it with the old password, and once the 30-minute marker
+expires `/reset-password` sends the browser to `/forgot-password` without
+signing it out. Following the link confirms the address either way, so a
+pre-registered password stays valid until a new one is set, and an access
+token issued to someone else before the reset keeps working against the Data
+API until it expires (JWT expiry, 3,600 s). Settings → Account links to the
 same flow. Locally, emails appear in Inbucket at http://127.0.0.1:54324. Sign
-out ends the session on all devices; if the auth server can't be reached,
-logout deletes this browser's session cookies directly (other devices stay
-signed in until their sessions expire).
+out ends the session on all devices; if the auth server can't be reached, or
+the proxy couldn't verify the session (below), logout deletes this browser's
+session cookies directly (Supabase isn't asked, and other devices stay signed
+in until their sessions expire).
+
+**Session checks.** The proxy (`lib/supabase/proxy.ts`) verifies the
+session on every matched request — every page except static assets, and every
+protected route (`/dashboard/*`, `/billing/*`) whatever its last segment looks
+like, so a dynamic route such as `/dashboard/projects/x.png` can't skip it
+(`proxy.ts` matcher, `tests/proxy-matcher.test.ts`). Before asking Supabase it reads the session
+cookie locally (`lib/auth/stored-session.ts`): no cookie, or a session that
+isn't about to expire, is verified as usual without a rate-limit call; a
+session that expires within 93.5 s (auth-js refreshes within 90 s; the
+slack covers its later clock reading) first uses one unit of this client's
+refresh budget (`sessionRefreshPerClient`); a cookie that isn't a session at
+all counts as signed out without asking Supabase. The whole check, and `getAuthContext()`'s
+own, is bounded by 3.5 s (`AUTH_CHECK_DEADLINE_MS`, `lib/auth/deadline.ts`):
+during an Auth outage a request counts as signed out instead of waiting about
+25 s for auth-js's retries. Over budget, malformed or timed out, the request
+is passed on marked unverified (`x-auth-session-unverified`, set only by the
+proxy): pages treat it as signed out (protected ones send it to sign-in),
+nothing asks Supabase about that session again, and no cookie is deleted or
+rewritten — the next sign-in, auth link or sign-out replaces or removes all
+of the old cookie's chunks. A Server Action on a protected page still runs
+(it checks the user itself), so signing out works. A refresh Supabase
+finishes after the deadline is lost to that request; the browser's previous
+refresh token is accepted again only within Supabase's reuse interval (10 s
+by default), so a slow Auth server can sign users out.
 
 **Onboarding.** The dashboard's *Get started* card is derived from the user's
 data (`lib/onboarding.ts`, `lib/db/onboarding.ts` — bounded existence checks):
@@ -1170,7 +1282,12 @@ provider-neutral, so one can be plugged in as another sink.
   public page (`lib/analytics/pages.ts`, the exact server-side list) through
   `POST /api/analytics`
   (cookieless `fetch`, no identifiers; skipped under Global Privacy Control or
-  Do Not Track; at most 500 distinct paths per day).
+  Do Not Track; at most 500 distinct paths per day). The endpoint is
+  unauthenticated and unthrottled by design (throttling would need a client
+  identifier): anyone can inflate a page's count with scripted requests,
+  each costing one function call and one database write, so treat visits as
+  an upper bound, not a basis for decisions (product-owner decision,
+  checklist §11).
 - **Funnel** (service role, e.g. Supabase Studio):
   `select * from analytics_funnel order by day desc;` — per signup day: visits
   (page views, not unique visitors), signups, and how many of those users
@@ -1226,8 +1343,10 @@ cron prunes windows older than two days.
 | `loginPerEmail` | 10 per 10 min | Sign-in attempts per client + email |
 | `loginPerClient` | 50 per 10 min | Sign-in attempts per client |
 | `signupPerClient` | 10 per hour | Sign-ups per client |
-| `resetPerEmail` | 5 per hour | Password-reset emails per address (answered exactly like a sent email) |
+| `resetPerEmail` | 5 per hour | Password-reset emails per client + email (answered exactly like a sent email) |
 | `resetPerClient` | 20 per hour | Password-reset requests per client |
+| `callbackPerClient` | 10 per 10 min | Auth email links per client: `/auth/callback` code exchanges and signup confirmations, counted before Supabase is asked (refused: the normal "link can't be used" answer; the link stays unused) |
+| `sessionRefreshPerClient` | 30 per 5 min | Session refreshes per client, counted by the proxy only for a session cookie about to expire (over budget: signed out for that request, cookies untouched) |
 | `analyticsEvents` | 1,000 per day | Product-analytics rows stored per user (a backstop against loops; events past it are still logged, just not stored; `signup`, `checkout_completed` and `subscription_paid` are never counted or dropped) |
 
 - **AI limits** are checked before a run is claimed (and the in-flight limit
@@ -1235,7 +1354,17 @@ cron prunes windows older than two days.
   submission is never refused. Messages: `lib/ai/quota-messages.ts`.
 - **Auth throttles** (`lib/auth/throttle.ts`) run after validation and before
   Supabase is called, and count every attempt. They exist because Supabase's
-  own per-IP limits only ever see this server's IP.
+  own per-IP limits only ever see this server's IP — so without them one
+  client could use up Supabase's shared buckets (sign-ins, verifications,
+  token refreshes) for everyone. Trade-offs: sign-in is limited per client
+  and per client + email, with no global per-account cap (so nobody can lock
+  an address out), which means a distributed attacker gets 10 guesses per
+  10 minutes from each address (each IPv6 /64) they control; Supabase's
+  server-IP limit is then the only global bound. Users behind one shared
+  address (a large NAT or carrier-grade NAT) share the per-client budgets,
+  `sessionRefreshPerClient` included: at about one refresh per active
+  session per hour, 30 per 5 minutes covers roughly 360 active sessions per
+  hour behind one address — raise it if real traffic needs more.
 - **Client address:** the first `x-forwarded-for` entry, which Vercel
   overwrites; IPv6 counts per /64. On any other host the proxy in front must
   overwrite `x-forwarded-for` / `x-real-ip`, or per-client limits can be
@@ -1244,16 +1373,24 @@ cron prunes windows older than two days.
 - **Fail open:** if the limiter can't reach the database (or
   `SUPABASE_SERVICE_ROLE_KEY` is missing) the request is allowed and
   `rate_limit.unavailable` is logged — a limiter outage must not lock users
-  out. Counting running AI runs fails open the same way
+  out. The proxy's refresh-budget check also fails open when the limiter
+  doesn't answer within 1 s (`reason: "timeout"`), leaving the rest of the
+  3.5 s for Supabase. Counting running AI runs fails open the same way
   (`ai_quota.count_failed`). Refusals log `rate_limit.exceeded` /
-  `ai_quota.refused`.
+  `ai_quota.refused`. While the limiter is down, the hourly attempts and the
+  daily failure budget don't apply: refunded failing runs are then bounded
+  only by the 3-runs-in-flight cap (counted from the runs themselves) and the
+  Anthropic spend limit.
 - **Other bounds:** credits (atomic, never negative); one running change per
   story and per episode; per-user caps of 500 projects and 1,000 stories and
   100 versions per episode (database triggers); input and output size limits
   (Zod and database CHECKs); per-user cooldowns and locks on every Stripe call
   (`billing_rate_limits`, see **Billing**); signature verification on Stripe
   webhooks. Set a spend limit in the Anthropic Console as the global
-  backstop.
+  backstop. The failure budget is per account: one account can still cause
+  about 15 refunded (but provider-billed) failing runs per UTC day, a little
+  more at window edges, and free accounts multiply that — an accepted
+  residual (checklist §4, §11).
 
 ## Operations
 
@@ -1267,15 +1404,21 @@ users' scripts and other content. Errors are reduced to safe scalar fields:
 strings are capped at 300 characters with emails and key-like secrets
 (Stripe, Anthropic and Supabase keys, JWTs, bearer tokens) redacted;
 Anthropic and Stripe API errors are logged without their message (it can
-quote the request); stacks only in development. The uncaught-error caveat
+quote the request); a database error's `details` are dropped for
+integrity-constraint violations (SQLSTATE class 23) and whenever they quote
+a failing row — the code and the constraint name stay — and other `details`
+and `hint` are truncated and redacted (they can still hold up to 300
+characters of free text); stacks only in development. The uncaught-error caveat
 under **Analytics and error monitoring** applies: Next.js's own stderr output
 isn't redacted.
 
 **Startup line.** `instrumentation.ts` → `register()` logs one
 `config.status` line per server instance (`lib/ops/config-status.ts`):
 booleans, modes and counts only — Supabase public config and service-role
-key present, billing configured, Stripe key mode / expected mode / whether
-they match, webhook secret, purchasable plans, `EXPECT_BILLING_LIVE`, AI
+key present, billing configured, Stripe key mode / expected mode / where the
+expected mode comes from (`set`, `vercel_env` or `none`) / whether they
+match, webhook secret, purchasable plans, `EXPECT_BILLING_LIVE` (`invalid`
+for an unrecognised value), AI
 configured and the model id, public https app URL, cron secret, rate-limit
 salt, and the *names* of any forbidden `ANTHROPIC_*` variables. Check it after
 every deploy.
@@ -1322,9 +1465,11 @@ the credit service. Log events worth alerting on (`request.error`,
 error-level `*.generation_failed`, `ops.maintenance` at error,
 `ops.settle_stalled`, `ops.cron_not_configured`, `billing.webhook_failed`,
 `billing.mode_mismatch`, `billing.webhook_mode_mismatch`,
-`billing.customer_mode_conflict`, `rate_limit.unavailable`,
-`config.anthropic_env_overrides`, `auth.signup_failed` with
-`over_email_send_rate_limit`, …) are listed in the checklist.
+`billing.customer_mode_conflict`, `billing.expected_mode_override`,
+`billing.multiple_active_subscriptions`, `rate_limit.unavailable`,
+`config.anthropic_env_overrides`, error-level `auth.signup_failed`,
+`auth.proxy_get_claims_failed` with status 429, `auth.proxy_get_claims_timeout`,
+…) are listed in the checklist.
 
 **CI.** [`.github/pending-workflows/ci.yml`](./.github/pending-workflows/ci.yml)
 runs on pull requests and manual dispatch (never on push), with read-only
@@ -1343,7 +1488,10 @@ gh auth refresh -h github.com -s workflow
 then `git mv .github/pending-workflows/ci.yml .github/workflows/ci.yml`,
 commit and push (`tests/ops-ci-workflow.test.ts` checks the file in either
 place). Then make it a required check through branch protection on `main`
-(repository admin).
+(repository admin). Until then nothing gates `main` and Vercel deploys it on
+merge, so the completion gates (`AGENTS.md`) must be run locally before
+merging. The workflow pins actions by major tag (`actions/checkout@v5`,
+`actions/setup-node@v5`); pinning them by commit SHA is optional hardening.
 
 ## Development
 
@@ -1359,9 +1507,9 @@ Open [http://localhost:3000](http://localhost:3000).
 | `npm run dev`        | Start the dev server. |
 | `npm run lint`       | ESLint. |
 | `npm run typecheck`  | Generate Next.js route types, then `tsc --noEmit`. |
-| `npm test`           | Unit tests (Vitest): validation, redirects, auth (cookies, throttles, sessions), env, navigation, dates, release status, credit service, billing (plan resolver, credit policy, Stripe normalizers, webhook signatures/processing, test/live mode), rate limits, logger, security headers, the cron route and maintenance sweep, and the AI layer, analyzer service, Story Generator and Episode Generator (schemas, prompts, validation, quotas, paid workflow) with a fake provider — no API key. |
-| `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs every SQL suite in `scripts/db/` — RLS, privilege invariants, credits, billing, analyzer, stories, episodes, analytics, rate limits, hardening, billing mode, ops, anonymous sessions — plus the credit, billing and per-user-cap concurrency tests. A missing suite fails the run (needs PostgreSQL binaries; no Docker). |
-| `npm run test:db:docker` | Same as `test:db`, inside a `postgres:17` container (what CI runs) — use it if native `initdb` fails (e.g. macOS shared-memory or ICU problems). |
+| `npm test`           | Unit tests (Vitest): validation, redirects, auth (cookies, throttles, sessions), env, navigation, dates, release status, credit service, billing (plan resolver, credit policy, Stripe normalizers, webhook signatures/processing, test/live mode), rate limits, logger, security headers, the cron route and maintenance sweep, and the AI layer, analyzer service, Story Generator and Episode Generator (schemas, prompts, validation, quotas, paid workflow) with a fake provider — no API key. Also static guards over the source: modules that read server-side variables or hold secrets start with `import "server-only"` and no client component reaches one (`tests/server-only-boundary.test.ts`), only the allowed modules use the service-role client or key (`tests/admin-client-imports.test.ts`), and the Node/PostgreSQL versions agree (`tests/toolchain-versions.test.ts`). |
+| `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs every SQL suite in `scripts/db/` — RLS, privilege invariants, credits, billing, analyzer, stories, episodes, analytics, rate limits, hardening, billing mode, ops, anonymous sessions — plus the credit, billing and per-user-cap concurrency tests. A missing suite fails the run (needs PostgreSQL binaries; no Docker). On a server whose major isn't production's (`supabase/config.toml` `major_version`, 17) it still runs every suite but prints a WARNING before and after the result. |
+| `npm run test:db:docker` | Same as `test:db`, inside a `postgres:17` container (what the CI workflow runs; pinned by `tests/toolchain-versions.test.ts`) — the PostgreSQL 17 gate, and the fallback if native `initdb` fails (e.g. macOS shared-memory or ICU problems). |
 | `npm run test:integration` | Runs the real services against the local Supabase stack (`npx supabase start`, `.env.local`), with Stripe simulated in memory and a fake AI provider (no Stripe or AI keys needed): credits, checkout, webhooks, test/live mode, the three AI tools (refunds, quotas, concurrency, idempotency), plan changes, auth throttles, the maintenance sweep, and RLS through the Data API (cross-user access, caps, anonymous sessions). Creates and deletes its own test users. |
 | `npm run stripe:setup` | Creates/finds the Stripe products, prices and portal configuration and prints the env vars. Test mode by default; `-- --live` for live mode (see **Live mode**). |
 | `npm run build`      | Production build. |
@@ -1414,6 +1562,11 @@ rollback considerations — is in
    - *Preview:* a separate (staging) Supabase project, test-mode Stripe values
      with `STRIPE_EXPECTED_MODE=test`, and no or a separately capped Anthropic
      key — never the production service-role key or a live Stripe key.
+   - Set `STRIPE_EXPECTED_MODE` explicitly in each scope rather than for "All
+     Environments": unset, it follows `VERCEL_ENV`, but an explicit `test`
+     copied into Production wins (only a `billing.expected_mode_override`
+     warning) — only `EXPECT_BILLING_LIVE` (`true` needs a live key, `false`
+     refuses open plans) then fails the build.
    - Mark secrets **Sensitive**. `NEXT_PUBLIC_*` values are inlined at build
      time and `/` is prerendered with the billing state, so **redeploy after
      any change**. Keep "Automatically expose System Environment Variables"
@@ -1430,15 +1583,19 @@ rollback considerations — is in
    every subdomain of the serving host, so they must all be HTTPS. The CSP
    blocks the Vercel toolbar on Previews. Session cookies are `HttpOnly`,
    `SameSite=Lax` and `Secure` on Vercel.
-7. Apply the migrations to the production project (`npm run db:push`) before
-   (or right after) the first deploy — once the project holds data, only
-   after checking that a recent backup exists (see **Database migrations**).
-8. Deploy. Then set the Supabase **Site URL** to your production URL and add
-   `https://<your-domain>/auth/callback?**` to **Redirect URLs**, configure
-   SMTP (see **Supabase setup**), and confirm `/api/cron/maintenance` is
-   listed under Vercel → Settings → Cron Jobs. Check the `config.status` log
-   line. The live Stripe webhook endpoint comes with the billing launch (see
-   **Live mode**).
+7. Apply the migrations to the production project (`npm run db:push`)
+   before the first deploy — the deployed code needs the schema — and, once
+   the project holds data, only after checking that a recent backup exists.
+   Later deploys follow the same order: migration first, then the code that
+   needs it (see **Database migrations**).
+8. Before deploying, configure the production Supabase project's Auth: set
+   the **Site URL** to your production URL, add
+   `https://<your-domain>/auth/callback?**` to **Redirect URLs**, and
+   configure SMTP (see **Supabase setup**, checklist §2.3–§2.4) — otherwise
+   confirmation and reset links fall back to the default Site URL.
+9. Deploy. Confirm `/api/cron/maintenance` is listed under Vercel → Settings
+   → Cron Jobs and check the `config.status` log line. The live Stripe
+   webhook endpoint comes with the billing launch (see **Live mode**).
 
 **Backups and rollback.** Which backups exist (daily backups, retention,
 point-in-time recovery) depends on the Supabase plan and add-ons — verify
@@ -1543,8 +1700,13 @@ vercel.json             Cron schedule for /api/cron/maintenance
   refund-on-failure with a stable reference. Clients never pick the model,
   tokens or cost.
 - **Abuse limits** are server-side counters (`lib/rate-limit`) that fail
-  open; credits, database caps and one-run-at-a-time rules bound the paid
-  paths even then.
+  open; credits, database caps and one-run-at-a-time rules still bound what
+  users are charged, and the in-flight cap and the Anthropic spend limit
+  bound refunded failing runs (see **Rate limits and abuse controls**).
+- **Session checks** never wait on Supabase Auth longer than 3.5 s (proxy and
+  `getAuthContext()`); a request whose session couldn't be verified counts as
+  signed out and its cookies are left alone (see **Accounts → Session
+  checks**).
 - **Logs** are structured JSON without secrets or user content
   (`lib/logger.ts`); interrupted runs are settled by the maintenance cron as
   well as on the user's next visit.
@@ -1646,6 +1808,14 @@ shadcn/ui; Supabase SSR auth (sign-up, login, logout, email callback);
 - Story page: "Write script" / "Open script" on every outline row, "Regenerate outline entry", and an "Episode scripts" list for scripts the outline on screen doesn't reach
 - "Not enough credits" messages on the AI pages end with a server-computed next step (`CreditTopUpHint`); a low-balance note on the dashboard's Credits card
 - Copy: notices when Create & generate is refused, the project delete dialog (analyses, stories and scripts are kept), "Draft" stories on the dashboard and project pages, the episode version history, "Rewrite one scene's dialogue" on the public tool page and pricing; page-header actions wrap below the title
+
+**M9 completion pass** (after the M5–M7 finishing pass; still not deployed):
+
+- Auth: sign-up shows only address-independent errors (an allow-list); reset budget per client + email; per-client budgets for auth email links and for session refreshes, counted before Supabase is asked; malformed session cookies signed out without Supabase; a 3.5 s bound on every session check; the reset page itself offers only a new password or "Cancel and sign out" (the recovery session is still a full session: the logo → sign in, or a typed URL, keeps the old password — accepted residual)
+- Billing and configuration: `STRIPE_EXPECTED_MODE` defaults from `VERCEL_ENV` when unset (and warns when an explicit value overrides it); `EXPECT_BILLING_LIVE=true` requires a live key; strict parsing of `EXPECT_BILLING_LIVE` and `REQUIRE_PUBLIC_APP_URL`; `NEXT_PUBLIC_APP_URL` must be exactly a canonical public origin; a Stripe API error's message is no longer stored with a failed webhook event or logged
+- AI and logging: the per-attempt timeout covers the response body; generation logs carry run and user ids, the failed line provider diagnostics; database errors no longer log a refused row's values
+- Guards: tests for the server-only boundary, the service-role allow-list and the Node/PostgreSQL versions; SQL self-checks for the harness's default privileges, a read allow-list for `authenticated`, exact index definitions; retrying "New story" with the other button reuses its request id
+- Docs: deploy ordering and migration naming rules, the restore runbook for Stripe customer mappings, new alerts, accepted limitations and product-owner decisions (checklist §9–§11)
 
 ## Future milestones
 

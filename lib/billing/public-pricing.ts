@@ -1,6 +1,6 @@
 import "server-only";
 
-import { getStripeModeProblem, isBillingConfigured } from "@/lib/billing/config";
+import { getExpectBillingLive, getStripeKeyMode, getStripeModeProblem, isBillingConfigured } from "@/lib/billing/config";
 import { purchasablePlanKeys } from "@/lib/billing/plans";
 import { formatPlanAllowance } from "@/lib/config/credits";
 import { PLANS, formatPlanPrice, isPaidPlanId, type PlanId } from "@/lib/config/plans";
@@ -33,15 +33,22 @@ export function getPublicPricing(): PublicPricing {
   const purchasable = new Set<string>(isBillingConfigured() ? purchasablePlanKeys() : []);
   const billingLive = purchasable.size > 0;
 
-  // Optional deploy guard: fail the build if billing isn't in the expected
-  // state, or if the Stripe key is of the wrong mode for this deployment
-  // (STRIPE_EXPECTED_MODE) — even while paid plans are meant to stay closed.
-  const expected = process.env.EXPECT_BILLING_LIVE;
-  if (expected === "true" || expected === "false") {
+  // Optional deploy guard (EXPECT_BILLING_LIVE, see getExpectBillingLive):
+  // fail the build if billing isn't in the expected state, if the Stripe key
+  // is of the wrong mode for this deployment (getExpectedStripeMode) — even
+  // while paid plans are meant to stay closed — or if paid plans are open
+  // without a live key. An unrecognised value fails too: a typo must not
+  // switch the guard off.
+  const expected = getExpectBillingLive();
+  if (expected === "invalid") throw new Error("EXPECT_BILLING_LIVE must be true or false (or unset).");
+  if (expected !== null) {
     const modeProblem = getStripeModeProblem();
     if (modeProblem) throw new Error(`EXPECT_BILLING_LIVE=${expected}: ${modeProblem}.`);
-    if ((expected === "true") !== billingLive) {
+    if (expected !== billingLive) {
       throw new Error(`EXPECT_BILLING_LIVE=${expected} but paid plans are ${billingLive ? "open" : "not open"}.`);
+    }
+    if (expected && getStripeKeyMode() !== "live") {
+      throw new Error("EXPECT_BILLING_LIVE=true but STRIPE_SECRET_KEY is not a live-mode key: paid plans would take test payments.");
     }
   }
 

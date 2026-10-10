@@ -226,6 +226,55 @@ describe("signup throttle", () => {
     expect(mocks.redirect).not.toHaveBeenCalled();
   });
 
+  // An allow-list: errors Supabase gives only for an address without a
+  // confirmed account (a confirmed one is answered like a new signup and sent
+  // nothing) must look exactly like a sent confirmation, or the form would
+  // enumerate accounts.
+  it.each([
+    ["unexpected_failure", 500], // "Error sending confirmation email" (SMTP outage)
+    ["email_address_not_authorized", 400], // built-in mailer: recipient not allowed
+    ["hook_timeout", 422], // Send Email hook
+    ["hook_payload_invalid_content_type", 500],
+    ["user_already_exists", 422], // "Confirm email" off
+    ["email_exists", 422],
+    [undefined, 500],
+    ["some_future_code", 400],
+    ["over_email_send_rate_limit", 429],
+  ])("answers Supabase's %s (%s) exactly like a sent confirmation, and logs it as an error", async (code, status) => {
+    const sent = await signup(idle, credentials());
+    vi.clearAllMocks();
+
+    mocks.signUp.mockResolvedValue({ data: { user: null, session: null }, error: authError(code, status) });
+    const answer = await signup(idle, credentials());
+    expect(answer).toEqual(sent);
+    expect(JSON.stringify(answer)).not.toContain("provider detail");
+    expect(mocks.initializeCredits).not.toHaveBeenCalled();
+    expect(mocks.track).not.toHaveBeenCalled();
+    expect(mocks.redirect).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith("auth.signup_failed", { code, status, shown: false });
+  });
+
+  it.each([
+    ["over_request_rate_limit", 429, AUTH_MESSAGES.SIGNUP_RATE_LIMITED],
+    [undefined, 429, AUTH_MESSAGES.SIGNUP_RATE_LIMITED],
+    ["weak_password", 422, AUTH_MESSAGES.WEAK_PASSWORD],
+    ["email_address_invalid", 400, AUTH_MESSAGES.INVALID_EMAIL],
+    ["validation_failed", 400, AUTH_MESSAGES.INVALID_SIGNUP],
+    ["signup_disabled", 422, AUTH_MESSAGES.SIGNUP_DISABLED],
+  ])("shows %s (%s), which is the same for every address", async (code, status, message) => {
+    mocks.signUp.mockResolvedValue({ data: { user: null, session: null }, error: authError(code, status) });
+    expect(await signup(idle, credentials())).toEqual({ status: "error", message, values: { email: "writer@example.com" } });
+    expect(logger.warn).toHaveBeenCalledWith("auth.signup_failed", { code, status, shown: true });
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("only ever shows messages that don't depend on the address", () => {
+    const shown = [AUTH_MESSAGES.SIGNUP_RATE_LIMITED, AUTH_MESSAGES.WEAK_PASSWORD, AUTH_MESSAGES.INVALID_EMAIL, AUTH_MESSAGES.INVALID_SIGNUP, AUTH_MESSAGES.SIGNUP_DISABLED];
+    for (const message of shown) expect(message).not.toMatch(/account|exists|registered|confirm/i);
+    expect(signupErrorMessage({ code: "user_already_exists", status: 422 })).toBeNull();
+    expect(signupErrorMessage({ code: "unexpected_failure", status: 500 })).toBeNull();
+  });
+
   it("answers a confirmed address (Supabase's obfuscated user) exactly like a sent confirmation", async () => {
     const sent = await signup(idle, credentials());
     mocks.signUp.mockResolvedValue({ data: { user: { id: USER, identities: [] }, session: null }, error: null });
@@ -239,6 +288,15 @@ describe("signup throttle", () => {
 });
 
 describe("auth error messages", () => {
+  it.each([
+    ["invalid_credentials", 400, AUTH_MESSAGES.INVALID_CREDENTIALS],
+    ["email_not_confirmed", 400, AUTH_MESSAGES.EMAIL_NOT_CONFIRMED],
+    ["user_already_exists", 422, ERROR_MESSAGES.DATABASE],
+    ["unexpected_failure", 500, ERROR_MESSAGES.DATABASE],
+  ])("maps the sign-in error %s (%i) to its message, and anything else to the generic one", (code, status, message) => {
+    expect(loginErrorMessage({ code, status })).toBe(message);
+  });
+
   it("never say whether an account exists when rate limited", () => {
     for (const map of [loginErrorMessage, signupErrorMessage]) {
       const limited = map({ code: "over_request_rate_limit", status: 429 });

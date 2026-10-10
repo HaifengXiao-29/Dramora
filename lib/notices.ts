@@ -22,6 +22,9 @@ export const NOTICES = {
   // Shown inline on the sign-in page (app/(auth)/login/page.tsx) after
   // /auth/callback confirms an email: confirming never signs the browser in.
   "email-confirmed": "Your email is confirmed. Sign in to continue.",
+  // Also inline on the sign-in page: the reset page's Cancel signs out.
+  "password-reset-cancelled":
+    "Password reset cancelled, and you're signed out. Sign in with your password, or request a new reset link.",
 } as const;
 
 export type NoticeCode = keyof typeof NOTICES;

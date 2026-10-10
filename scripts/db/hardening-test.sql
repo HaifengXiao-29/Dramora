@@ -396,50 +396,91 @@ reset role;
 
 
 -- ------------------------------------------------------------------ indexes
+-- Each index exactly as the migration defines it (a refactor that recreates
+-- one under the same name with other columns must fail here), valid, and
+-- used the way it's meant to be.
 do $$
 declare
+  expected record;
+  actual text;
+begin
+  for expected in
+    select * from (values
+      ('story_versions_base_version_idx',
+       'CREATE INDEX story_versions_base_version_idx ON public.story_versions USING btree (base_version_id) WHERE (base_version_id IS NOT NULL)'),
+      ('episode_versions_base_version_idx',
+       'CREATE INDEX episode_versions_base_version_idx ON public.episode_versions USING btree (base_version_id) WHERE (base_version_id IS NOT NULL)'),
+      ('episode_versions_story_version_idx',
+       'CREATE INDEX episode_versions_story_version_idx ON public.episode_versions USING btree (story_version_id) WHERE (story_version_id IS NOT NULL)'),
+      ('stories_user_created_idx',
+       'CREATE INDEX stories_user_created_idx ON public.stories USING btree (user_id, created_at DESC, id DESC)')
+    ) v (name, def)
+  loop
+    actual := pg_get_indexdef(to_regclass('public.' || expected.name));
+    if actual is distinct from expected.def then
+      raise exception 'FAIL index %: expected "%", got "%"', expected.name, expected.def, coalesce(actual, 'no such index');
+    end if;
+    if not (select indisvalid and indisready from pg_index where indexrelid = ('public.' || expected.name)::regclass) then
+      raise exception 'FAIL index % is not valid', expected.name;
+    end if;
+  end loop;
+  raise notice 'PASS the four indexes have their intended definitions';
+end $$;
+
+-- `plan_of(query)`: the whole EXPLAIN (costs off) text of a query.
+create function pg_temp.plan_of(query text)
+returns text
+language plpgsql
+as $$
+declare
+  line text;
+  plan text := '';
+begin
+  for line in execute 'explain (costs off) ' || query loop
+    plan := plan || line || E'\n';
+  end loop;
+  return plan;
+end;
+$$;
+
+do $$
+declare
+  lookup record;
   plan text;
 begin
-  assert (select count(*) from pg_indexes where schemaname = 'public' and indexname in (
-           'story_versions_base_version_idx', 'episode_versions_base_version_idx',
-           'episode_versions_story_version_idx', 'stories_user_created_idx')) = 4,
-    'the four indexes exist';
-
+  -- The lookups the ON DELETE SET NULL keys run when a version is deleted: an
+  -- index condition on the key itself (not a full index scan with a filter).
   set local enable_seqscan = off;
   set local enable_bitmapscan = off;
-  -- The lookups the ON DELETE SET NULL keys run when a version is deleted.
-  for plan in execute $e$ explain (costs off)
-    select 1 from public.story_versions where base_version_id = 'b0000000-0000-4000-8000-00000000f5b1' $e$ loop
-    exit when plan like '%story_versions_base_version_idx%';
+  for lookup in
+    select * from (values
+      ('story_versions', 'base_version_id', 'story_versions_base_version_idx'),
+      ('episode_versions', 'base_version_id', 'episode_versions_base_version_idx'),
+      ('episode_versions', 'story_version_id', 'episode_versions_story_version_idx')
+    ) v (tbl, col, idx)
+  loop
+    plan := pg_temp.plan_of(format(
+      'select 1 from public.%I where %I = %L', lookup.tbl, lookup.col, 'b0000000-0000-4000-8000-00000000f5b1'));
+    if plan !~ ('Index (Only )?Scan using ' || lookup.idx || ' ') or plan !~ ('Index Cond: \(' || lookup.col || ' = ') then
+      raise exception 'FAIL %.% lookups don''t use % on the key: %', lookup.tbl, lookup.col, lookup.idx, plan;
+    end if;
   end loop;
-  assert plan like '%story_versions_base_version_idx%', 'story_versions.base_version_id lookups use the index';
-  for plan in execute $e$ explain (costs off)
-    select 1 from public.episode_versions where base_version_id = 'b0000000-0000-4000-8000-00000000f5b1' $e$ loop
-    exit when plan like '%episode_versions_base_version_idx%';
-  end loop;
-  assert plan like '%episode_versions_base_version_idx%', 'episode_versions.base_version_id lookups use the index';
-  for plan in execute $e$ explain (costs off)
-    select 1 from public.episode_versions where story_version_id = 'b0000000-0000-4000-8000-00000000f5b1' $e$ loop
-    exit when plan like '%episode_versions_story_version_idx%';
-  end loop;
-  assert plan like '%episode_versions_story_version_idx%', 'episode_versions.story_version_id lookups use the index';
 
-  -- The stories list: newest first, (created_at, id) cursor, no sort.
-  set local enable_sort = off;
-  for plan in execute $e$
-    explain (costs off)
+  -- The stories list: one user's newest first, with the (created_at, id)
+  -- cursor, read in index order. Sorting stays enabled, so a plan that needs
+  -- a Sort (an index without the created_at, id order) fails.
+  plan := pg_temp.plan_of($e$
     select id from public.stories
      where user_id = 'a1a1a1a1-0000-4000-8000-000000000001'
        and (created_at < now() or (created_at = now() and id < 'ffffffff-ffff-4fff-bfff-ffffffffffff'))
      order by created_at desc, id desc
      limit 21
-  $e$ loop
-    exit when plan like '%stories_user_created_idx%';
-  end loop;
-  assert plan like '%stories_user_created_idx%', 'the stories list reads stories_user_created_idx';
+  $e$);
+  if plan !~ 'Index (Only )?Scan using stories_user_created_idx ' or plan !~ 'Index Cond: \(+user_id = ' or plan ~ 'Sort' then
+    raise exception 'FAIL the stories list isn''t read in stories_user_created_idx order: %', plan;
+  end if;
   reset enable_seqscan;
   reset enable_bitmapscan;
-  reset enable_sort;
   raise notice 'PASS foreign-key lookups and the stories list are served by indexes';
 end $$;
 

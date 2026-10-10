@@ -76,14 +76,55 @@ describe("serializeError", () => {
 
   it("keeps PostgREST diagnostics of plain error objects, bounded", () => {
     const serialized = serializeError({
-      message: "new row violates check constraint",
-      code: "23514",
-      details: `Failing row contains (${"x".repeat(1000)})`,
+      message: "Could not find the function public.claim_story_version in the schema cache",
+      code: "PGRST202",
+      details: `Searched for the function public.claim_story_version with parameters ${"p_x, ".repeat(200)}`,
       hint: null,
     });
-    expect(serialized).toMatchObject({ message: "new row violates check constraint", code: "23514" });
+    expect(serialized).toMatchObject({ message: "Could not find the function public.claim_story_version in the schema cache", code: "PGRST202" });
     expect((serialized.details as string).length).toBe(300);
     expect(serialized).not.toHaveProperty("hint");
+  });
+
+  // What PostgREST returns for a refused write: the details quote the row (or key) it refused.
+  const SCRIPT = "JANE kisses BOB at the lighthouse";
+  it.each([
+    ["23514", 'new row for relation "story_versions" violates check constraint "story_versions_content_size"', `Failing row contains (6a1b, ${SCRIPT}, jane@example.com).`],
+    ["23502", 'null value in column "title" of relation "projects" violates not-null constraint', `Failing row contains (6a1b, null, ${SCRIPT}).`],
+    ["23505", 'duplicate key value violates unique constraint "profiles_email_key"', `Key (email)=(jane@example.com) already exists: ${SCRIPT}`],
+    ["23503", 'insert or update on table "episodes" violates foreign key constraint "episodes_story_id_fkey"', `Key (story_id)=(${SCRIPT}) is not present in table "stories".`],
+    ["23P01", 'conflicting key value violates exclusion constraint "no_overlap"', `Key (span)=(${SCRIPT}) conflicts with existing key.`],
+  ])("drops the details of a row a %s constraint refused, keeping the code and the constraint (in the message)", (code, message, details) => {
+    const serialized = serializeError({ message, code, details, hint: null });
+
+    expect(serialized).toEqual({ message, code });
+    expect(JSON.stringify(serialized)).not.toContain("JANE");
+  });
+
+  it("drops details that quote a failing row whatever the code, also in a cause and on the printed line", () => {
+    const refused = { message: "check failed", code: "P0001", details: `Failing row contains (${SCRIPT}).` };
+    expect(serializeError(refused)).toEqual({ message: "check failed", code: "P0001" });
+
+    logger.error("stories.save_failed", { versionId: "v1", error: new Error("stories repository markCompleted failed", { cause: refused }) });
+    const line = printed("error");
+    expect(line).toMatchObject({ versionId: "v1", error: { message: "stories repository markCompleted failed", cause: { code: "P0001" } } });
+    expect(JSON.stringify(line)).not.toContain("JANE");
+  });
+
+  it("redacts emails and key-like secrets in the details and hint it keeps", () => {
+    const serialized = serializeError({
+      message: "JWT expired",
+      code: "PGRST301",
+      details: "token for jane@example.com: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature",
+      hint: "Ask writer@example.com or use sb_secret_abcdef123456 / sk_live_51Habc",
+    });
+
+    expect(serialized).toEqual({
+      message: "JWT expired",
+      code: "PGRST301",
+      details: "token for [email]: [redacted]",
+      hint: "Ask [email] or use [redacted] / [redacted]",
+    });
   });
 
   it("adds Stripe's HTTP status, error type and request id but never its message, raw payload or headers", () => {

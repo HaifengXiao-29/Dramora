@@ -5,8 +5,9 @@
 --
 --   * every table has RLS enabled; every view is security_invoker
 --   * anon has no privilege on any relation, sequence or function
---   * authenticated can read exactly the intended tables, never the internal
---     columns, and can write exactly the intended columns (enumerated below)
+--   * authenticated can read exactly the intended tables and columns, never
+--     the internal ones, and can write exactly the intended columns
+--     (enumerated below)
 --   * every table authenticated can access denies anonymous sessions
 --     (restrictive is_anonymous guard)
 --   * no API role has any privilege on a sequence, or USAGE on `private`
@@ -14,6 +15,10 @@
 --     search_path (SECURITY DEFINER ones to '')
 --   * service_role holds, by explicit grant, the privileges the server needs
 --     (scripts/db/auth-stub.sql gives it no default privileges)
+--
+-- First, a self-check of the harness: these invariants only catch a missing
+-- revoke or grant because scripts/db/auth-stub.sql models Supabase's default
+-- privileges, so the suite proves that it still does.
 --
 -- Read-only; runs in a rolled-back transaction.
 
@@ -37,6 +42,74 @@ begin
   raise notice 'PASS %', label;
 end;
 $$;
+
+
+-- ------------------------------------------------------- harness self-check --
+
+-- On hosted Supabase, every table, sequence and function `postgres` creates in
+-- public is granted to anon and authenticated by default; scripts/db/auth-stub.sql
+-- reproduces that (and deliberately gives service_role nothing, as a project
+-- with "Default privileges for new entities" off does). If the stub stopped
+-- doing either, the checks below would pass vacuously: a migration that forgets
+-- a revoke (or a service_role grant) would go unnoticed here and ship. Objects
+-- created as postgres must therefore get exactly those defaults. Functions are
+-- checked by explicit grantee, since PUBLIC holds EXECUTE on them anyway. On
+-- PostgreSQL 17+ ALL on a table includes MAINTAIN (checked below too).
+do $$
+declare
+  table_privs text[] := array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']
+    || case when current_setting('server_version_num')::int >= 170000 then array['MAINTAIN'] else array[]::text[] end;
+  problems text;
+begin
+  if current_user <> 'postgres' then
+    raise exception 'FAIL the suite must run as postgres (it runs as %)', current_user;
+  end if;
+  create table public.zz_harness_default_privileges (id int);
+  create sequence public.zz_harness_default_privileges_seq;
+  create function public.zz_harness_default_privileges_fn() returns int language sql as 'select 1';
+
+  select string_agg(v, ', ' order by v) into problems from (
+    select r.rol || ' lacks ' || p.priv || ' on a new table'
+      from unnest(array['anon', 'authenticated']) r (rol), unnest(table_privs) p (priv)
+     where not has_table_privilege(r.rol, 'public.zz_harness_default_privileges', p.priv)
+    union all
+    select r.rol || ' lacks ' || p.priv || ' on a new sequence'
+      from unnest(array['anon', 'authenticated']) r (rol), unnest(array['USAGE', 'SELECT', 'UPDATE']) p (priv)
+     where not has_sequence_privilege(r.rol, 'public.zz_harness_default_privileges_seq', p.priv)
+    union all
+    select r.rol || ' lacks EXECUTE on a new function'
+      from unnest(array['anon', 'authenticated']) r (rol)
+     where not exists (
+       select 1 from pg_proc f, aclexplode(f.proacl) a
+        where f.oid = 'public.zz_harness_default_privileges_fn()'::regprocedure
+          and a.grantee = r.rol::regrole and a.privilege_type = 'EXECUTE'
+     )
+    union all
+    select 'service_role gets ' || p.priv || ' on a new table by default'
+      from unnest(table_privs) p (priv)
+     where has_table_privilege('service_role', 'public.zz_harness_default_privileges', p.priv)
+    union all
+    select 'service_role gets ' || p.priv || ' on a new sequence by default'
+      from unnest(array['USAGE', 'SELECT', 'UPDATE']) p (priv)
+     where has_sequence_privilege('service_role', 'public.zz_harness_default_privileges_seq', p.priv)
+    union all
+    select 'service_role gets EXECUTE on a new function by default'
+     where exists (
+       select 1 from pg_proc f, aclexplode(f.proacl) a
+        where f.oid = 'public.zz_harness_default_privileges_fn()'::regprocedure
+          and a.grantee = 'service_role'::regrole
+     )
+  ) q (v);
+
+  drop function public.zz_harness_default_privileges_fn();
+  drop sequence public.zz_harness_default_privileges_seq;
+  drop table public.zz_harness_default_privileges;
+
+  if problems is not null then
+    raise exception 'FAIL harness does not model Supabase default privileges (scripts/db/auth-stub.sql): %', problems;
+  end if;
+  raise notice 'PASS the harness models Supabase default privileges for new tables, sequences and functions';
+end $$;
 
 
 -- ------------------------------------------------------------ RLS and views --
@@ -98,8 +171,58 @@ select pg_temp.expect_none('authenticated can read exactly the intended tables',
   (select 'missing ' || tbl from intended except select 'missing ' || tbl from actual)
 $q$) \g /dev/null
 
+-- Every column a signed-in user may read (RLS then limits the rows). Compared
+-- in both directions, like the writes below: a column a migration adds to a
+-- table with table-level SELECT (profiles, projects, credit_balances) is
+-- readable by its owner at once, so it fails here until it's listed — or
+-- revoked, when it's server-side data.
+select pg_temp.expect_none('authenticated can read exactly the intended columns', $q$
+  with actual as (
+    select c.relname::text as tbl, a.attname::text as col
+      from pg_class c
+      join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+     where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'f')
+       and has_column_privilege('authenticated', c.oid, a.attnum, 'SELECT')
+  ),
+  intended (tbl, col) as (
+    select t.tbl, unnest(t.cols)
+      from (values
+        ('profiles', array['id', 'email', 'display_name', 'avatar_url', 'created_at', 'updated_at']),
+        ('projects', array['id', 'user_id', 'name', 'description', 'genre', 'status', 'created_at', 'updated_at']),
+        ('credit_balances', array['id', 'user_id', 'balance', 'lifetime_credits', 'created_at', 'updated_at']),
+        ('credit_transactions', array['id', 'seq', 'user_id', 'amount', 'balance_after', 'type', 'description',
+                                      'created_at']),
+        ('subscriptions', array['id', 'user_id', 'plan_key', 'status', 'current_period_start', 'current_period_end',
+                                'cancel_at_period_end', 'cancel_at', 'canceled_at', 'ended_at', 'scheduled_plan_key',
+                                'scheduled_change_at', 'created_at', 'updated_at', 'livemode']),
+        ('drama_analyses', array['id', 'user_id', 'project_id', 'title', 'source_kind', 'genre', 'source_text',
+                                 'source_preview', 'source_chars', 'status', 'analysis', 'error_code', 'credits_charged',
+                                 'credits_refunded', 'created_at', 'updated_at', 'completed_at']),
+        ('stories', array['id', 'user_id', 'project_id', 'source_analysis_id', 'request_id', 'title', 'premise', 'genre',
+                          'tone', 'target_audience', 'platform', 'episode_count', 'episode_length_seconds',
+                          'premise_preview', 'current_version_id', 'created_at', 'updated_at']),
+        ('story_versions', array['id', 'story_id', 'user_id', 'kind', 'target', 'base_version_id', 'version_number',
+                                 'status', 'brief', 'direction', 'content', 'error_code', 'credits_charged',
+                                 'credits_refunded', 'created_at', 'updated_at', 'completed_at']),
+        ('episodes', array['id', 'user_id', 'story_id', 'episode_number', 'current_version_id', 'created_at',
+                           'updated_at']),
+        ('episode_versions', array['id', 'episode_id', 'user_id', 'kind', 'target', 'base_version_id', 'story_version_id',
+                                   'version_number', 'status', 'direction', 'content', 'script_text', 'error_code',
+                                   'credits_charged', 'credits_refunded', 'created_at', 'updated_at', 'completed_at'])
+      ) t (tbl, cols)
+  )
+  (select 'unexpected ' || tbl || '.' || col from actual
+   except
+   select 'unexpected ' || tbl || '.' || col from intended)
+  union all
+  (select 'missing ' || tbl || '.' || col from intended
+   except
+   select 'missing ' || tbl || '.' || col from actual)
+$q$) \g /dev/null
+
 -- Internal identifiers, idempotency keys, Stripe ids and model telemetry stay
--- server-side even on the user's own rows.
+-- server-side even on the user's own rows (named here so they can't simply be
+-- added to the list above).
 select pg_temp.expect_none('authenticated cannot read internal columns', $q$
   with hidden (tbl, col) as (values
     ('credit_transactions', 'reference_id'), ('credit_transactions', 'metadata'),

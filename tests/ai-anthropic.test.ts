@@ -78,7 +78,8 @@ describe("createAnthropicProvider", () => {
       output_config: { format: { type: "json_schema" } },
     });
     // No SDK retries: the calling service owns retries and the time budget.
-    expect(options).toEqual({ timeout: 75_000, maxRetries: 0 });
+    // `timeout` bounds the wait for the headers; the signal bounds the whole call (body included).
+    expect(options).toEqual({ timeout: 75_000, maxRetries: 0, signal: expect.any(AbortSignal) });
 
     const schema = body.output_config.format.schema;
     expect(schema).toMatchObject({ type: "object" });
@@ -237,6 +238,32 @@ describe("createAnthropicProvider", () => {
     expect(error.details).toEqual({ status: 529 });
   });
 
+  it("aborts a call still running at its timeout, and reports it as TIMEOUT (not UNAVAILABLE)", async () => {
+    create.mockImplementation(
+      (_body: unknown, options: { signal: AbortSignal }) =>
+        // As the SDK surfaces it when the abort hits while the body is read: a plain AbortError.
+        new Promise((_resolve, reject) => {
+          options.signal.addEventListener("abort", () => reject(new DOMException("This operation was aborted", "AbortError")), { once: true });
+        }),
+    );
+
+    const error = await expectAIError(provider().generateStructured(request({ timeoutMs: 20 })), "TIMEOUT");
+
+    const { signal } = create.mock.calls[0][1] as { signal: AbortSignal };
+    expect(signal.aborted).toBe(true);
+    expect(error.message).toBe("The AI request timed out.");
+    expect(error.cause).toBeInstanceOf(DOMException);
+    expect(error.usage).toBeUndefined();
+  });
+
+  it("leaves a call that answered in time alone (its deadline is cleared)", async () => {
+    await provider().generateStructured(request({ timeoutMs: 20 }));
+
+    const { signal } = create.mock.calls[0][1] as { signal: AbortSignal };
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(signal.aborted).toBe(false);
+  });
+
   it("passes AIErrors through unchanged", async () => {
     const original = new AIError("REFUSED", "already mapped");
     create.mockRejectedValue(original);
@@ -290,6 +317,76 @@ describe("createAnthropicClient", () => {
     expect(calls[0].headers.get("authorization")).toBeNull();
     // ANTHROPIC_LOG=debug would print request bodies (users' scripts); nothing is logged.
     for (const spy of consoleSpies) expect(JSON.stringify(spy.mock.calls)).not.toContain("USER-SCRIPT-CONTENT");
+  });
+
+  /**
+   * A fetch whose response stalls — before the headers, or after them in the
+   * middle of the body. `honoursAbort`: like a real fetch, it fails (or errors
+   * the body) once its signal aborts; otherwise it ignores the abort.
+   */
+  function stallingFetch(phase: "headers" | "body", honoursAbort: boolean) {
+    const signals: AbortSignal[] = [];
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const signal = init?.signal as AbortSignal;
+      signals.push(signal);
+      const onAbort = (fail: (reason: unknown) => void) => {
+        if (honoursAbort) signal.addEventListener("abort", () => fail(signal.reason), { once: true });
+      };
+      if (phase === "headers") return new Promise<Response>((_resolve, reject) => onAbort(reject));
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"id":"msg_test","type":"message","content":['));
+          onAbort((reason) => controller.error(reason));
+        },
+      });
+      return new Response(body, { status: 200, headers: { "content-type": "application/json", "request-id": "req_stalled" } });
+    });
+    return { fetchImpl: fetchImpl as unknown as typeof fetch, signals };
+  }
+
+  it.each([
+    // The headers came: the request id they carried is kept, to look the stalled call up with the provider.
+    ["mid-body, after the headers", "body", true, { requestId: "req_stalled" }],
+    ["mid-body, with a fetch that ignores the abort", "body", false, { requestId: "req_stalled" }],
+    ["before the headers", "headers", true, undefined],
+    ["before the headers, with a fetch that ignores the abort", "headers", false, undefined],
+  ] as const)(
+    "ends a call whose response stalls %s with TIMEOUT at its timeout, and cancels the request",
+    async (_label, phase, honoursAbort, details) => {
+      const { fetchImpl, signals } = stallingFetch(phase, honoursAbort);
+      const anthropic = createAnthropicProvider(config, createAnthropicClient(config, { fetch: fetchImpl }));
+      const started = performance.now();
+
+      const error = await expectAIError(anthropic.generateStructured(request({ timeoutMs: 100 })), "TIMEOUT");
+
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(signals[0].aborted).toBe(true);
+      expect(error.details).toEqual(details);
+      // No complete answer arrived: nothing is known about usage.
+      expect(error.usage).toBeUndefined();
+    },
+    // Unbounded, a stalled body would hang until the route's maxDuration.
+    2_000,
+  );
+
+  it("keeps the request id of a response whose connection drops mid-body (the error itself carries none)", async () => {
+    const fetchImpl = vi.fn(async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"id":"msg_test","type":"message","content":['));
+          controller.error(new TypeError("terminated"));
+        },
+      });
+      return new Response(body, { status: 200, headers: { "content-type": "application/json", "request-id": "req_dropped" } });
+    });
+    const anthropic = createAnthropicProvider(config, createAnthropicClient(config, { fetch: fetchImpl as unknown as typeof fetch }));
+
+    const error = await expectAIError(anthropic.generateStructured(request({ timeoutMs: 1_000 })), "UNAVAILABLE");
+
+    expect(error.cause).toBeInstanceOf(TypeError);
+    expect(error.details).toEqual({ requestId: "req_dropped" });
+    expect(error.usage).toBeUndefined();
   });
 
   it("reads the request id of a refused answer from the response", async () => {

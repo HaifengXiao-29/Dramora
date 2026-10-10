@@ -374,12 +374,14 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
         validate: plan.validate,
         now: deps.now,
         logPrefix: "episodes",
+        logContext: { versionId, userId: request.userId },
       });
     } catch (error) {
       const code: EpisodeFailureCode = isAIError(error) ? error.code : "INTERNAL";
       if (!isAIError(error)) logger.error("episodes.generate_crashed", { versionId, error });
       const usage = isAIError(error) ? error.usage : undefined;
-      await settleFailure(request.userId, versionId, code, claimedAt, deps.now().getTime() - startedAt, usage);
+      const details = isAIError(error) ? error.details : undefined;
+      await settleFailure(request.userId, versionId, code, claimedAt, deps.now().getTime() - startedAt, usage, details);
       throw new EpisodeError(code === "RATE_LIMITED" || code === "UNAVAILABLE" ? "GENERATOR_BUSY" : "GENERATION_FAILED", {
         cause: error,
       });

@@ -60,6 +60,8 @@ function signedIn(rows: Row[]) {
 beforeEach(() => {
   mocks.getAuthContext.mockReset();
   vi.stubEnv("STRIPE_EXPECTED_MODE", "");
+  // Off Vercel: an ambient VERCEL_ENV would set a default mode (lib/billing/config.ts).
+  vi.stubEnv("VERCEL_ENV", "");
 });
 afterEach(() => vi.unstubAllEnvs());
 

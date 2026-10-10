@@ -56,6 +56,17 @@ export const BRIEF_FIELD_ORDER: BriefField[] = [
   "sourceAnalysisId",
 ];
 
+/**
+ * What makes a "New story" submission a retry of the previous one (same
+ * request id): the brief alone. The intent (save, or create & generate) is
+ * deliberately not part of it: the server finds the story it already created
+ * by the request id and claims the generation under that same id, so a retry
+ * with the other button never creates a second story or charges twice.
+ */
+export function briefFingerprint(formData: FormData): string {
+  return BRIEF_FIELD_ORDER.map((field) => String(formData.get(field) ?? "")).join("\u0000");
+}
+
 const FIELD_SUFFIX: Record<BriefField, string> = {
   title: "title",
   premise: "premise",

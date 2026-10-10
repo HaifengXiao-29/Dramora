@@ -4,7 +4,7 @@ import type { PublicPricing } from "@/lib/billing/public-pricing";
 import { brand } from "@/lib/config/brand";
 import { BILLING_CURRENCY, getPlan, isPaidPlanId } from "@/lib/config/plans";
 import { PUBLISHED_TOOLS, TOOLS_INDEX, TOOLS_INDEX_PATH, toolPath, type ToolContent } from "@/lib/content/tools";
-import { getAppUrl, isPublicHttpsUrl } from "@/lib/env";
+import { getAppUrl, isPublicHttpsUrl, parseRequirePublicAppUrl } from "@/lib/env";
 
 type ChangeFrequency = "weekly" | "monthly";
 
@@ -31,13 +31,15 @@ export const AUTH_PAGE_ROBOTS = { index: false, follow: true } as const satisfie
 
 /**
  * The canonical site origin for robots, sitemap, metadata and structured data.
- * In production it must be a public https origin (isPublicHttpsUrl): a
- * localhost fallback there would publish broken canonical links, so it fails
- * loudly instead.
+ * In Vercel production, or with REQUIRE_PUBLIC_APP_URL on (see
+ * parseRequirePublicAppUrl: "1"/"true", and any unrecognised value), it must be
+ * a public https origin (isPublicHttpsUrl): a localhost fallback there would
+ * publish broken canonical links, so it fails loudly instead.
  */
 export function getSiteUrl(): string {
   const url = getAppUrl().replace(/\/+$/, "");
-  const mustBePublic = process.env.VERCEL_ENV === "production" || process.env.REQUIRE_PUBLIC_APP_URL === "1";
+  const mustBePublic =
+    process.env.VERCEL_ENV === "production" || parseRequirePublicAppUrl(process.env.REQUIRE_PUBLIC_APP_URL);
   if (mustBePublic && !isPublicHttpsUrl(url)) {
     throw new Error("NEXT_PUBLIC_APP_URL must be the public site URL in production.");
   }

@@ -99,4 +99,30 @@ describe("getSiteUrl", () => {
     vi.stubEnv("VERCEL_ENV", "production");
     expect(getSiteUrl()).toBe("https://shortdrama.ai");
   });
+
+  it.each(["https://shortdrama.ai?", "https://shortdrama.ai#", "https://localhost.", "https://shortdrama.ai."])(
+    "refuses a non-canonical URL (%s) in production",
+    (url) => {
+      vi.stubEnv("NEXT_PUBLIC_APP_URL", url);
+      vi.stubEnv("VERCEL_ENV", "production");
+      expect(() => getSiteUrl()).toThrow(/NEXT_PUBLIC_APP_URL/);
+    },
+  );
+
+  it.each(["1", "true", " TRUE ", "yes", "ture"])(
+    "enforces a public URL outside Vercel production with REQUIRE_PUBLIC_APP_URL=%j (typos fail closed)",
+    (value) => {
+      vi.stubEnv("VERCEL_ENV", "");
+      vi.stubEnv("REQUIRE_PUBLIC_APP_URL", value);
+      vi.stubEnv("NEXT_PUBLIC_APP_URL", "http://localhost:3000");
+      expect(() => getSiteUrl()).toThrow(/NEXT_PUBLIC_APP_URL/);
+    },
+  );
+
+  it.each(["0", "false", "FALSE", ""])("allows the localhost fallback with REQUIRE_PUBLIC_APP_URL=%j", (value) => {
+    vi.stubEnv("VERCEL_ENV", "");
+    vi.stubEnv("REQUIRE_PUBLIC_APP_URL", value);
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "");
+    expect(getSiteUrl()).toBe("http://localhost:3000");
+  });
 });

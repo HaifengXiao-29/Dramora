@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 
 import { AuthCard } from "@/components/auth/auth-card";
 import { NotConfiguredNotice } from "@/components/auth/notice";
+import { cancelPasswordReset } from "@/lib/auth/password-actions";
 import { RECOVERY_LINK_EXPIRED, hasRecovery } from "@/lib/auth/recovery";
 import { getAuthContext } from "@/lib/auth/session";
 import { isSupabaseConfigured } from "@/lib/env";
@@ -18,7 +19,7 @@ export const metadata: Metadata = {
 /**
  * Reached only through a password reset link (/auth/callback signs the user
  * in with a recovery session and marks this browser). Anyone else is sent to
- * request a new link.
+ * request a new link. Leaves with a new password, or signed out (Cancel).
  */
 export default async function ResetPasswordPage() {
   if (!isSupabaseConfigured()) {
@@ -50,21 +51,29 @@ export default async function ResetPasswordPage() {
           ? `Set a new password for ${context.user.email}.`
           : "Set a new password for your account."
       }
-      footer={<KeepPassword />}
+      footer={<CancelReset />}
     >
       <ResetPasswordForm email={context.user.email} />
     </AuthCard>
   );
 }
 
-/** The recovery link already signed the user in; keeping the old password is fine. */
-function KeepPassword() {
+/**
+ * The only way out besides a new password: Cancel signs this browser out.
+ * There is deliberately no "keep my password" link into the app. The reset
+ * link signed the browser in and, for an address that wasn't confirmed yet,
+ * confirmed it — and that account's password may have been chosen by someone
+ * who registered the address first (lib/auth/password-actions.ts).
+ */
+function CancelReset() {
   return (
-    <p>
-      Changed your mind?{" "}
-      <Link href="/dashboard" className="font-medium text-foreground underline-offset-4 hover:underline">
-        Go to your dashboard
-      </Link>
-    </p>
+    <form action={cancelPasswordReset}>
+      <p>
+        Not now?{" "}
+        <button type="submit" className="font-medium text-foreground underline-offset-4 hover:underline">
+          Cancel and sign out
+        </button>
+      </p>
+    </form>
   );
 }

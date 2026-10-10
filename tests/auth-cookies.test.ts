@@ -26,6 +26,8 @@ vi.mock("next/headers", () => ({
   }),
 }));
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+// The proxy counts the expired session's refresh first (lib/auth/throttle.ts): allowed.
+vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({ rpc: async () => ({ data: true, error: null }) }) }));
 
 import { RECOVERY_COOKIE, clearRecovery, markRecovery } from "@/lib/auth/recovery";
 import { authCookieOptions, secureCookies } from "@/lib/supabase/cookies";

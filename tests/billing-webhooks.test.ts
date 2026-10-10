@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ track: vi.fn() }));
 
-vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock("@/lib/logger", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/logger")>()),
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
 vi.mock("@/lib/analytics", () => ({ track: mocks.track }));
 
 import type { StripeMode } from "@/lib/billing/config";
@@ -240,6 +243,74 @@ describe("describeError", () => {
     );
     expect(described).not.toContain("sk_test_secret");
     expect(describeError(new Error("plain"))).toBe("Error: plain");
+  });
+
+  /** The real SDK error, as the Stripe client throws it for a 400 response. */
+  function stripeApiError() {
+    return new Stripe.errors.StripeInvalidRequestError({
+      type: "invalid_request_error",
+      message: "Invalid value for customer_email: Payer Name payer@example.com",
+      statusCode: 400,
+      requestId: "req_1abc",
+      code: "email_invalid",
+      param: "customer_email",
+      headers: { "request-id": "req_1abc", "stripe-account": "acct_secret" },
+    } as unknown as ConstructorParameters<typeof Stripe.errors.StripeInvalidRequestError>[0]);
+  }
+
+  it("never includes the message of a Stripe API error (it can quote submitted parameters), like the logger", () => {
+    const described = describeError(stripeApiError());
+    expect(described).toBe("Error/StripeInvalidRequestError/email_invalid (status 400, request req_1abc)");
+    for (const leaked of ["payer@example.com", "Payer Name", "customer_email", "acct_secret", "Invalid value"]) {
+      expect(described).not.toContain(leaked);
+    }
+  });
+
+  it("detects a Stripe API error by shape or by its SDK base class (minified names), not by its name", () => {
+    const byShape = Object.assign(new Error("Invalid email: payer@example.com"), {
+      statusCode: 402,
+      raw: {},
+      rawType: "card_error",
+    });
+    expect(describeError(byShape)).toBe("Error (status 402)");
+
+    class StripeError extends Error {}
+    class Minified extends StripeError {}
+    const byClass = Object.assign(new Minified("No such price: 'price_x' for payer@example.com"), { statusCode: 404 });
+    expect(describeError(byClass)).toBe("Error (status 404)");
+
+    // Connection errors carry no HTTP response: their SDK-written message stays.
+    const connection = Object.assign(new Error("An error occurred with our connection to Stripe."), {
+      type: "StripeConnectionError",
+    });
+    expect(describeError(connection)).toBe("Error/StripeConnectionError: An error occurred with our connection to Stripe.");
+  });
+
+  it("redacts emails and key-like secrets from what it stores, and bounds the length", () => {
+    const described = describeError(new Error(`row for payer@example.com with key sk_live_abc123XYZ ${"x".repeat(1000)}`));
+    expect(described).not.toContain("payer@example.com");
+    expect(described).not.toContain("sk_live_abc123XYZ");
+    expect(described).toContain("[email]");
+    expect(described.length).toBeLessThanOrEqual(500);
+    expect(describeError("plain string with payer@example.com")).toBe("plain string with [email]");
+  });
+
+  it("stores and logs a failed delivery's Stripe error without its message", async () => {
+    const repo = fakeRepo();
+    const service = fakeService();
+    service.handleInvoicePaid.mockRejectedValueOnce(stripeApiError());
+
+    expect((await processStripeEvent(event("invoice.paid"), { repo, service, mode })).httpStatus).toBe(500);
+
+    const stored = "Error/StripeInvalidRequestError/email_invalid (status 400, request req_1abc)";
+    expect(repo.failEvent).toHaveBeenCalledTimes(1);
+    expect(repo.failEvent).toHaveBeenCalledWith("evt_1", stored);
+    const logged = JSON.stringify(vi.mocked(logger.error).mock.calls);
+    expect(logged).toContain("billing.webhook_failed");
+    for (const leaked of ["payer@example.com", "Payer Name", "Invalid value"]) {
+      expect(stored).not.toContain(leaked);
+      expect(logged).not.toContain(leaked);
+    }
   });
 });
 

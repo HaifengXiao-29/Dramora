@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => {
     signOut: vi.fn(),
     clearRecovery: vi.fn(async () => {}),
     revalidatePath: vi.fn(),
+    createClient: vi.fn(),
+    headers: new Headers(),
     redirect: vi.fn((url: string) => {
       throw Object.assign(new Error("NEXT_REDIRECT"), { url });
     }),
@@ -26,8 +28,8 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("next/navigation", () => ({ redirect: mocks.redirect }));
-vi.mock("next/headers", () => ({ cookies: async () => mocks.cookieStore }));
-vi.mock("@/lib/supabase/server", () => ({ createClient: async () => ({ auth: { signOut: mocks.signOut } }) }));
+vi.mock("next/headers", () => ({ cookies: async () => mocks.cookieStore, headers: async () => mocks.headers }));
+vi.mock("@/lib/supabase/server", () => ({ createClient: mocks.createClient }));
 vi.mock("@/lib/auth/recovery", () => ({ clearRecovery: mocks.clearRecovery }));
 vi.mock("@/lib/env", async (original) => ({ ...(await original<object>()), isSupabaseConfigured: () => true }));
 vi.mock("@/lib/analytics", () => ({ track: vi.fn() }));
@@ -35,6 +37,7 @@ vi.mock("@/lib/credits/service", () => ({ initializeCredits: vi.fn() }));
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 const { logout } = await import("@/lib/auth/actions");
+const { SESSION_UNVERIFIED_HEADER } = await import("@/lib/auth/stored-session");
 
 async function runLogout(): Promise<string> {
   try {
@@ -47,6 +50,8 @@ async function runLogout(): Promise<string> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.headers = new Headers();
+  mocks.createClient.mockImplementation(async () => ({ auth: { signOut: mocks.signOut } }));
   mocks.jar.clear();
   for (const name of [
     "sb-127-auth-token",
@@ -85,4 +90,20 @@ describe("logout", () => {
     expect(mocks.clearRecovery).toHaveBeenCalledTimes(1);
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/", "layout");
   });
+
+  it.each(["malformed", "throttled", "timeout"])(
+    "deletes the session cookies without asking Supabase when the proxy couldn't verify the session (%s)",
+    async (reason) => {
+      // Signing out would load the session — and refresh one the proxy held back from a refresh.
+      mocks.headers = new Headers({ [SESSION_UNVERIFIED_HEADER]: reason });
+
+      expect(await runLogout()).toBe("/login");
+
+      expect(mocks.createClient).not.toHaveBeenCalled();
+      expect(mocks.signOut).not.toHaveBeenCalled();
+      expect([...mocks.jar.keys()].sort()).toEqual(["sb-other-thing", "theme"]);
+      expect(mocks.clearRecovery).toHaveBeenCalledTimes(1);
+      expect(mocks.revalidatePath).toHaveBeenCalledWith("/", "layout");
+    },
+  );
 });

@@ -455,12 +455,14 @@ export function createStoryService(deps: StoryServiceDeps) {
         validate: generation.validate,
         now: deps.now,
         logPrefix: "stories",
+        logContext: { versionId, userId: request.userId },
       });
     } catch (error) {
       const code: StoryFailureCode = isAIError(error) ? error.code : "INTERNAL";
       if (!isAIError(error)) logger.error("stories.generate_crashed", { versionId, error });
       const usage = isAIError(error) ? error.usage : undefined;
-      await settleFailure(request.userId, versionId, code, claimedAt, deps.now().getTime() - startedAt, usage);
+      const details = isAIError(error) ? error.details : undefined;
+      await settleFailure(request.userId, versionId, code, claimedAt, deps.now().getTime() - startedAt, usage, details);
       throw new StoryError(code === "RATE_LIMITED" || code === "UNAVAILABLE" ? "GENERATOR_BUSY" : "GENERATION_FAILED", {
         cause: error,
       });

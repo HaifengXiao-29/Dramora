@@ -3,6 +3,7 @@ import { join, relative } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { parseRequirePublicAppUrl } from "@/lib/env";
 import nextConfig from "@/next.config";
 
 type Header = { key: string; value: string };
@@ -113,6 +114,28 @@ describe("security headers (next.config.ts)", () => {
         vi.unstubAllEnvs();
       }
     }
+  });
+
+  it.each([
+    ["1", true],
+    ["true", true],
+    [" TRUE ", true],
+    // An unrecognised value turns the guard on (fails closed), as in lib/seo.ts and billing.
+    ["yes", true],
+    ["ture", true],
+    ["0", false],
+    ["false", false],
+    [" False ", false],
+    ["", false],
+  ])("parses REQUIRE_PUBLIC_APP_URL=%j exactly like lib/env.ts (public deployment: %s)", async (value, on) => {
+    expect(parseRequirePublicAppUrl(value)).toBe(on);
+    const headers = await headersFor({
+      NODE_ENV: "production",
+      NEXT_PUBLIC_APP_URL: "http://localhost:3000",
+      REQUIRE_PUBLIC_APP_URL: value,
+    });
+    expect(headers.has("Strict-Transport-Security")).toBe(on);
+    expect(directives(headers.get("Content-Security-Policy")!).has("upgrade-insecure-requests")).toBe(on);
   });
 });
 

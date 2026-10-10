@@ -4,7 +4,9 @@ import { NextResponse, type NextRequest } from "next/server";
 import { signedInUserId } from "@/lib/auth/claims";
 import { RECOVERY_LINK_EXPIRED, RECOVERY_PATHS, markRecovery } from "@/lib/auth/recovery";
 import { ROUTES, safeRedirectPath, sameOriginUrl } from "@/lib/auth/redirect";
-import { deleteSessionCookies } from "@/lib/auth/session-cookies";
+import { endLocalSession } from "@/lib/auth/session-cookies";
+import { unverifiedSession } from "@/lib/auth/stored-session";
+import { allowCallbackAttempt } from "@/lib/auth/throttle";
 import { isSupabaseConfigured } from "@/lib/env";
 import { logger } from "@/lib/logger";
 import { withNotice } from "@/lib/notices";
@@ -35,22 +37,13 @@ function isRecoveryExchange(data: object | null): boolean {
 }
 
 /**
- * Ends the session a confirmation link just created. `scope: "local"`
- * revokes that one session on the auth server and clears its cookies through
- * the cookie adapter. If the call fails, auth-js may keep the stored session,
- * so this browser's session cookies are then deleted directly.
+ * Ends the session a confirmation link just created (lib/auth/session-cookies.ts:
+ * local sign-out, or this browser's session cookies deleted directly when
+ * that fails).
  */
 async function endConfirmationSession(supabase: SupabaseClient): Promise<void> {
-  let failure: { code?: string } | null;
-  try {
-    ({ error: failure } = await supabase.auth.signOut({ scope: "local" }));
-  } catch {
-    failure = { code: "exception" };
-  }
-  if (failure) {
-    logger.warn("auth.callback_sign_out_failed", { code: failure.code });
-    await deleteSessionCookies();
-  }
+  const failure = await endLocalSession(supabase.auth);
+  if (failure) logger.warn("auth.callback_sign_out_failed", { code: failure });
 }
 
 /**
@@ -94,6 +87,18 @@ function confirmedLoginUrl(next: string, requestUrl: string): URL {
  *
  * `next` is sanitized to a same-origin path, and every redirect is checked
  * to stay on the request's origin.
+ *
+ * Before a code or token hash is sent to Supabase, this client's link budget
+ * is counted (lib/auth/throttle.ts): Supabase's own verification limits
+ * count this server's IP for every user, so anyone could otherwise use them
+ * up with made-up links. A refused link isn't used (it still works later)
+ * and gets the same answer as a link that can't be used.
+ *
+ * A token hash isn't used either while the request proxy couldn't tell
+ * whether this browser has a session (lib/supabase/proxy.ts: over its
+ * refresh budget, or past the deadline), since it could replace that
+ * session. A cookie the proxy found isn't a session at all is no session to
+ * replace.
  */
 export async function GET(request: NextRequest) {
   const { searchParams } = request.nextUrl;
@@ -104,10 +109,22 @@ export async function GET(request: NextRequest) {
   const nextUrl = sameOriginUrl(next, request.url);
   const isRecovery = nextUrl.pathname === RECOVERY_PATHS.reset;
 
+  // The links that would be sent to Supabase: a code, or a signup token hash
+  // that may be used here (never one for the reset page).
+  const flow = code ? "code" : tokenHash && isConfirmationOtpType(type) && !isRecovery ? "token_hash" : null;
+  // Whether the proxy verified this browser's session (null: it did).
+  const unverified = unverifiedSession(request.headers);
+
   if (isSupabaseConfigured()) {
     const supabase = await createClient();
 
-    if (code) {
+    if (flow === "token_hash" && unverified && unverified !== "malformed") {
+      // Can't tell whether a session would be replaced: not used, not counted.
+      logger.warn("auth.callback_otp_session_unverified", { reason: unverified });
+    } else if (flow && !(await allowCallbackAttempt())) {
+      // Answered like an unusable link, without asking Supabase.
+      logger.warn("auth.callback_throttled", { flow, isRecovery });
+    } else if (code) {
       const { data, error } = await supabase.auth.exchangeCodeForSession(code);
       if (!error) {
         // The only session this route keeps: a password reset requested in
@@ -127,7 +144,9 @@ export async function GET(request: NextRequest) {
         logger.warn("auth.callback_code_failed", { code: error.code });
       }
     } else if (tokenHash && isConfirmationOtpType(type) && !isRecovery) {
-      // Checked before the link is used, so a refused link stays unused.
+      // Checked before the link is used, so a refused link stays unused. (A
+      // cookie the proxy found isn't a session is hidden from auth-js,
+      // lib/supabase/server.ts: no session.)
       const { data: current, error: claimsError } = await supabase.auth.getClaims();
       // An anonymous session isn't an account: confirming may replace it.
       const currentUserId = signedInUserId(current?.claims);

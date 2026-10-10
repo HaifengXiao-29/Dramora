@@ -363,6 +363,101 @@ describe.skipIf(!runnable)("billing integration (local Supabase + simulated Stri
       ]);
     });
 
+    /** Checkout's subscription events, without invoice.paid (the test delivers that itself). */
+    async function deliverSubscriptionEvents(ids: Awaited<ReturnType<typeof subscribe>>) {
+      await process(
+        billingEvent("checkout.session.completed", ids.sessionId, {
+          checkout: { mode: "subscription", customerId: ids.customerId, subscriptionId: ids.subscriptionId, clientReferenceId: null },
+        }),
+      );
+      await process(billingEvent("customer.subscription.created", ids.subscriptionId));
+    }
+
+    const processed = { httpStatus: 200, body: { received: true, result: "processed" } };
+
+    it("grants once when recording the event fails after invoice.paid's effects; the redelivery re-runs them idempotently", async () => {
+      const user = await createUser();
+      const ids = await subscribe(user, "creator");
+      await deliverSubscriptionEvents(ids);
+      const event = billingEvent("invoice.paid", ids.invoiceId);
+      eventIds.add(event.id);
+
+      // The grant is written, then marking the event processed fails.
+      const flaky: BillingRepository = {
+        ...repo,
+        completeEvent: vi.fn(async () => {
+          throw new Error("database timeout");
+        }),
+      };
+      expect((await processStripeEvent(event, { repo: flaky, service, mode: () => "test" })).httpStatus).toBe(500);
+      expect(flaky.completeEvent).toHaveBeenCalledTimes(1);
+      expect(await subscriptionGrants(user.id)).toHaveLength(1);
+      const failed = await eventRow(event.id);
+      expect(failed).toMatchObject({ status: "failed", attempts: 1 });
+      expect(failed?.error_message).toContain("database timeout");
+
+      // Stripe redelivers the same event: the effects run again, the ledger reference dedupes them.
+      expect(await process(event)).toEqual(processed);
+      expect(await subscriptionGrants(user.id)).toEqual([
+        { amount: CREDITS.creator, reference_id: `stripe:invoice:${ids.invoiceId}:credits` },
+      ]);
+      expect((await getBalance(user.id))?.balance).toBe(FREE_SIGNUP_CREDITS + CREDITS.creator);
+      // The processing note (stored in error_message) records that the grant already existed.
+      expect(await eventRow(event.id)).toMatchObject({
+        status: "processed",
+        attempts: 2,
+        error_message: `monthly credits already granted: ${CREDITS.creator}`,
+      });
+
+      expect(await process(event)).toEqual({ httpStatus: 200, body: { received: true, result: "duplicate" } });
+      expect(await subscriptionGrants(user.id)).toHaveLength(1);
+    });
+
+    it("grants once when the database fails while recording the outcome: the lease expires and the redelivery dedupes", async () => {
+      const user = await createUser();
+      const ids = await subscribe(user, "pro");
+      await deliverSubscriptionEvents(ids);
+      const event = billingEvent("invoice.paid", ids.invoiceId);
+      eventIds.add(event.id);
+
+      // Neither "processed" nor "failed" can be recorded: the claim stays leased.
+      const down: BillingRepository = {
+        ...repo,
+        completeEvent: vi.fn(async () => {
+          throw new Error("connection reset");
+        }),
+        failEvent: vi.fn(async () => {
+          throw new Error("connection reset");
+        }),
+      };
+      expect((await processStripeEvent(event, { repo: down, service, mode: () => "test" })).httpStatus).toBe(500);
+      expect(down.failEvent).toHaveBeenCalledTimes(1);
+      expect(await subscriptionGrants(user.id)).toHaveLength(1);
+      expect(await eventRow(event.id)).toMatchObject({ status: "processing", attempts: 1 });
+
+      // A retry while the lease is held runs nothing (Stripe retries later).
+      expect(await process(event)).toEqual({ httpStatus: 409, body: { received: false, result: "in_progress" } });
+      expect(await subscriptionGrants(user.id)).toHaveLength(1);
+
+      // Stripe's retries back off past the lease; simulate its expiry.
+      const expired = await admin
+        .from("stripe_webhook_events")
+        .update({ locked_at: new Date(Date.now() - 60 * 60 * 1000).toISOString() })
+        .eq("stripe_event_id", event.id);
+      expect(expired.error).toBeNull();
+
+      expect(await process(event)).toEqual(processed);
+      expect(await subscriptionGrants(user.id)).toEqual([
+        { amount: CREDITS.pro, reference_id: `stripe:invoice:${ids.invoiceId}:credits` },
+      ]);
+      expect((await getBalance(user.id))?.balance).toBe(FREE_SIGNUP_CREDITS + CREDITS.pro);
+      expect(await eventRow(event.id)).toMatchObject({
+        status: "processed",
+        attempts: 2,
+        error_message: `monthly credits already granted: ${CREDITS.pro}`,
+      });
+    });
+
     it("never grants for an unrecognized price; the event fails for investigation", async () => {
       const user = await createUser();
       const ids = await subscribe(user, "creator");
@@ -1047,6 +1142,32 @@ describe.skipIf(!runnable)("billing integration (local Supabase + simulated Stri
         p_reference_id: "stripe:invoice:in_fake:credits",
       });
       expect(grant.error?.code).toBe("42501");
+
+      // Webhook bookkeeping and the subscription upsert are service-role only.
+      const processedEvent = await client.rpc("complete_stripe_event", { p_event_id: "evt_fake2", p_note: "processed" });
+      expect(processedEvent.error?.code).toBe("42501");
+      const failedEvent = await client.rpc("fail_stripe_event", { p_event_id: "evt_fake2", p_error: "forged" });
+      expect(failedEvent.error?.code).toBe("42501");
+      const upsert = await client.rpc("upsert_subscription", {
+        p_user_id: owner.id,
+        p_stripe_customer_id: ownIds.customerId,
+        p_stripe_subscription_id: ownIds.subscriptionId,
+        p_status: "active",
+        p_plan_key: "studio",
+        p_cancel_at_period_end: false,
+        p_stripe_synced_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+      expect(upsert.error?.code).toBe("42501");
+      expect(await localSubscription(ownIds.subscriptionId)).toMatchObject({ plan_key: "creator", status: "active" });
+
+      // Internal Stripe columns stay hidden, also through select("*").
+      for (const column of ["stripe_price_id", "stripe_subscription_item_id", "stripe_synced_at"] as const) {
+        const hidden = await client.from("subscriptions").select(column);
+        expect(hidden.error?.code, column).toBe("42501");
+        expect(hidden.data, column).toBeNull();
+      }
+      const everything = await client.from("subscriptions").select("*");
+      expect(everything.error?.code).toBe("42501");
     });
 
     it("errors are BillingErrors with friendly messages", async () => {

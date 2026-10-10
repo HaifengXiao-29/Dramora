@@ -4,10 +4,10 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { track } from "@/lib/analytics";
-import { AUTH_MESSAGES, isAddressEmailLimit, loginErrorMessage, signupErrorMessage } from "@/lib/auth/errors";
+import { AUTH_MESSAGES, loginErrorMessage, signupErrorMessage } from "@/lib/auth/errors";
 import { clearRecovery } from "@/lib/auth/recovery";
 import { ROUTES, safeRedirectPath } from "@/lib/auth/redirect";
-import { deleteSessionCookies } from "@/lib/auth/session-cookies";
+import { deleteSessionCookies, sessionUnverified } from "@/lib/auth/session-cookies";
 import { allowLoginAttempt, allowSignupAttempt } from "@/lib/auth/throttle";
 import { initializeCredits } from "@/lib/credits/service";
 import { getAppUrl, isSupabaseConfigured } from "@/lib/env";
@@ -28,9 +28,10 @@ export type AuthFormState = FormState<AuthField>;
  * The answer to an accepted signup that is waiting for email confirmation.
  * It is the same for a new address, a still-unconfirmed one, and one that
  * already has a confirmed account (with "Confirm email" on, Supabase answers
- * that like a new signup and sends nothing), and it is also the answer when
- * Supabase's per-address email limit held the confirmation back — so the
- * form can't tell which addresses have accounts.
+ * that like a new signup and sends nothing), and it is also the answer to
+ * every Supabase error that depends on the address (e.g. its per-address
+ * email limit held the confirmation back, or the email couldn't be sent) —
+ * so the form can't tell which addresses have accounts.
  */
 function confirmationSentState(email: string): AuthFormState {
   return {
@@ -109,18 +110,22 @@ export async function signup(
   });
 
   if (error) {
-    logger.warn("auth.signup_failed", { code: error.code, status: error.status });
-    // Supabase's per-address email limit is only reachable for an address
-    // without a confirmed account (for a confirmed one it sends nothing, so
-    // nothing is limited): showing it would reveal which addresses have
-    // accounts. Answer exactly as if the confirmation was sent; Supabase
-    // returns no user with the error, so there is nothing to initialize or
-    // record.
-    // Supabase reports its project-wide hourly email budget with the same
-    // code, so while that is used up new signups get this answer without an
-    // email arriving — the warning above logs the code.
-    if (isAddressEmailLimit(error)) return confirmationSentState(parsed.data.email);
-    return { status: "error", message: signupErrorMessage(error), values: { email } };
+    // Only errors that are the same for every address are shown (an
+    // allow-list, lib/auth/errors.ts). Any other error — a confirmation email
+    // that couldn't be sent or isn't allowed, Supabase's per-address email
+    // limit, an outage — happens only for addresses without a confirmed
+    // account (a confirmed one is answered like a new signup and sent
+    // nothing), so it is answered exactly as if the confirmation was sent.
+    // Supabase returns no user with an error: nothing to initialize or
+    // record. Logged as an error, so a broken mailer stays visible although
+    // the form says "check your email".
+    const visible = signupErrorMessage(error);
+    if (!visible) {
+      logger.error("auth.signup_failed", { code: error.code, status: error.status, shown: false });
+      return confirmationSentState(parsed.data.email);
+    }
+    logger.warn("auth.signup_failed", { code: error.code, status: error.status, shown: true });
+    return { status: "error", message: visible, values: { email } };
   }
 
   // Grant the signup credits now. Best-effort: if this fails, the dashboard
@@ -153,16 +158,27 @@ export async function signup(
 
 export async function logout(): Promise<void> {
   if (isSupabaseConfigured()) {
-    const supabase = await createClient();
-    const { error } = await supabase.auth.signOut();
-    if (error) {
-      logger.error("auth.logout_failed", { code: error.code, error });
-      // The sign-out couldn't reach the auth server. auth-js keeps the session
-      // in some of those cases (e.g. an expired access token it can't refresh),
-      // and any other signOut call needs the server too — so remove this
-      // browser's session cookies directly. Other devices stay signed in until
-      // their sessions expire.
+    const unverified = await sessionUnverified();
+    if (unverified) {
+      // The proxy couldn't verify this session (lib/supabase/proxy.ts): a
+      // sign-out would ask Supabase about it again — for a session held back
+      // from a refresh, refresh it first. Remove this browser's session
+      // cookies directly instead; other devices stay signed in until their
+      // sessions expire.
+      logger.warn("auth.logout_unverified_session", { reason: unverified });
       await deleteSessionCookies();
+    } else {
+      const supabase = await createClient();
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        logger.error("auth.logout_failed", { code: error.code, error });
+        // The sign-out couldn't reach the auth server. auth-js keeps the session
+        // in some of those cases (e.g. an expired access token it can't refresh),
+        // and any other signOut call needs the server too — so remove this
+        // browser's session cookies directly. Other devices stay signed in until
+        // their sessions expire.
+        await deleteSessionCookies();
+      }
     }
     // A pending password-reset marker never outlives the session that set it.
     await clearRecovery();

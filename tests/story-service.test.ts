@@ -7,7 +7,7 @@ vi.mock("@/lib/logger", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import type { AIErrorCode } from "@/lib/ai/errors";
+import { AIError, type AIErrorCode } from "@/lib/ai/errors";
 import { AI_OPERATIONS } from "@/lib/ai/operations";
 import { repositoryError } from "@/lib/ai/paid-operation";
 import {
@@ -611,6 +611,8 @@ describe("generate — story bible", () => {
     expect(credits.deduct).toHaveBeenCalledTimes(1);
     expect(credits.refund).not.toHaveBeenCalled();
     expect(logger.warn).toHaveBeenCalledWith("stories.invalid_output", {
+      versionId: outcome.versionId,
+      userId: USER,
       operation: "generateStoryBible",
       attempt: 1,
       issues: ["characters[1].name"],
@@ -1321,6 +1323,49 @@ describe("generate — per-user limits", () => {
     await expectStoryError(service.generate(request(store.seedStory())), "GENERATOR_BUSY");
 
     expect(limiter.used("aiFailures", USER)).toBe(0);
+  });
+
+  it("uses the failure budget for a run that timed out, settled once: failed, refunded, no tokens known", async () => {
+    const { service, store, provider, limiter, credits } = setup();
+    provider.failWith("TIMEOUT");
+
+    await expectStoryError(service.generate(request(store.seedStory())), "GENERATION_FAILED");
+
+    // Not retried: a second attempt would only wait as long again.
+    expect(provider.requests).toHaveLength(1);
+    expect(limiter.used("aiFailures", USER)).toBe(1);
+    expect([...store.versions.values()]).toEqual([
+      expect.objectContaining({ status: "failed", error_code: "TIMEOUT", credits_refunded: true, input_tokens: null, output_tokens: null }),
+    ]);
+    expect(credits.refund).toHaveBeenCalledTimes(1);
+    expect(credits.balance(USER)).toBe(BALANCE);
+  });
+});
+
+describe("generate — failure logs", () => {
+  it("ties a provider failure's log lines to the run and the user, and logs its diagnostics on the failed line", async () => {
+    const { service, store, provider } = setup();
+    const failure = (requestId: string) =>
+      new AIError("UNAVAILABLE", "fake UNAVAILABLE", { details: { status: 529, type: "overloaded_error", requestId } });
+    vi.spyOn(provider, "generateStructured").mockRejectedValueOnce(failure("req_first")).mockRejectedValueOnce(failure("req_retry"));
+
+    await expectStoryError(service.generate(request(store.seedStory())), "GENERATOR_BUSY");
+
+    const [version] = store.versions.values();
+    const ids = { versionId: version.id, userId: USER };
+    const diagnostics = { providerStatus: 529, providerErrorType: "overloaded_error" };
+    expect(logger.warn).toHaveBeenCalledWith(
+      "stories.attempt_failed",
+      expect.objectContaining({ ...ids, attempt: 1, code: "UNAVAILABLE", ...diagnostics, providerRequestId: "req_first" }),
+    );
+    expect(logger.error).toHaveBeenCalledWith(
+      "stories.generation_failed",
+      expect.objectContaining({ ...ids, attempts: 2, code: "UNAVAILABLE", ...diagnostics, providerRequestId: "req_retry" }),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      "stories.failed",
+      expect.objectContaining({ ...ids, errorCode: "UNAVAILABLE", refunded: true, ...diagnostics, providerRequestId: "req_retry" }),
+    );
   });
 });
 
