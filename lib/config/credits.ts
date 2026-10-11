@@ -1,3 +1,4 @@
+import { VIDEO_DURATIONS, type MediaJobKind, type VideoAudioMode } from "@/lib/config/media";
 import type { PlanId } from "@/lib/config/plans";
 
 /**
@@ -45,6 +46,46 @@ export const EPISODES_PER_OUTLINE_CHARGE = 10;
 /** Cost of an episode outline: 1–10 episodes = 20, 11–20 = 40, … */
 export function episodeOutlineCost(episodeCount: number): number {
   return CREDIT_COSTS.GENERATE_EPISODE_OUTLINE * Math.max(1, Math.ceil(episodeCount / EPISODES_PER_OUTLINE_CHARGE));
+}
+
+/**
+ * Media generation costs (M11; PROVISIONAL until the Product Owner confirms
+ * them — docs/milestones/M11-decision-record.md D-4). Kept apart from
+ * CREDIT_COSTS so public pages and their tests don't change. Charged once per
+ * media job (one provider task) through the credit service.
+ */
+export const MEDIA_CREDIT_COSTS = {
+  /** A character reference image or a shot's keyframe. */
+  IMAGE: 10,
+  /** Per second of a clip generated with native audio. */
+  VIDEO_PER_SECOND_NATIVE_AUDIO: 20,
+  /** Per second of a silent clip. */
+  VIDEO_PER_SECOND_SILENT: 15,
+} as const;
+
+/**
+ * Server-controlled cost of one media job (the UI shows the same number).
+ * Throws on anything the media tables would refuse (an unknown kind, a clip
+ * duration outside VIDEO_DURATIONS or an unknown audio mode): a cost is never
+ * guessed.
+ */
+export function mediaJobCost(job: { kind: MediaJobKind; durationSeconds?: number; audioMode?: VideoAudioMode }): number {
+  switch (job.kind) {
+    case "character_reference":
+    case "keyframe":
+      return MEDIA_CREDIT_COSTS.IMAGE;
+    case "video_clip": {
+      const duration = job.durationSeconds;
+      if (duration === undefined || !(VIDEO_DURATIONS as readonly number[]).includes(duration)) {
+        throw new RangeError("mediaJobCost: unsupported clip duration");
+      }
+      if (job.audioMode === "native") return MEDIA_CREDIT_COSTS.VIDEO_PER_SECOND_NATIVE_AUDIO * duration;
+      if (job.audioMode === "off") return MEDIA_CREDIT_COSTS.VIDEO_PER_SECOND_SILENT * duration;
+      throw new RangeError("mediaJobCost: unsupported audio mode");
+    }
+    default:
+      throw new RangeError("mediaJobCost: unknown media job kind");
+  }
 }
 
 export const CREDIT_LIMITS = {

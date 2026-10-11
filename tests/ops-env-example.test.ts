@@ -76,6 +76,11 @@ describe(".env.example", () => {
       "RATE_LIMIT_SALT",
       "EXPECT_BILLING_LIVE",
       "REQUIRE_PUBLIC_APP_URL",
+      "MEDIA_ENABLED",
+      "MEDIA_SPEND_USER_DAILY_USD",
+      "MEDIA_SPEND_USER_MONTHLY_USD",
+      "MEDIA_SPEND_GLOBAL_DAILY_USD",
+      "MEDIA_SPEND_GLOBAL_MONTHLY_USD",
     ]) {
       expect(assigned.has(name), name).toBe(true);
     }
@@ -102,5 +107,17 @@ describe(".env.example", () => {
   it("defaults to safe local values", () => {
     expect(assigned.get("NEXT_PUBLIC_APP_URL")).toBe("http://localhost:3000");
     expect(assigned.get("STRIPE_EXPECTED_MODE")).toBe("test");
+  });
+
+  it("leaves media off and its spending caps unset (media fails closed without them)", () => {
+    expect(assigned.get("MEDIA_ENABLED")).toBe("false");
+    for (const name of [
+      "MEDIA_SPEND_USER_DAILY_USD",
+      "MEDIA_SPEND_USER_MONTHLY_USD",
+      "MEDIA_SPEND_GLOBAL_DAILY_USD",
+      "MEDIA_SPEND_GLOBAL_MONTHLY_USD",
+    ]) {
+      expect(assigned.get(name), name).toBe("");
+    }
   });
 });

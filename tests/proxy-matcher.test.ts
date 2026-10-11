@@ -42,6 +42,10 @@ describe("proxy matcher", () => {
     "/auth/callback",
     "/",
     "/tools/drama-analyzer",
+    // Cron routes (bearer token) and private media delivery (session-checked by the route itself).
+    "/api/cron/maintenance",
+    "/api/cron/media",
+    "/api/media/assets/3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b",
   ])("runs on %s", (pathname) => {
     expect(runsProxy(pathname)).toBe(true);
   });
@@ -56,7 +60,18 @@ describe("proxy matcher", () => {
     "/opengraph-image.png",
     "/api/stripe/webhook",
     "/api/analytics",
-  ])("skips %s (static assets, the Stripe webhook and the cookieless page-view counter)", (pathname) => {
+    "/api/media/callback/kling",
+    "/api/media/callback/fake-video",
+  ])("skips %s (static assets, the Stripe webhook, media provider callbacks and the cookieless page-view counter)", (pathname) => {
     expect(runsProxy(pathname)).toBe(false);
+  });
+});
+
+describe("proxy matcher and media routes", () => {
+  it("skips only the provider callbacks under /api/media, never the asset route", () => {
+    expect(runsProxy("/api/media/callback/kling")).toBe(false);
+    expect(runsProxy("/api/media/assets/3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b")).toBe(true);
+    // A look-alike outside the callback folder still gets the session refresh.
+    expect(runsProxy("/api/media/callbacks")).toBe(true);
   });
 });

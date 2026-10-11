@@ -5,6 +5,9 @@
  * (supabase/migrations/20261009150000_anonymous_guard.sql) must deny such a
  * session every read and write through PostgREST, even on rows owned by its
  * own user id, while the same user with a normal token keeps full access.
+ * The media tables (M11: characters, shots, shot characters, jobs, assets)
+ * carry the same guard; users only ever read them (every write is the
+ * server's), so no session can write them at all.
  *
  * Anonymous sign-ins are off (supabase/config.toml), so the tokens are minted
  * here with the stack's JWT secret (HS256, which the local PostgREST accepts):
@@ -22,7 +25,11 @@ import { execFileSync } from "node:child_process";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import type { Database } from "@/types/database";
+import { AI_OPERATIONS } from "@/lib/ai/operations";
+import { renderScreenplay } from "@/lib/episodes/screenplay";
+import type { Database, Json } from "@/types/database";
+
+import { sampleEpisodeScript } from "../support/fake-ai";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -87,6 +94,8 @@ describe.skipIf(!runnable)("RLS over the Data API: anonymous sessions (local Sup
   let userId: string;
   let projectId: string;
   let storyId: string;
+  /** The user's own media rows (written by the server), one per media table. */
+  const media = { characterId: "", shotId: "", jobId: "", assetId: "", assetPath: "" };
   let asAnonymous: SupabaseClient<Database>;
   let asAnonymousString: SupabaseClient<Database>;
   let asAccount: SupabaseClient<Database>;
@@ -145,6 +154,7 @@ describe.skipIf(!runnable)("RLS over the Data API: anonymous sessions (local Sup
     storyId = story.data.id;
     const credits = await admin.rpc("initialize_user_credits", { p_user_id: userId, p_amount: 10 });
     if (credits.error) throw credits.error;
+    await seedMedia();
 
     const secret = jwtSecret();
     asAnonymous = clientWithToken(mintToken(secret, userId, { is_anonymous: true }));
@@ -153,9 +163,112 @@ describe.skipIf(!runnable)("RLS over the Data API: anonymous sessions (local Sup
   });
 
   afterAll(async () => {
-    // ON DELETE CASCADE removes the profile, projects, stories and credits.
+    // ON DELETE CASCADE removes the profile, projects, stories, credits and media rows.
     if (userId) await admin.auth.admin.deleteUser(userId);
+    // The asset row's tombstone (no file was ever stored for it).
+    if (media.assetPath) await admin.from("media_storage_tombstones").delete().eq("path", media.assetPath);
   });
+
+  async function single<T>(query: PromiseLike<{ data: T; error: unknown }>): Promise<NonNullable<T>> {
+    const { data, error } = await query;
+    if (error) throw error;
+    if (data === null || data === undefined) throw new Error("no row");
+    return data;
+  }
+
+  /** A character, a shot of a completed script with that character, a job and an asset: the user's own. */
+  async function seedMedia() {
+    const character = await single(
+      admin.from("media_characters").insert({ user_id: userId, story_id: storyId, display_name: "Mara Quinn" }).select("id").single(),
+    );
+    media.characterId = character.id;
+    const episode = await single(
+      admin.from("episodes").insert({ user_id: userId, story_id: storyId, episode_number: 1 }).select("id").single(),
+    );
+    const version = await single(
+      admin
+        .from("episode_versions")
+        .insert({
+          user_id: userId,
+          episode_id: episode.id,
+          request_id: randomUUID(),
+          kind: "episode",
+          provider: "fake",
+          model: "fake-model-1",
+          prompt_version: AI_OPERATIONS.generateEpisodeScript.promptVersion,
+          schema_version: AI_OPERATIONS.generateEpisodeScript.schemaVersion,
+        })
+        .select("id")
+        .single(),
+    );
+    const script = sampleEpisodeScript(2);
+    const completed = await admin
+      .from("episode_versions")
+      .update({ status: "completed", content: script as unknown as Json, script_text: renderScreenplay(script) })
+      .eq("id", version.id);
+    if (completed.error) throw completed.error;
+    const shot = await single(
+      admin
+        .from("media_shots")
+        .insert({
+          user_id: userId,
+          story_id: storyId,
+          episode_id: episode.id,
+          episode_version_id: version.id,
+          scene_number: 1,
+          prompt: "Mara on the lighthouse stairs.",
+          duration_seconds: 5,
+          audio_mode: "native",
+        })
+        .select("id")
+        .single(),
+    );
+    media.shotId = shot.id;
+    const link = await admin.from("media_shot_characters").insert({ shot_id: shot.id, character_id: character.id, user_id: userId });
+    if (link.error) throw link.error;
+    const job = await single(
+      admin
+        .from("media_jobs")
+        .insert({
+          user_id: userId,
+          request_id: randomUUID(),
+          kind: "character_reference",
+          character_id: character.id,
+          credits_charged: 10,
+          estimate_usd_micros: 33_600,
+          provider: "fake-image",
+          model: "fake-image-1",
+          price_version: "fake-image-2026-10",
+          input: { v: 1 },
+        })
+        .select("id")
+        .single(),
+    );
+    media.jobId = job.id;
+    media.assetPath = `${userId}/${storyId}/${randomUUID()}.png`;
+    const asset = await single(
+      admin
+        .from("media_assets")
+        .insert({
+          user_id: userId,
+          story_id: storyId,
+          kind: "character_reference",
+          character_id: character.id,
+          bucket: "media",
+          path: media.assetPath,
+          mime: "image/png",
+          byte_size: 1024,
+          width: 768,
+          height: 1376,
+          sha256: "0".repeat(64),
+        })
+        .select("id")
+        .single(),
+    );
+    media.assetId = asset.id;
+  }
+
+  const MEDIA_TABLES = ["media_characters", "media_shots", "media_shot_characters", "media_jobs", "media_assets"] as const;
 
   it("keeps anonymous sign-ins switched off", async () => {
     const client = createClient<Database>(url!, anonKey!, options);
@@ -174,6 +287,14 @@ describe.skipIf(!runnable)("RLS over the Data API: anonymous sessions (local Sup
     const balance = await asAccount.from("credit_balances").select("user_id");
     expect(balance.error).toBeNull();
     expect(balance.data).toHaveLength(1);
+    // The user's own media rows, through the columns users may read.
+    for (const table of MEDIA_TABLES) {
+      const rows = await asAccount.from(table).select("user_id");
+      expect(rows.error, table).toBeNull();
+      expect(rows.data, table).toEqual([{ user_id: userId }]);
+    }
+    const job = await asAccount.from("media_jobs").select("id, status, credits_charged");
+    expect(job.data).toEqual([{ id: media.jobId, status: "claimed", credits_charged: 10 }]);
   });
 
   it("lets an anonymous session read none of its own rows", async () => {
@@ -189,6 +310,7 @@ describe.skipIf(!runnable)("RLS over the Data API: anonymous sessions (local Sup
         "story_versions",
         "episodes",
         "episode_versions",
+        ...MEDIA_TABLES,
       ] as const) {
         // Only granted columns (internal ones are hidden from every user).
         const result = await client.from(table).select(table === "profiles" ? "id" : "user_id");
@@ -245,5 +367,58 @@ describe.skipIf(!runnable)("RLS over the Data API: anonymous sessions (local Sup
     expect(created.error).toBeNull();
     expect(created.data).toHaveLength(1);
     expect(await count("projects", userId)).toBe(2);
+  });
+
+  it("lets no session write the media tables, anonymous or not (every write is the server's)", async () => {
+    for (const [who, client] of [
+      ["anonymous", asAnonymous],
+      ["account", asAccount],
+    ] as const) {
+      const character = await client
+        .from("media_characters")
+        .insert({ user_id: userId, story_id: storyId, display_name: "Juno Park" });
+      expect(character.error?.code, `${who}: insert character`).toBe("42501");
+      const job = await client.from("media_jobs").insert({
+        user_id: userId,
+        request_id: randomUUID(),
+        kind: "character_reference",
+        character_id: media.characterId,
+        credits_charged: 1,
+        estimate_usd_micros: 1,
+        provider: "fake-image",
+        model: "fake-image-1",
+        price_version: "fake-image-2026-10",
+        input: { v: 1 },
+      });
+      expect(job.error?.code, `${who}: insert job`).toBe("42501");
+      const refund = await client.from("media_jobs").update({ credits_refunded: true }).eq("id", media.jobId);
+      expect(refund.error?.code, `${who}: update job`).toBe("42501");
+      const pointer = await client.from("media_characters").update({ approved_asset_id: media.assetId }).eq("id", media.characterId);
+      expect(pointer.error?.code, `${who}: update character`).toBe("42501");
+      const shot = await client.from("media_shots").update({ prompt: "Rewritten" }).eq("id", media.shotId);
+      expect(shot.error?.code, `${who}: update shot`).toBe("42501");
+      const removed = await client.from("media_assets").delete().eq("id", media.assetId);
+      expect(removed.error?.code, `${who}: delete asset`).toBe("42501");
+      const unlink = await client.from("media_shot_characters").delete().eq("shot_id", media.shotId);
+      expect(unlink.error?.code, `${who}: delete shot character`).toBe("42501");
+    }
+
+    // Internal columns stay hidden even from the owner's normal session.
+    const internal = await asAccount.from("media_jobs").select("provider_task_id");
+    expect(internal.error?.code).toBe("42501");
+    const path = await asAccount.from("media_assets").select("path");
+    expect(path.error?.code).toBe("42501");
+
+    // Nothing changed.
+    const [job, character, asset, links] = await Promise.all([
+      admin.from("media_jobs").select("status, credits_refunded").eq("id", media.jobId).single(),
+      admin.from("media_characters").select("approved_asset_id").eq("user_id", userId),
+      admin.from("media_assets").select("status").eq("id", media.assetId).single(),
+      admin.from("media_shot_characters").select("character_id").eq("shot_id", media.shotId),
+    ]);
+    expect(job.data).toEqual({ status: "claimed", credits_refunded: false });
+    expect(character.data).toEqual([{ approved_asset_id: null }]);
+    expect(asset.data).toEqual({ status: "ready" });
+    expect(links.data).toEqual([{ character_id: media.characterId }]);
   });
 });

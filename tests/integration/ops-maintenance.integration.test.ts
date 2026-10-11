@@ -5,7 +5,9 @@
  * local Supabase stack. A user who never comes back has an interrupted
  * analysis, story generation and episode generation plus a failed analysis
  * whose refund didn't go through; one sweep fails and refunds each exactly
- * once, and a second sweep changes nothing.
+ * once, and a second sweep changes nothing. Media jobs (M11) are settled the
+ * same way, database-only: claims a start request left behind and refunds
+ * that didn't go through — never a job the media worker holds.
  *
  * The sweep is limited to this test's users (the lookup is filtered), so it
  * never settles other rows of the local database.
@@ -78,6 +80,9 @@ describe.skipIf(!runnable)("maintenance sweep integration (local Supabase)", () 
       ...deps,
       findUnsettledUsers: async (...args) =>
         (await deps.findUnsettledUsers(...args)).filter((user) => mine.has(user.userId)),
+      // The media files step drains every tombstone in the database: it is tested in the media suite
+      // (tests/integration/media.integration.test.ts), whose own assertions a parallel drain here would race.
+      drainMediaTombstones: async () => ({ removed: 0, failed: false }),
     };
   }
 
@@ -246,5 +251,127 @@ describe.skipIf(!runnable)("maintenance sweep integration (local Supabase)", () 
     expect(second.settlement).toMatchObject({ users: 0, remainingUsers: 0 });
     for (const reference of refunded) expect(await ledgerFor(userId, reference)).toHaveLength(2);
     expect((await getBalance(userId))?.balance).toBe(startBalance! - 1);
+  });
+
+  it("settles media claims left behind and pending media refunds once, never touching a job the worker holds", async () => {
+    const userId = await createUser();
+    const startBalance = (await getBalance(userId))?.balance;
+    const longAgo = new Date(Date.now() - 15 * 60_000).toISOString();
+    const story = await single(
+      admin
+        .from("stories")
+        .insert({
+          user_id: userId,
+          request_id: randomUUID(),
+          title: "Ops sweep media",
+          premise: "A courier finds a letter that rewrites her past.",
+          episode_count: 5,
+          episode_length_seconds: 60,
+        })
+        .select("id")
+        .single(),
+    );
+    const COST = 10;
+    /** A media job on its own character, as the media service claims it (status claimed). */
+    async function mediaJob(name: string, createdAt?: string): Promise<string> {
+      const character = await single(
+        admin.from("media_characters").insert({ user_id: userId, story_id: story.id, display_name: name }).select("id").single(),
+      );
+      const job = await single(
+        admin
+          .from("media_jobs")
+          .insert({
+            user_id: userId,
+            request_id: randomUUID(),
+            kind: "character_reference",
+            character_id: character.id,
+            credits_charged: COST,
+            estimate_usd_micros: 33_600,
+            provider: "fake-image",
+            model: "fake-image-1",
+            price_version: "fake-image-2026-10",
+            input: { v: 1 },
+            ...(createdAt ? { created_at: createdAt } : {}),
+          })
+          .select("id")
+          .single(),
+      );
+      return job.id;
+    }
+    const chargeMedia = (jobId: string) =>
+      deductCredits({
+        userId,
+        amount: COST,
+        referenceId: `media_job:${jobId}`,
+        type: "generation",
+        metadata: { media_job_id: jobId, operation: "image" },
+      });
+    async function setStatus(jobId: string, status: "queued" | "failed" | "cancelled", errorCode?: string) {
+      const { error } = await admin
+        .from("media_jobs")
+        .update({ status, ...(errorCode ? { error_code: errorCode } : {}) })
+        .eq("id", jobId);
+      if (error) throw error;
+    }
+
+    // A start request that charged and then died before queueing, and one that died before charging.
+    const chargedClaim = await mediaJob("Mara Quinn", longAgo);
+    await chargeMedia(chargedClaim);
+    const unchargedClaim = await mediaJob("Elias Venn", longAgo);
+    // Failed and cancelled jobs whose refunds didn't go through.
+    const failed = await mediaJob("Juno Park");
+    await chargeMedia(failed);
+    await setStatus(failed, "failed", "PROVIDER_FAILED");
+    const cancelled = await mediaJob("Ada Reyes");
+    await chargeMedia(cancelled);
+    await setStatus(cancelled, "cancelled");
+    // Not the sweep's: a claim whose start request may still be running, and a queued job (the worker's), however old.
+    const recentClaim = await mediaJob("Tomas Hale");
+    await chargeMedia(recentClaim);
+    const queued = await mediaJob("Iris Vale", longAgo);
+    await chargeMedia(queued);
+    await setStatus(queued, "queued");
+    expect((await getBalance(userId))?.balance).toBe(startBalance! - 5 * COST);
+
+    // ------------------------------------------------------------ first sweep
+    const first = await runMaintenance(sweepDeps(), LIMITS);
+
+    expect(first.ok).toBe(true);
+    expect(first.settlement).toMatchObject({
+      users: 1,
+      runsFound: { analyses: 0, stories: 0, episodes: 0, media: 4 },
+      failedCalls: 0,
+      lookupFailed: false,
+      remainingUsers: 0,
+    });
+    const jobs = await single(
+      admin.from("media_jobs").select("id, status, error_code, credits_refunded").eq("user_id", userId),
+    );
+    const byId = new Map(jobs.map((row) => [row.id, row]));
+    expect(byId.get(chargedClaim)).toMatchObject({ status: "failed", error_code: "INTERRUPTED", credits_refunded: true });
+    expect(byId.get(unchargedClaim)).toMatchObject({ status: "failed", error_code: "INTERRUPTED", credits_refunded: true });
+    expect(byId.get(failed)).toMatchObject({ status: "failed", error_code: "PROVIDER_FAILED", credits_refunded: true });
+    expect(byId.get(cancelled)).toMatchObject({ status: "cancelled", error_code: "CANCELLED", credits_refunded: true });
+    expect(byId.get(recentClaim)).toMatchObject({ status: "claimed", credits_refunded: false });
+    expect(byId.get(queued)).toMatchObject({ status: "queued", credits_refunded: false });
+
+    for (const jobId of [chargedClaim, failed, cancelled]) {
+      expect(await ledgerFor(userId, `media_job:${jobId}`), jobId).toEqual([
+        { type: "generation", amount: -COST },
+        { type: "refund", amount: COST },
+      ]);
+    }
+    expect(await ledgerFor(userId, `media_job:${unchargedClaim}`)).toEqual([]);
+    expect(await ledgerFor(userId, `media_job:${recentClaim}`)).toEqual([{ type: "generation", amount: -COST }]);
+    expect(await ledgerFor(userId, `media_job:${queued}`)).toEqual([{ type: "generation", amount: -COST }]);
+    expect((await getBalance(userId))?.balance).toBe(startBalance! - 2 * COST);
+
+    // ----------------------------------------------------------- second sweep
+    const second = await runMaintenance(sweepDeps(), LIMITS);
+
+    expect(second.ok).toBe(true);
+    expect(second.settlement).toMatchObject({ users: 0, remainingUsers: 0 });
+    for (const jobId of [chargedClaim, failed, cancelled]) expect(await ledgerFor(userId, `media_job:${jobId}`)).toHaveLength(2);
+    expect((await getBalance(userId))?.balance).toBe(startBalance! - 2 * COST);
   });
 });

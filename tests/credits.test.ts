@@ -179,6 +179,28 @@ describe("deductCredits analytics", () => {
     });
   });
 
+  it("records a media job's charge and refund under the media feature", async () => {
+    mocks.rpc.mockResolvedValue({ data: [row({ amount: -10 })], error: null });
+    await deductCredits({
+      userId: USER,
+      amount: 10,
+      referenceId: "media_job:j1",
+      description: "Character reference image",
+      metadata: { media_job_id: "j1", operation: "image" },
+    });
+    expect(mocks.track).toHaveBeenLastCalledWith("credits_used", {
+      userId: USER,
+      properties: { amount: 10, type: "generation", feature: "media", operation: "image" },
+    });
+
+    mocks.rpc.mockResolvedValue({ data: [row({ amount: 100 })], error: null });
+    await refundCredits({ userId: USER, referenceId: "media_job:j2", metadata: { media_job_id: "j2", reason: "EXPIRED" } });
+    expect(mocks.track).toHaveBeenLastCalledWith("credits_refunded", {
+      userId: USER,
+      properties: { amount: 100, feature: "media" },
+    });
+  });
+
   it("records nothing for idempotent replays or rejected deductions", async () => {
     mocks.rpc.mockResolvedValue({ data: [row({ applied: false })], error: null });
     await deductCredits({ userId: USER, amount: 30, referenceId: "job-1" });

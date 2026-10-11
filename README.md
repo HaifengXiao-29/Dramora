@@ -19,7 +19,10 @@ in [`PROJECT_SPEC.md`](./PROJECT_SPEC.md).
 > Supabase project (with custom SMTP) and the Vercel project are still to be
 > set up, following
 > [`docs/PRODUCTION_CHECKLIST.md`](./docs/PRODUCTION_CHECKLIST.md). There is
-> no video, voice, image or audio generation.
+> no video, voice, image or audio generation for users yet: Milestone 11
+> Phase 1 (character references and image-to-video) is in progress, with its
+> job engine built and tested against fake providers only (see **Media
+> generation**).
 
 ### Branding
 
@@ -94,8 +97,10 @@ environment** (Production, Preview, Development) — see **Deployment**.
 | `ANTHROPIC_API_KEY`             | AI tools | **Never**          | Anthropic API key (`sk-ant-…`). Read only by `lib/ai/config.ts`. Without it the Drama Analyzer, the Story Generator and the Episode Generator show as unavailable and nothing is charged; tests never need it. Set a spend limit in the Anthropic Console. |
 | `AI_PROVIDER`                   | No       | No (server-only)   | AI provider adapter. Defaults to `anthropic` (the only adapter today); any other value disables the AI tools (`ai.config_invalid`). |
 | `AI_MODEL`                      | No       | No (server-only)   | Model id used for every AI operation. Defaults to `DEFAULT_MODEL` (`claude-sonnet-5-5`) in `lib/ai/config.ts` and must be one of `SUPPORTED_MODELS` there; any other value disables the AI tools (`ai.config_invalid`). Credit prices assume the default — switching needs a pricing review. Clients can never choose it. |
-| `CRON_SECRET`                   | Prod     | **Never**          | Authorizes the maintenance cron (`Authorization: Bearer <CRON_SECRET>`, sent by Vercel Cron). At least 16 characters, no whitespace (e.g. `openssl rand -hex 32`). Missing → the route refuses to run (503, `ops.cron_not_configured`). Production scope. |
+| `CRON_SECRET`                   | Prod     | **Never**          | Authorizes the maintenance and media crons (`Authorization: Bearer <CRON_SECRET>`, sent by Vercel Cron). At least 16 characters, no whitespace (e.g. `openssl rand -hex 32`). Missing → the route refuses to run (503, `ops.cron_not_configured`). Production scope. |
 | `RATE_LIMIT_SALT`               | Recommended | **Never**       | Salt for the hashed client-address and email subjects of the rate limiter (raw IPs and emails are never stored). Unset → falls back to `SUPABASE_SERVICE_ROLE_KEY`. Changing it only resets the current windows. |
+| `MEDIA_ENABLED`                 | No       | No (server-only)   | `true` / `false` for image and video generation (M11). Off unless set to `true`, all four spending caps are valid and a provider adapter is wired in — none ships yet, so media stays unavailable. See **Media generation**. |
+| `MEDIA_SPEND_USER_DAILY_USD` / `MEDIA_SPEND_USER_MONTHLY_USD` / `MEDIA_SPEND_GLOBAL_DAILY_USD` / `MEDIA_SPEND_GLOBAL_MONTHLY_USD` | Media | No (server-only) | Spending caps on provider cost in decimal USD (> 0, ≤ 100000), per user and global, per UTC day and month. One missing or invalid → media off (fails closed). Proposed defaults (PO to confirm): 8 / 40 per user, 20 / 200 global. |
 
 **Must stay unset everywhere:** `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`,
 `ANTHROPIC_LOG`, `ANTHROPIC_CUSTOM_HEADERS`. The Anthropic SDK reads them
@@ -236,6 +241,23 @@ The migrations create:
   number) is required for both `scene` and `dialogue`. The two CHECKs are
   re-created; every existing row satisfies them unchanged. See **AI Episode
   Generator**.
+- `20261010134700_media.sql` — the media tables (characters' visual
+  profiles, shots, jobs, assets; server-only tombstones and spend
+  reservations), their lifecycle and pinning triggers, `media_claim_jobs()`,
+  `media_reserve_spend()`, `media_finalize_spend()` and the private `media`
+  Storage bucket (only where Storage exists). Additive. See **Media
+  generation**.
+- `20261010134800_media_ops.sql` — drops and re-creates
+  `ops_unsettled_users()` with the same arguments, grants and text-tool
+  behaviour plus a `media` count (no table or row changes), and adds the
+  `ops_media_stalled` and `ops_media_costs_daily` views.
+- `20261010213900_media_engine_fixes.sql` — replaces `media_claim_jobs()`
+  (a queued clip whose provider isn't wired in any more is leased, so the
+  worker settles it instead of it staying queued forever) and the asset
+  guard (a result is stored only for a job that can still produce one, or an
+  expired one; the insert locks the job row), and adds a trigger that marks
+  a refunded job's stored result deleted (tombstoned). No table, column or
+  row changes.
 
 The M9 migrations and the dialogue migration are additive: no table or column
 is dropped, renamed or rewritten. Migrations are forward-only: undo a change
@@ -259,8 +281,8 @@ see §2.2 and §2.6 of the
 
 **Option B — SQL editor.** Open **SQL Editor** in the Supabase dashboard and run
 **every** file in `supabase/migrations/`, one at a time, in filename (timestamp)
-order — currently 14 files, from `20261002213000_foundation.sql` to
-`20261010100000_episode_dialogue.sql`. (Use this only for a fresh project;
+order — currently 17 files, from `20261002213000_foundation.sql` to
+`20261010213900_media_engine_fixes.sql`. (Use this only for a fresh project;
 prefer the CLI so migration history is tracked.)
 
 **Adding migrations later:**
@@ -287,7 +309,8 @@ npm run db:types:local              # …or from the local stack (types/database
   database.
 
 **Local Supabase stack (optional, needs Docker):** `npx supabase start` runs
-Postgres, Auth and Studio locally and applies the migrations (and
+Postgres, Auth, Storage and Studio locally (the media tests need Storage — see
+**Media generation → Local Storage** for the exact command) and applies the migrations (and
 `supabase/seed.sql`) automatically. Put the URL, anon key and service-role key
 it prints (`npx supabase status`) in `.env.local`.
 
@@ -1141,6 +1164,182 @@ one change at a time, dialogue merges); `npm run test:db` runs
 `scripts/db/episodes-test.sql` (RLS, column grants, lifecycle triggers,
 ownership, the `dialogue` kind).
 
+## Media generation (M11, in progress)
+
+Character reference images and image-to-video clips (Milestone 11, Phase 1;
+spec [`docs/milestones/M11-media-phase-1.md`](./docs/milestones/M11-media-phase-1.md),
+decisions D-1…D-10 in
+[`docs/milestones/M11-decision-record.md`](./docs/milestones/M11-decision-record.md)).
+
+> **Status: Phase 1.1 — fake providers only.** The schema, the job engine
+> (database queue + worker), credits and refunds, spending caps, private
+> storage and delivery, provider callbacks and the maintenance-sweep step
+> exist and are tested end to end against the local stack with **fake**
+> providers. No real provider adapter ships yet, so media is **unavailable in
+> the app** (`config.status` → `media.reason: "no_provider"`, even with
+> `MEDIA_ENABLED=true`), there is no UI and nothing calls a provider or costs
+> money. Next: P1.2 (Gemini image adapter, character references and
+> approval UI), P1.3 (Kling image-to-video adapter, shots, takes, preview),
+> P1.4 (media overview, hardening, real-provider acceptance — paid tests only
+> with separate PO approval). Kling stays off for real users until its
+> commercial-use terms are confirmed in writing.
+
+**Architecture.**
+
+```text
+(P1.2/P1.3 actions) ─▶ media service (lib/media/service.ts, service role)
+   start: validate → own subject → available (enabled, caps, provider) → replay → media quota
+          → claim (claimed: not runnable, not charged; input, cost, price frozen)
+          → reserve spend (media_reserve_spend; refused on false or any error)
+          → charge "media_job:{id}" (credit service) → queued
+GET /api/cron/media (every minute) / after() kicks ─▶ worker (lib/media/worker.ts)
+   media_claim_jobs (FOR UPDATE SKIP LOCKED, provider slots) → per job, guarded by status + lease:
+     image:  queued → running → generate → validate → store → succeeded
+     clip:   queued → running → submit → provider_processing → poll → fetch → validate → store → succeeded
+     unknown outcome → reconciling: look the task up by job id → adopt | resubmit (same id) after 2 misses
+     failures → failed + one refund (createSettlement); tombstones drained
+POST /api/media/callback/<provider> ─▶ verified signature → wake the job (hint only)
+GET /api/media/assets/<id> ─▶ session + owner check → stream from the private bucket (ranges)
+```
+
+- Tables (migration `20261010134700_media.sql`): `media_characters` (the
+  visual layer of a story-bible character, keyed by story + lower-cased name;
+  identity stays in the bible), `media_shots` (a scene of a pinned, completed,
+  generated script version — immutable pin), `media_shot_characters` (≤ 3),
+  `media_jobs` (one provider call = one charge; a guard trigger allows only
+  the legal transitions and freezes settled rows), `media_assets` (one
+  validated file each), plus the server-only `media_storage_tombstones` and
+  `media_spend_reservations`. Users read their own rows (without internal
+  columns: provider, input, lease, cost, storage path); every write is the
+  server's. `20261010134800_media_ops.sql` adds the `media` count to
+  `ops_unsettled_users()` and the `ops_media_stalled` / `ops_media_costs_daily`
+  views.
+- Providers: application code uses only `ImageProvider` / `VideoProvider`
+  (`lib/media/providers/types.ts`); each vendor gets one adapter file under
+  `lib/media/providers/` (none yet) and its keys are read only in
+  `lib/media/config.ts`. Fakes live only in `tests/support/fake-media.ts`; no
+  setting can select them.
+- Credits (`MEDIA_CREDIT_COSTS` in `lib/config/credits.ts`, **provisional**
+  until the PO confirms; separate from `CREDIT_COSTS`): 10 per image
+  (reference or keyframe), 20 per second of clip with native audio, 15 per
+  second silent (a 5 s clip with audio = 100, 8 s = 160). One charge per job
+  (`media_job:{id}`), before the job can run; a regeneration is a new job.
+  Refunded once (same reference) on a provider refusal, a permanent provider
+  failure, invalid output, a save that failed after its retries, transient
+  errors after the last attempt, a cancel before submission, an interrupted
+  image call, or expiry after the 24 h reconciliation horizon. An unknown
+  outcome is reconciled first, never refunded or resubmitted blindly: once a
+  clip's submit was sent with an unknown outcome, only the provider's answer
+  or the horizon settles it (not the submit-attempt cap, not a provider
+  switch). A result that arrives after expiry is delivered free when a
+  verified provider callback names the job (expired jobs aren't polled; no
+  callback, no late delivery). A job that ends refunded never keeps a result
+  (the database marks one stored meanwhile deleted). A cancel is possible
+  only before anything was sent (for an image job: before its first call).
+- Spending caps on provider cost (micro-USD, per user and global, per UTC day
+  and month) are reserved before the charge and fail closed: over a cap, a
+  cap the database can't apply, or any error → refused, nothing charged.
+  Actual cost is recorded from the provider's usage; every image call counts
+  (a retried image job reserves the estimate for each earlier call, at once).
+- Quota: its own instance of the shared quota (`lib/media/quota.ts`): 2 media
+  jobs in flight, 30 starts and 10 counted failures (refusals, invalid
+  output, timeouts) per user per day — separate from the text tools' budgets.
+- Storage: one private bucket, `media` (50 MiB per file; PNG, JPEG and MP4
+  only), created by the migration, with **no `storage.objects` policies** —
+  only the server's service role reads or writes it. Files are validated
+  before upload (signature, type, size, 9:16 dimensions, MP4 duration ± 1 s,
+  audio track when asked for) and written once to `<user>/<story>/<file id>.<ext>`.
+  Browsers get them only from `GET /api/media/assets/<id>`: signed-in owner
+  of a ready asset only, streamed through our origin with byte ranges (200 /
+  206 / 416), the stored content type, `Cache-Control: private, no-store`,
+  `?download=1` for a download; every other request (signed out, another
+  user, unknown or deleted id) gets the same empty 404. Storage URLs and
+  signed URLs never reach a browser or a log (the logger also redacts URL
+  credentials). Deleting an asset leaves a tombstone; the worker and the
+  maintenance sweep drain them (the sweep also while media is off), and a
+  file the worker couldn't remove gets one too.
+- Callbacks: `POST /api/media/callback/<provider>` (outside the proxy, no
+  session) accepts only the wired video provider's name, a body ≤ 64 KiB and
+  a valid Standard Webhooks signature (± 5 min); it only wakes the job — the
+  worker re-reads the task from the provider. With no provider wired (P1.1)
+  every callback gets 404.
+- Maintenance: the sweep's media step is database-only (pending refunds, and
+  `claimed` jobs a start request left behind for 10 minutes); jobs at a
+  provider belong to the worker. It also removes the Storage files of
+  deleted assets (one batch of tombstones per run; Storage only, never a
+  provider), whatever the media configuration. `ops_media_stalled` lists jobs whose lease
+  expired over 5 minutes ago or that are overdue by over 15.
+
+**Environment** (all server-only; `.env.example` §3): `MEDIA_ENABLED`
+(`true`/`false`; anything else = off) and the four caps
+`MEDIA_SPEND_USER_DAILY_USD`, `MEDIA_SPEND_USER_MONTHLY_USD`,
+`MEDIA_SPEND_GLOBAL_DAILY_USD`, `MEDIA_SPEND_GLOBAL_MONTHLY_USD` (decimal
+USD, > 0, ≤ 100000; proposed defaults, to be confirmed by the PO: user 8 per
+day / 40 per month, global 20 / 200). One missing or invalid cap → media off.
+`CRON_SECRET` also authorizes the media cron. Provider keys and callback
+secrets arrive with their adapters (P1.2/P1.3), read only in
+`lib/media/config.ts`.
+
+**Local Storage.** The media integration tests need Supabase Storage in the
+local stack. Start it with Storage and without the services the app doesn't
+use (this keeps the database volume; never pass `--no-backup`):
+
+```bash
+npx supabase stop
+npx supabase start -x realtime,imgproxy,edge-runtime,logflare,vector,supavisor
+npx supabase status    # storage running (STORAGE_S3_URL listed); Studio → Storage shows "media" (private)
+```
+
+Apply new migrations to a running stack with `npx supabase migration up
+--local` (the media migration creates the bucket only where Storage's schema
+exists, so it is a no-op in the plain-PostgreSQL `npm run test:db`).
+
+**Running the worker locally.** Vercel Cron runs only on Production
+deployments, so locally (and on Preview) call the route yourself with the
+bearer token. Put a `CRON_SECRET` of at least 16 characters in `.env.local`,
+start the dev server, then:
+
+```bash
+curl -s -H "Authorization: Bearer $CRON_SECRET" http://localhost:3000/api/cron/media
+# P1.1 (no provider): {"ok":true,"skipped":"disabled"} — no database call
+# media available:    {"ok":true,"claimed":…,"succeeded":…,"failed":…,"reconciling":…,"deferred":…,"tombstonesRemoved":…}
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3000/api/cron/media   # 401 (503 without CRON_SECRET)
+```
+
+The route has `maxDuration = 300`; one tick stops starting provider work
+after 150 s and starts a job only if its worst case (every call it may make
+running into its timeout, `jobWorstCaseMs`) ends within 280 s. All tunable
+media timings live in `MEDIA_TIMINGS` (`lib/media/config.ts`).
+
+**Tests (no provider keys, no cost).**
+
+- `npm test`: `tests/media-*.test.ts` — configuration and caps parsing,
+  validation of files and inputs, callbacks (signatures, payload hints), the
+  service and worker over an in-memory repository with the fakes (every
+  injected failure, reconciliation, leases, refunds), storage adapter, quota,
+  the cron, callback and asset routes.
+- `npm run test:db`: `scripts/db/media-test.sql` (RLS, column grants, the
+  anonymous guard, lifecycle and pinning triggers, claims, spend caps) and
+  `scripts/db/media-concurrency.sh` (leases, provider slots and spending
+  caps under parallel callers), plus the privilege, anonymous-session and ops
+  suites.
+- `npm run test:integration` (local stack with Storage):
+  `tests/integration/media.integration.test.ts` runs the real service,
+  worker, credit ledger, rate-limit counters and Storage with fake providers
+  — reference → keyframe → clip end to end, duplicate requests (one job, one
+  charge, one provider task), every injected failure refunded exactly once,
+  crash recovery by job id without resubmitting, spending caps failing
+  closed, direct bucket access refused (anon key, another user, even the
+  owner), the asset route with real session cookies, signed-URL expiry,
+  bucket limits and tombstones. The sweep's media step and the media tables'
+  anonymous guard are covered in `ops-maintenance` and `rls-anonymous`.
+
+**Production** (see the checklist): the per-minute media cron needs a Vercel
+plan that allows it (Pro), and Storage in production needs a Supabase paid
+plan (Pro) — both PO decisions, verify the limits (function duration,
+response streaming of 50 MiB clips, Storage size). Nothing media-related is
+enabled until a provider adapter exists and the PO approves it.
+
 ## Accounts: sign-up, password reset and onboarding
 
 **Sign-up and email confirmation.** With *Confirm email* on (required in
@@ -1440,6 +1639,10 @@ a counts-only summary, and 500 when a step failed or settling stalled.
 - calls each tool's own `settleUnfinished(userId)` — the code a page visit
   runs — so each run is failed and refunded once, through the credit service;
   nothing touches runs or the ledger directly;
+- removes the Storage files of deleted media assets (one batch of tombstones
+  per run, before settling; Storage and the tombstone table only, never a
+  provider), whatever the media configuration — so deleted files, a deleted
+  account's included, don't wait while media is switched off;
 - logs `ops.maintenance` (info; warn when users remain; error when a step
   failed) and `ops.settle_stalled` when none of the attempted users made
   progress.
@@ -1449,6 +1652,13 @@ Without the cron, interrupted runs settle only when their user comes back.
 Vercel runs crons on production deployments only, and how often depends on
 the plan (Hobby allows only daily jobs at the time of writing — verify on
 Vercel's cron limits page; use a paid plan or a daily schedule there).
+
+**Media cron.** `vercel.json` also schedules `GET /api/cron/media` every
+minute (`* * * * *`, same `CRON_SECRET` bearer auth, `maxDuration` 300): one
+tick of the media worker (see **Media generation**). While media is
+unavailable — always in P1.1 — it answers `{"ok":true,"skipped":"disabled"}`
+without touching the database (the maintenance sweep still removes deleted
+media files meanwhile). A per-minute schedule needs a paid Vercel plan.
 
 **Ops views** (service-role only; run them in the Supabase SQL editor, which
 runs as `postgres`):
@@ -1508,9 +1718,9 @@ Open [http://localhost:3000](http://localhost:3000).
 | `npm run lint`       | ESLint. |
 | `npm run typecheck`  | Generate Next.js route types, then `tsc --noEmit`. |
 | `npm test`           | Unit tests (Vitest): validation, redirects, auth (cookies, throttles, sessions), env, navigation, dates, release status, credit service, billing (plan resolver, credit policy, Stripe normalizers, webhook signatures/processing, test/live mode), rate limits, logger, security headers, the cron route and maintenance sweep, and the AI layer, analyzer service, Story Generator and Episode Generator (schemas, prompts, validation, quotas, paid workflow) with a fake provider — no API key. Also static guards over the source: modules that read server-side variables or hold secrets start with `import "server-only"` and no client component reaches one (`tests/server-only-boundary.test.ts`), only the allowed modules use the service-role client or key (`tests/admin-client-imports.test.ts`), and the Node/PostgreSQL versions agree (`tests/toolchain-versions.test.ts`). |
-| `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs every SQL suite in `scripts/db/` — RLS, privilege invariants, credits, billing, analyzer, stories, episodes, analytics, rate limits, hardening, billing mode, ops, anonymous sessions — plus the credit, billing and per-user-cap concurrency tests. A missing suite fails the run (needs PostgreSQL binaries; no Docker). On a server whose major isn't production's (`supabase/config.toml` `major_version`, 17) it still runs every suite but prints a WARNING before and after the result. |
+| `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs every SQL suite in `scripts/db/` — RLS, privilege invariants, credits, billing, analyzer, stories, episodes, analytics, rate limits, hardening, billing mode, ops, anonymous sessions, media — plus the credit, billing, per-user-cap and media concurrency tests. A missing suite fails the run (needs PostgreSQL binaries; no Docker). On a server whose major isn't production's (`supabase/config.toml` `major_version`, 17) it still runs every suite but prints a WARNING before and after the result. |
 | `npm run test:db:docker` | Same as `test:db`, inside a `postgres:17` container (what the CI workflow runs; pinned by `tests/toolchain-versions.test.ts`) — the PostgreSQL 17 gate, and the fallback if native `initdb` fails (e.g. macOS shared-memory or ICU problems). |
-| `npm run test:integration` | Runs the real services against the local Supabase stack (`npx supabase start`, `.env.local`), with Stripe simulated in memory and a fake AI provider (no Stripe or AI keys needed): credits, checkout, webhooks, test/live mode, the three AI tools (refunds, quotas, concurrency, idempotency), plan changes, auth throttles, the maintenance sweep, and RLS through the Data API (cross-user access, caps, anonymous sessions). Creates and deletes its own test users. |
+| `npm run test:integration` | Runs the real services against the local Supabase stack (`npx supabase start`, `.env.local`), with Stripe simulated in memory and a fake AI provider (no Stripe or AI keys needed): credits, checkout, webhooks, test/live mode, the three AI tools (refunds, quotas, concurrency, idempotency), plan changes, auth throttles, the maintenance sweep, RLS through the Data API (cross-user access, caps, anonymous sessions), and media with fake providers and real Storage (needs Storage in the local stack — see **Media generation**). Creates and deletes its own test users and files. |
 | `npm run stripe:setup` | Creates/finds the Stripe products, prices and portal configuration and prints the env vars. Test mode by default; `-- --live` for live mode (see **Live mode**). |
 | `npm run build`      | Production build. |
 
@@ -1593,8 +1803,8 @@ rollback considerations — is in
    `https://<your-domain>/auth/callback?**` to **Redirect URLs**, and
    configure SMTP (see **Supabase setup**, checklist §2.3–§2.4) — otherwise
    confirmation and reset links fall back to the default Site URL.
-9. Deploy. Confirm `/api/cron/maintenance` is listed under Vercel → Settings
-   → Cron Jobs and check the `config.status` log line. The live Stripe
+9. Deploy. Confirm `/api/cron/maintenance` and `/api/cron/media` are listed
+   under Vercel → Settings → Cron Jobs and check the `config.status` log line. The live Stripe
    webhook endpoint comes with the billing launch (see **Live mode**).
 
 **Backups and rollback.** Which backups exist (daily backups, retention,
@@ -1613,6 +1823,9 @@ app/
   api/stripe/webhook/   Stripe webhook endpoint (signature-verified)
   api/analytics/        Cookieless page-view counter for public pages
   api/cron/maintenance/ Maintenance sweep for Vercel Cron (CRON_SECRET bearer auth)
+  api/cron/media/       Media worker tick for Vercel Cron (CRON_SECRET bearer auth)
+  api/media/            Provider callbacks (callback/[provider], signature-verified) and private
+                        file delivery (assets/[id], owner only)
   billing/              Checkout return pages (/billing/success, /billing/cancel)
   dashboard/            Protected app: home, projects, analyzer (+ /analyzer/[id] reports),
                         stories (+ /stories/new, /stories/[id] workspace, /stories/[id]/episodes/<n>
@@ -1657,6 +1870,8 @@ lib/
   rate-limit/           Server-side fixed-window rate limiter (rate_limit_counters, service role; fails open)
   ops/                  Maintenance sweep, cron authorization, config.status startup summary
   analytics/            Event catalog, track(), public-page counter
+  media/                Media (M11): config (caps, timings, providers), service, worker, repository and storage
+                        (service role), quota, settlement, file validation, callbacks, errors, provider interfaces
   projects/, profile/   Server actions and domain constants
   validation/           Zod schemas
   env.ts, env.server.ts, errors.ts, logger.ts, seo.ts, forms.ts, format.ts, notices.ts
@@ -1668,13 +1883,13 @@ supabase/
 scripts/                test-db.sh + SQL suites (RLS, privileges, credits, billing, billing mode, analyzer, stories,
                         episodes, analytics, rate limits, hardening, ops, anonymous sessions), concurrency tests,
                         stripe-setup.mts (+ stripe-setup-checks.mts)
-tests/                  Vitest unit tests; tests/integration/ runs against the local stack; tests/support/ has the Stripe simulator and the fake AI provider
+tests/                  Vitest unit tests; tests/integration/ runs against the local stack; tests/support/ has the Stripe simulator, the fake AI provider and the fake media providers and storage
 docs/                   Milestone specs and roadmap; PRODUCTION_CHECKLIST.md
 .github/pending-workflows/  CI (ci.yml): pull-request checks, inactive until moved to .github/workflows/ (see Operations → CI)
 proxy.ts                Next.js proxy (formerly "middleware"): session refresh + route gating
 instrumentation.ts      config.status startup line and request.error logging
 next.config.ts          Security headers (CSP, HSTS, …)
-vercel.json             Cron schedule for /api/cron/maintenance
+vercel.json             Cron schedules for /api/cron/maintenance and /api/cron/media
 ```
 
 ### Architecture notes
@@ -1816,6 +2031,14 @@ shadcn/ui; Supabase SSR auth (sign-up, login, logout, email callback);
 - AI and logging: the per-attempt timeout covers the response body; generation logs carry run and user ids, the failed line provider diagnostics; database errors no longer log a refused row's values
 - Guards: tests for the server-only boundary, the service-role allow-list and the Node/PostgreSQL versions; SQL self-checks for the harness's default privileges, a read allow-list for `authenticated`, exact index definitions; retrying "New story" with the other button reuses its request id
 - Docs: deploy ordering and migration naming rules, the restore runbook for Stripe customer mappings, new alerts, accepted limitations and product-owner decisions (checklist §9–§11)
+
+**Milestone 11 — Phase 1.1** (in progress; fake providers only, nothing user-visible):
+
+- Media schema with lifecycle and pinning triggers, a database job queue (`media_claim_jobs`, leases, provider slots) and the media worker with reconciliation by job id (no blind resubmission)
+- One credit charge per job (`media_job:{id}`), refunds exactly once through the shared settlement, provisional `MEDIA_CREDIT_COSTS`
+- Fail-closed spending caps (`media_reserve_spend`), a separate media quota, the sweep's database-only media step and the `ops_media_*` views
+- Private `media` bucket without `storage.objects` policies, file validation before storage, owner-only streaming delivery (`/api/media/assets/[id]`), signed provider callbacks, per-minute media cron
+- Unit, SQL, concurrency and integration tests with fake providers and real local Storage
 
 ## Future milestones
 

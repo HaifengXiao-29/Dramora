@@ -164,7 +164,8 @@ select pg_temp.expect_none('authenticated can read exactly the intended tables',
   ),
   intended (tbl) as (values
     ('profiles'), ('projects'), ('credit_balances'), ('credit_transactions'), ('subscriptions'),
-    ('drama_analyses'), ('stories'), ('story_versions'), ('episodes'), ('episode_versions')
+    ('drama_analyses'), ('stories'), ('story_versions'), ('episodes'), ('episode_versions'),
+    ('media_characters'), ('media_shots'), ('media_shot_characters'), ('media_jobs'), ('media_assets')
   )
   (select 'unexpected ' || tbl from actual except select 'unexpected ' || tbl from intended)
   union all
@@ -208,7 +209,20 @@ select pg_temp.expect_none('authenticated can read exactly the intended columns'
                            'updated_at']),
         ('episode_versions', array['id', 'episode_id', 'user_id', 'kind', 'target', 'base_version_id', 'story_version_id',
                                    'version_number', 'status', 'direction', 'content', 'script_text', 'error_code',
-                                   'credits_charged', 'credits_refunded', 'created_at', 'updated_at', 'completed_at'])
+                                   'credits_charged', 'credits_refunded', 'created_at', 'updated_at', 'completed_at']),
+        ('media_characters', array['id', 'user_id', 'story_id', 'name_key', 'display_name', 'linked_story_version_id',
+                                   'appearance', 'wardrobe', 'consistent_traits', 'approved_asset_id', 'profile_revision',
+                                   'created_at', 'updated_at']),
+        ('media_shots', array['id', 'user_id', 'story_id', 'episode_id', 'episode_version_id', 'scene_number', 'position',
+                              'prompt', 'duration_seconds', 'audio_mode', 'aspect', 'resolution', 'keyframe_asset_id',
+                              'selected_take_asset_id', 'created_at', 'updated_at']),
+        ('media_shot_characters', array['shot_id', 'character_id', 'user_id']),
+        ('media_jobs', array['id', 'user_id', 'kind', 'character_id', 'shot_id', 'status', 'credits_refunded',
+                             'credits_charged', 'submitted_at', 'completed_at', 'error_code', 'error_retryable',
+                             'output_asset_id', 'created_at', 'updated_at']),
+        ('media_assets', array['id', 'user_id', 'story_id', 'kind', 'character_id', 'shot_id', 'job_id', 'mime',
+                               'byte_size', 'width', 'height', 'duration_ms', 'video_codec', 'has_audio', 'status',
+                               'created_at'])
       ) t (tbl, cols)
   )
   (select 'unexpected ' || tbl || '.' || col from actual
@@ -222,7 +236,9 @@ $q$) \g /dev/null
 
 -- Internal identifiers, idempotency keys, Stripe ids and model telemetry stay
 -- server-side even on the user's own rows (named here so they can't simply be
--- added to the list above).
+-- added to the list above) — and so do media jobs' provider details, inputs,
+-- scheduling, leases and USD cost, media assets' storage location, checksum
+-- and provider, and everything in the server-only media tables.
 select pg_temp.expect_none('authenticated cannot read internal columns', $q$
   with hidden (tbl, col) as (values
     ('credit_transactions', 'reference_id'), ('credit_transactions', 'metadata'),
@@ -237,7 +253,17 @@ select pg_temp.expect_none('authenticated cannot read internal columns', $q$
     ('story_versions', 'input_tokens'), ('story_versions', 'output_tokens'), ('story_versions', 'latency_ms'),
     ('episode_versions', 'request_id'), ('episode_versions', 'provider'), ('episode_versions', 'model'),
     ('episode_versions', 'prompt_version'), ('episode_versions', 'schema_version'),
-    ('episode_versions', 'input_tokens'), ('episode_versions', 'output_tokens'), ('episode_versions', 'latency_ms')
+    ('episode_versions', 'input_tokens'), ('episode_versions', 'output_tokens'), ('episode_versions', 'latency_ms'),
+    ('media_jobs', 'request_id'), ('media_jobs', 'provider'), ('media_jobs', 'model'), ('media_jobs', 'price_version'),
+    ('media_jobs', 'input'), ('media_jobs', 'provider_task_id'), ('media_jobs', 'attempts'),
+    ('media_jobs', 'next_run_at'), ('media_jobs', 'lease_owner'), ('media_jobs', 'lease_expires_at'),
+    ('media_jobs', 'deadline_at'), ('media_jobs', 'reconcile_until'), ('media_jobs', 'estimate_usd_micros'),
+    ('media_jobs', 'actual_usd_micros'),
+    ('media_assets', 'bucket'), ('media_assets', 'path'), ('media_assets', 'sha256'), ('media_assets', 'provider'),
+    ('media_assets', 'model'),
+    ('media_storage_tombstones', 'bucket'), ('media_storage_tombstones', 'path'),
+    ('media_spend_reservations', 'user_id'), ('media_spend_reservations', 'estimate_micros'),
+    ('media_spend_reservations', 'actual_micros')
   )
   select h.tbl || '.' || h.col || case when a.attnum is null then ' (no such column)' else '' end
     from hidden h
@@ -436,6 +462,44 @@ begin
     reset role;
   end loop;
   raise notice 'PASS API roles cannot touch the ledger sequence or call trigger functions';
+end $$;
+
+-- The media RPCs (job leases, spending caps) are server-only: API roles can't
+-- call them, and they run as their owner with an empty search_path.
+do $$
+declare
+  r text;
+  f text;
+begin
+  foreach f in array array[
+    'public.media_claim_jobs(text, integer, integer, jsonb)',
+    'public.media_reserve_spend(uuid, uuid, bigint, bigint, bigint, bigint, bigint)',
+    'public.media_finalize_spend(uuid, bigint, boolean)'
+  ] loop
+    assert (select prosecdef and proconfig @> array['search_path=""'] from pg_proc where oid = f::regprocedure),
+      format('%s is SECURITY DEFINER with an empty search_path', f);
+    assert has_function_privilege('service_role', f, 'EXECUTE'), format('service_role can execute %s', f);
+  end loop;
+  foreach r in array array['anon', 'authenticated'] loop
+    execute format('set local role %I', r);
+    begin
+      perform * from public.media_claim_jobs('w', 1, 60, '{}');
+      raise exception 'FAIL: % leased media jobs', r;
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      perform public.media_reserve_spend(gen_random_uuid(), gen_random_uuid(), 1, 1, 1, 1, 1);
+      raise exception 'FAIL: % reserved media spend', r;
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      perform public.media_finalize_spend(gen_random_uuid(), 1, false);
+      raise exception 'FAIL: % finalized media spend', r;
+    exception when insufficient_privilege then null;
+    end;
+    reset role;
+  end loop;
+  raise notice 'PASS API roles cannot call the media RPCs (lease, reserve, finalize)';
 end $$;
 
 -- Credit writes still work for the server after the revoke (under

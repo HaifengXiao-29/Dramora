@@ -330,6 +330,71 @@ describe("redactText", () => {
     expect(result).toBe("a".repeat(300));
   });
 
+  it.each([
+    [
+      "a Supabase signed storage URL",
+      "https://ref.supabase.co/storage/v1/object/sign/media/u/s/a.mp4?token=abc.DEF-123_xyz",
+      "https://ref.supabase.co/storage/v1/object/sign/media/u/s/a.mp4?token=[redacted]",
+    ],
+    [
+      "an S3 presigned URL",
+      "https://b.s3.amazonaws.com/v.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAEXAMPLE%2F20261010&X-Amz-Date=20261010T000000Z&X-Amz-Security-Token=IQoJb3JpZ2lu&X-Amz-Signature=3f2a9c&X-Amz-Expires=3600",
+      "https://b.s3.amazonaws.com/v.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=[redacted]&X-Amz-Date=20261010T000000Z&X-Amz-Security-Token=[redacted]&X-Amz-Signature=[redacted]&X-Amz-Expires=3600",
+    ],
+    [
+      "a GCS signed URL",
+      "https://storage.googleapis.com/b/v.mp4?X-Goog-Signature=a1b2c3&X-Goog-Credential=svc%40p.iam",
+      "https://storage.googleapis.com/b/v.mp4?X-Goog-Signature=[redacted]&X-Goog-Credential=[redacted]",
+    ],
+    [
+      "a CloudFront signed URL",
+      "https://d1.cloudfront.net/v.mp4?Expires=1760000000&Signature=Ab~cD-eF_&Key-Pair-Id=K2JCJMDEHXQW5F",
+      "https://d1.cloudfront.net/v.mp4?Expires=1760000000&Signature=[redacted]&Key-Pair-Id=K2JCJMDEHXQW5F",
+    ],
+    [
+      "an Azure SAS URL",
+      "https://a.blob.core.windows.net/c/v.mp4?sv=2024-01-01&se=2026-10-10&sig=Zm9vYmFy%3D",
+      "https://a.blob.core.windows.net/c/v.mp4?sv=2024-01-01&se=2026-10-10&sig=[redacted]",
+    ],
+    [
+      "API keys and access tokens",
+      "GET /v1/models?key=AIzaSyExample123&access_token=ya29.abc&api_key=k1",
+      "GET /v1/models?key=[redacted]&access_token=[redacted]&api_key=[redacted]",
+    ],
+  ])("redacts the credentials in %s, keeping the other parameters", (_, input, expected) => {
+    expect(redactText(input, 1_000)).toBe(expected);
+  });
+
+  it("redacts query credentials case-insensitively, up to the next delimiter, wherever the URL appears", () => {
+    expect(redactText('fetch failed for "https://x.test/r.mp4?TOKEN=secret1#frag" (404)')).toBe(
+      'fetch failed for "https://x.test/r.mp4?TOKEN=[redacted]#frag" (404)',
+    );
+    expect(redactText("download https://x.test/a?width=720&token=s2 then https://y.test/b?sig=s3")).toBe(
+      "download https://x.test/a?width=720&token=[redacted] then https://y.test/b?sig=[redacted]",
+    );
+    expect(redactText("plain text without credentials: width=720&height=1280")).toBe("plain text without credentials: width=720&height=1280");
+  });
+
+  it("redacts signed URLs in logged errors and their causes", () => {
+    const error = new Error("upload failed: https://ref.supabase.co/object/upload/sign/media/p.png?token=upload-secret-1", {
+      cause: new Error("GET https://cdn.test/v.mp4?X-Amz-Signature=deadbeef failed"),
+    });
+    logger.error("media.save_failed", { jobId: "j1", error });
+    const line = JSON.stringify(printed("error"));
+    expect(line).not.toContain("upload-secret-1");
+    expect(line).not.toContain("deadbeef");
+    expect(line).toContain("token=[redacted]");
+    expect(line).toContain("X-Amz-Signature=[redacted]");
+  });
+
+  it("stays fast on long runs that look like parameter names", () => {
+    const hostile = `${"a_".repeat(50_000)}x`;
+    const started = performance.now();
+    redactText(hostile);
+    redactText("a".repeat(100_000));
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it("still redacts a secret or email that straddles the cut", () => {
     const filler = "x".repeat(290);
     expect(redactText(`${filler} someone@example.com ${"y".repeat(50_000)}`)).toBe(`${filler} [email] y`);

@@ -200,6 +200,23 @@ describe("creditUsage", () => {
     expect(parseEventProperties("episode_generated", { operation: "edit" }).success).toBe(false);
   });
 
+  it("maps media jobs (lib/media/service.ts) to the media feature first, whatever else the metadata carries", () => {
+    expect(creditUsage({ media_job_id: "j", operation: "image" })).toEqual({ feature: "media", operation: "image" });
+    expect(creditUsage({ media_job_id: "j", operation: "video" })).toEqual({ feature: "media", operation: "video" });
+    // Refunds (createSettlement) carry only the job id and a reason.
+    expect(creditUsage({ media_job_id: "j", reason: "REFUSED" })).toEqual({ feature: "media", operation: "other" });
+    // A media charge is never counted as a story, episode or analysis.
+    expect(creditUsage({ media_job_id: "j", episode_id: "e", episode_version_id: "v", story_version_id: "s", analysis_id: "a", operation: "video" })).toEqual({
+      feature: "media",
+      operation: "video",
+    });
+    expect(creditUsage({ media_job_id: "j", operation: "make me a movie" })).toEqual({ feature: "media", operation: "other" });
+    for (const operation of ["image", "video"] as const) {
+      expect(parseEventProperties("credits_used", { ...SAMPLES.credits_used, feature: "media", operation }).success, operation).toBe(true);
+    }
+    expect(parseEventProperties("credits_refunded", { amount: 10, feature: "media" }).success).toBe(true);
+  });
+
   it("never copies unknown metadata through", () => {
     expect(creditUsage({ story_version_id: "v", operation: "write my secret premise" })).toEqual({
       feature: "story",

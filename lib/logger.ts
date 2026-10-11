@@ -13,10 +13,11 @@ import "server-only";
  * Errors passed as `context.error` are reduced to safe scalar fields (see
  * serializeError): never headers, request/response bodies or SDK payloads,
  * nor the row a database constraint refused (its `details`), strings are
- * truncated with emails and key-like secrets redacted, and stack traces are
- * kept only in development. Anthropic and Stripe API errors (an
- * HTTP response from the provider) are logged without their message, which
- * quotes the provider's response and can echo the request.
+ * truncated with emails, key-like secrets and signed-URL query credentials
+ * redacted, and stack traces are kept only in development. Anthropic and
+ * Stripe API errors (an HTTP response from the provider) are logged without
+ * their message, which quotes the provider's response and can echo the
+ * request.
  *
  * Never pass secrets, passwords, tokens, emails, user content or raw request
  * bodies as context — pass ids, codes, counts and enums.
@@ -50,8 +51,19 @@ const SECRETS = [
 ];
 
 /**
- * Makes free text safe to log: emails and key-like secrets are redacted and
- * the result is cut to `max` characters. Shared with instrumentation.ts.
+ * Credentials in URL query strings (signed storage and provider result URLs,
+ * API keys): any parameter named …token, …key, …signature, …credential or
+ * sig — Supabase `token=`, S3 / GCS `X-Amz-*` / `X-Goog-*` signatures,
+ * credentials and security tokens, CloudFront `Signature=`, Azure SAS `sig=`,
+ * `key=` / `api_key=`. The value is redacted, the name kept:
+ * `?token=[redacted]&width=720`.
+ */
+const QUERY_SECRET = /((?:[a-z0-9]+[_-])*(?:token|key|apikey|signature|credential|sig))=[^&#\s"'<>]+/gi;
+
+/**
+ * Makes free text safe to log: emails, key-like secrets and signed-URL query
+ * credentials are redacted and the result is cut to `max` characters. Shared
+ * with instrumentation.ts.
  */
 export function redactText(value: string, max = MAX_TEXT_LENGTH): string {
   // Cut before redacting: the email pattern backtracks quadratically on long
@@ -60,6 +72,7 @@ export function redactText(value: string, max = MAX_TEXT_LENGTH): string {
   let text = value.length > max + REDACT_MARGIN ? value.slice(0, max + REDACT_MARGIN) : value;
   text = text.replace(EMAIL, "[email]");
   for (const pattern of SECRETS) text = text.replace(pattern, "[redacted]");
+  text = text.replace(QUERY_SECRET, "$1=[redacted]");
   return text.length > max ? text.slice(0, max) : text;
 }
 

@@ -8,6 +8,10 @@ import { EPISODE_GENERATION_STALE_AFTER_MS } from "@/lib/config/episodes";
 import { STORY_GENERATION_STALE_AFTER_MS } from "@/lib/config/stories";
 import { getEpisodeService } from "@/lib/episodes/service";
 import { logger } from "@/lib/logger";
+import { getMediaRepository } from "@/lib/media/repository";
+import { getMediaService } from "@/lib/media/service";
+import { createSupabaseMediaStorage } from "@/lib/media/storage";
+import { drainMediaTombstones, type TombstoneDrain } from "@/lib/media/tombstones";
 import { pruneRateLimits } from "@/lib/rate-limit";
 import { getStoryService } from "@/lib/stories/service";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -17,13 +21,26 @@ import { createAdminClient } from "@/lib/supabase/admin";
  *
  * Interrupted AI runs (processing past the stale threshold) and refunds that
  * didn't go through (failed, not refunded) otherwise settle only when the same
- * user comes back to that tool. The sweep finds those users across all three
- * paid tools (ops_unsettled_users, service-role) and calls each tool's own
- * settleUnfinished(userId) — the exact code a page visit runs, so a run is
- * failed and refunded once, idempotently, through the credit service. Nothing
- * here touches runs or the ledger directly.
+ * user comes back to that tool. The sweep finds those users across all paid
+ * tools — the three text tools and media jobs (ops_unsettled_users,
+ * service-role) — and calls each tool's own settleUnfinished(userId): the
+ * exact code a page visit runs, so a run is failed and refunded once,
+ * idempotently, through the credit service. Nothing here touches runs, jobs
+ * or the ledger directly.
  *
- * It also prunes expired rate-limit windows. Bounded per run: up to
+ * Media jobs follow their own rules, inside ops_unsettled_users and the media
+ * service (decision record D-3): only claims older than 10 minutes and
+ * failed or cancelled jobs with a refund pending are listed, and the media
+ * settleUnfinished is database-only — it never calls a provider, never
+ * submits and never touches a job a worker has (lib/media/worker.ts runs
+ * those). The text tools' stale threshold below doesn't apply to media.
+ *
+ * It also prunes expired rate-limit windows, and deletes the Storage files of
+ * deleted media assets (drainMediaTombstones, one batch per run: Storage and
+ * the tombstone table only, never a provider). The media worker drains them
+ * too, but it doesn't run while media is switched off, and deleted files —
+ * a deleted account's included — must not wait for the kill switch.
+ * Bounded per run: up to
  * `scanLimit` users are read (keyset-paged), and up to `maxUsers` of them are
  * settled, a few at a time, within a time budget below the route's
  * maxDuration; what's left is picked up by the next run. The users to settle
@@ -66,9 +83,10 @@ export type MaintenanceLimits = {
 };
 
 /**
- * A run is treated as interrupted once it is stale for every tool (all three
- * thresholds are 6 minutes today). Each service applies its own threshold
- * again, so the sweep never settles a run its tool considers still running.
+ * A run is treated as interrupted once it is stale for every text tool (all
+ * three thresholds are 6 minutes today). Each service applies its own
+ * threshold again, so the sweep never settles a run its tool considers still
+ * running. Media jobs have their own criteria (ops_unsettled_users), not this.
  */
 export const SWEEP_STALE_AFTER_MS = Math.max(
   ANALYSIS_STALE_AFTER_MS,
@@ -76,8 +94,9 @@ export const SWEEP_STALE_AFTER_MS = Math.max(
   EPISODE_GENERATION_STALE_AFTER_MS,
 );
 
-export type Tool = "analyzer" | "stories" | "episodes";
-const TOOLS: readonly Tool[] = ["analyzer", "stories", "episodes"];
+export type Tool = "analyzer" | "stories" | "episodes" | "media";
+/** Settled in this order for each user: the cheap text tools first, media last. */
+const TOOLS: readonly Tool[] = ["analyzer", "stories", "episodes", "media"];
 
 export type UnsettledUser = {
   userId: string;
@@ -85,6 +104,8 @@ export type UnsettledUser = {
   analyses: number;
   stories: number;
   episodes: number;
+  /** Media jobs to settle (stale claims, pending refunds). */
+  media: number;
   /** updated_at of the user's oldest run to settle (the paging key, with userId). */
   oldestAt: string;
 };
@@ -98,6 +119,8 @@ export type MaintenanceDeps = {
   settle: Record<Tool, (userId: string) => Promise<void>>;
   /** Deletes expired rate-limit windows; returns how many rows went. */
   pruneRateLimits(): Promise<number>;
+  /** Removes the Storage files of deleted media assets (one batch); never throws. */
+  drainMediaTombstones(): Promise<TombstoneDrain>;
   now(): Date;
 };
 
@@ -110,7 +133,7 @@ export type MaintenanceSummary = {
     /** Users whose runs were settled (attempted) in this run. */
     users: number;
     /** Runs to settle those users had, per tool (found, not necessarily settled). */
-    runsFound: { analyses: number; stories: number; episodes: number };
+    runsFound: { analyses: number; stories: number; episodes: number; media: number };
     /** settleUnfinished calls that threw. */
     failedCalls: number;
     /** ops_unsettled_users calls made to find the users (the recount not included). */
@@ -127,15 +150,18 @@ export type MaintenanceSummary = {
     stalled: boolean;
   };
   rateLimits: { pruned: number | null; failed: boolean };
+  /** Deleted media files removed from Storage this run (null if the drain threw). */
+  mediaTombstones: { removed: number | null; failed: boolean };
 };
 
-const TOOL_COUNT: Record<Tool, keyof Pick<UnsettledUser, "analyses" | "stories" | "episodes">> = {
+const TOOL_COUNT: Record<Tool, keyof Pick<UnsettledUser, "analyses" | "stories" | "episodes" | "media">> = {
   analyzer: "analyses",
   stories: "stories",
   episodes: "episodes",
+  media: "media",
 };
 
-const runCount = (user: UnsettledUser) => user.analyses + user.stories + user.episodes;
+const runCount = (user: UnsettledUser) => user.analyses + user.stories + user.episodes + user.media;
 
 /** Runs `worker` over `items` with at most `concurrency` at a time. */
 async function runPool<T>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<void>): Promise<void> {
@@ -226,12 +252,23 @@ export async function runMaintenance(
     logger.error("ops.rate_limit_prune_failed", { error });
   }
 
+  // Then deleted media files: one Storage call at most, before the long settlement too.
+  const mediaTombstones: MaintenanceSummary["mediaTombstones"] = { removed: null, failed: false };
+  try {
+    const drained = await deps.drainMediaTombstones();
+    mediaTombstones.removed = drained.removed;
+    mediaTombstones.failed = drained.failed;
+  } catch (error) {
+    mediaTombstones.failed = true;
+    logger.error("ops.media_tombstones_failed", { error });
+  }
+
   const staleBefore = new Date(started - SWEEP_STALE_AFTER_MS);
   const found = await scanUnsettled(deps, staleBefore, scanLimits, hasTime);
   const settlement: MaintenanceSummary["settlement"] = {
     usersFound: found.users.size,
     users: 0,
-    runsFound: { analyses: 0, stories: 0, episodes: 0 },
+    runsFound: { analyses: 0, stories: 0, episodes: 0, media: 0 },
     failedCalls: 0,
     batches: found.calls,
     stoppedEarly: !found.complete && !found.failed,
@@ -298,10 +335,16 @@ export async function runMaintenance(
   }
 
   const summary: MaintenanceSummary = {
-    ok: !rateLimits.failed && !settlement.lookupFailed && settlement.failedCalls === 0 && !settlement.stalled,
+    ok:
+      !rateLimits.failed &&
+      !mediaTombstones.failed &&
+      !settlement.lookupFailed &&
+      settlement.failedCalls === 0 &&
+      !settlement.stalled,
     durationMs: elapsed(),
     settlement,
     rateLimits,
+    mediaTombstones,
   };
 
   if (!summary.ok) logger.error("ops.maintenance", summary);
@@ -312,7 +355,7 @@ export async function runMaintenance(
 
 /**
  * The production dependencies: service-role reads of ops_unsettled_users and
- * the three tools' services. Throws when the service role isn't configured.
+ * the paid tools' services. Throws when the service role isn't configured.
  */
 export function createMaintenanceDeps(): MaintenanceDeps {
   const admin = createAdminClient();
@@ -330,6 +373,7 @@ export function createMaintenanceDeps(): MaintenanceDeps {
         analyses: row.analyses,
         stories: row.stories,
         episodes: row.episodes,
+        media: row.media,
         oldestAt: row.oldest_at,
       }));
     },
@@ -337,8 +381,12 @@ export function createMaintenanceDeps(): MaintenanceDeps {
       analyzer: (userId) => getAnalyzerService().settleUnfinished(userId),
       stories: (userId) => getStoryService().settleUnfinished(userId),
       episodes: (userId) => getEpisodeService().settleUnfinished(userId),
+      // Database-only: refund retries and stale claims; never a provider call.
+      media: (userId) => getMediaService().settleUnfinished(userId),
     },
     pruneRateLimits,
+    // Storage and the tombstone table only (service role); never a provider, whatever the media configuration.
+    drainMediaTombstones: () => drainMediaTombstones({ repo: getMediaRepository(), storage: createSupabaseMediaStorage() }),
     now: () => new Date(),
   };
 }

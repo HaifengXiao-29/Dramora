@@ -163,6 +163,205 @@ isOneToOne: false
       referencedColumns: ["id","user_id"]
     }
                   ]
+                },"media_assets": {
+                  Row: {
+                    "bucket": string,"byte_size": number,"character_id": string | null,"created_at": string,"duration_ms": number | null,"has_audio": boolean | null,"height": number,"id": string,"job_id": string | null,"kind": string,"mime": string,"model": string | null,"path": string,"provider": string | null,"sha256": string,"shot_id": string | null,"status": string,"story_id": string,"user_id": string,"video_codec": string | null,"width": number
+                  }
+                  Insert: {
+                    "bucket": string,"byte_size": number,"character_id"?: string | null,"created_at"?: string,"duration_ms"?: number | null,"has_audio"?: boolean | null,"height": number,"id"?: string,"job_id"?: string | null,"kind": string,"mime": string,"model"?: string | null,"path": string,"provider"?: string | null,"sha256": string,"shot_id"?: string | null,"status"?: string,"story_id": string,"user_id": string,"video_codec"?: string | null,"width": number
+                  }
+                  Update: {
+                    "bucket"?: string,"byte_size"?: number,"character_id"?: string | null,"created_at"?: string,"duration_ms"?: number | null,"has_audio"?: boolean | null,"height"?: number,"id"?: string,"job_id"?: string | null,"kind"?: string,"mime"?: string,"model"?: string | null,"path"?: string,"provider"?: string | null,"sha256"?: string,"shot_id"?: string | null,"status"?: string,"story_id"?: string,"user_id"?: string,"video_codec"?: string | null,"width"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "media_assets_character_fk"
+      columns: ["character_id","story_id"]
+isOneToOne: false
+      referencedRelation: "media_characters"
+      referencedColumns: ["id","story_id"]
+    },{
+      foreignKeyName: "media_assets_job_fk"
+      columns: ["job_id"]
+isOneToOne: false
+      referencedRelation: "media_jobs"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "media_assets_job_fk"
+      columns: ["job_id"]
+isOneToOne: false
+      referencedRelation: "ops_media_stalled"
+      referencedColumns: ["job_id"]
+    },{
+      foreignKeyName: "media_assets_shot_fk"
+      columns: ["shot_id","story_id"]
+isOneToOne: false
+      referencedRelation: "media_shots"
+      referencedColumns: ["id","story_id"]
+    },{
+      foreignKeyName: "media_assets_story_owner_fk"
+      columns: ["story_id","user_id"]
+isOneToOne: false
+      referencedRelation: "stories"
+      referencedColumns: ["id","user_id"]
+    }
+                  ]
+                },"media_characters": {
+                  Row: {
+                    "appearance": string,"approved_asset_id": string | null,"consistent_traits": string,"created_at": string,"display_name": string,"id": string,"linked_story_version_id": string | null,"name_key": string,"profile_revision": number,"story_id": string,"updated_at": string,"user_id": string,"wardrobe": string
+                  }
+                  Insert: {
+                    "appearance"?: string,"approved_asset_id"?: string | null,"consistent_traits"?: string,"created_at"?: string,"display_name": string,"id"?: string,"linked_story_version_id"?: string | null,"name_key"?: string,"profile_revision"?: number,"story_id": string,"updated_at"?: string,"user_id": string,"wardrobe"?: string
+                  }
+                  Update: {
+                    "appearance"?: string,"approved_asset_id"?: string | null,"consistent_traits"?: string,"created_at"?: string,"display_name"?: string,"id"?: string,"linked_story_version_id"?: string | null,"name_key"?: string,"profile_revision"?: number,"story_id"?: string,"updated_at"?: string,"user_id"?: string,"wardrobe"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "media_characters_approved_asset_fk"
+      columns: ["approved_asset_id"]
+isOneToOne: false
+      referencedRelation: "media_assets"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "media_characters_linked_version_fk"
+      columns: ["linked_story_version_id","story_id"]
+isOneToOne: false
+      referencedRelation: "story_versions"
+      referencedColumns: ["id","story_id"]
+    },{
+      foreignKeyName: "media_characters_story_owner_fk"
+      columns: ["story_id","user_id"]
+isOneToOne: false
+      referencedRelation: "stories"
+      referencedColumns: ["id","user_id"]
+    }
+                  ]
+                },"media_jobs": {
+                  Row: {
+                    "actual_usd_micros": number | null,"attempts": number,"character_id": string | null,"completed_at": string | null,"created_at": string,"credits_charged": number,"credits_refunded": boolean,"deadline_at": string | null,"error_code": string | null,"error_retryable": boolean | null,"estimate_usd_micros": number,"id": string,"input": NonNullable<Json>,"kind": string,"lease_expires_at": string | null,"lease_owner": string | null,"model": string,"next_run_at": string | null,"output_asset_id": string | null,"price_version": string,"provider": string,"provider_task_id": string | null,"reconcile_until": string | null,"request_id": string,"shot_id": string | null,"status": string,"submitted_at": string | null,"updated_at": string,"user_id": string
+                  }
+                  Insert: {
+                    "actual_usd_micros"?: number | null,"attempts"?: number,"character_id"?: string | null,"completed_at"?: string | null,"created_at"?: string,"credits_charged": number,"credits_refunded"?: boolean,"deadline_at"?: string | null,"error_code"?: string | null,"error_retryable"?: boolean | null,"estimate_usd_micros": number,"id"?: string,"input": NonNullable<Json>,"kind": string,"lease_expires_at"?: string | null,"lease_owner"?: string | null,"model": string,"next_run_at"?: string | null,"output_asset_id"?: string | null,"price_version": string,"provider": string,"provider_task_id"?: string | null,"reconcile_until"?: string | null,"request_id": string,"shot_id"?: string | null,"status"?: string,"submitted_at"?: string | null,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "actual_usd_micros"?: number | null,"attempts"?: number,"character_id"?: string | null,"completed_at"?: string | null,"created_at"?: string,"credits_charged"?: number,"credits_refunded"?: boolean,"deadline_at"?: string | null,"error_code"?: string | null,"error_retryable"?: boolean | null,"estimate_usd_micros"?: number,"id"?: string,"input"?: NonNullable<Json>,"kind"?: string,"lease_expires_at"?: string | null,"lease_owner"?: string | null,"model"?: string,"next_run_at"?: string | null,"output_asset_id"?: string | null,"price_version"?: string,"provider"?: string,"provider_task_id"?: string | null,"reconcile_until"?: string | null,"request_id"?: string,"shot_id"?: string | null,"status"?: string,"submitted_at"?: string | null,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "media_jobs_character_owner_fk"
+      columns: ["character_id","user_id"]
+isOneToOne: false
+      referencedRelation: "media_characters"
+      referencedColumns: ["id","user_id"]
+    },{
+      foreignKeyName: "media_jobs_output_asset_fk"
+      columns: ["output_asset_id"]
+isOneToOne: false
+      referencedRelation: "media_assets"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "media_jobs_shot_owner_fk"
+      columns: ["shot_id","user_id"]
+isOneToOne: false
+      referencedRelation: "media_shots"
+      referencedColumns: ["id","user_id"]
+    }
+                  ]
+                },"media_shot_characters": {
+                  Row: {
+                    "character_id": string,"shot_id": string,"user_id": string
+                  }
+                  Insert: {
+                    "character_id": string,"shot_id": string,"user_id": string
+                  }
+                  Update: {
+                    "character_id"?: string,"shot_id"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "media_shot_characters_character_fk"
+      columns: ["character_id","user_id"]
+isOneToOne: false
+      referencedRelation: "media_characters"
+      referencedColumns: ["id","user_id"]
+    },{
+      foreignKeyName: "media_shot_characters_shot_fk"
+      columns: ["shot_id","user_id"]
+isOneToOne: false
+      referencedRelation: "media_shots"
+      referencedColumns: ["id","user_id"]
+    }
+                  ]
+                },"media_shots": {
+                  Row: {
+                    "aspect": string,"audio_mode": string,"created_at": string,"duration_seconds": number,"episode_id": string,"episode_version_id": string,"id": string,"keyframe_asset_id": string | null,"position": number,"prompt": string,"resolution": string,"scene_number": number,"selected_take_asset_id": string | null,"story_id": string,"updated_at": string,"user_id": string
+                  }
+                  Insert: {
+                    "aspect"?: string,"audio_mode": string,"created_at"?: string,"duration_seconds": number,"episode_id": string,"episode_version_id": string,"id"?: string,"keyframe_asset_id"?: string | null,"position"?: number,"prompt": string,"resolution"?: string,"scene_number": number,"selected_take_asset_id"?: string | null,"story_id": string,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "aspect"?: string,"audio_mode"?: string,"created_at"?: string,"duration_seconds"?: number,"episode_id"?: string,"episode_version_id"?: string,"id"?: string,"keyframe_asset_id"?: string | null,"position"?: number,"prompt"?: string,"resolution"?: string,"scene_number"?: number,"selected_take_asset_id"?: string | null,"story_id"?: string,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "media_shots_episode_owner_fk"
+      columns: ["episode_id","user_id"]
+isOneToOne: false
+      referencedRelation: "episodes"
+      referencedColumns: ["id","user_id"]
+    },{
+      foreignKeyName: "media_shots_keyframe_asset_fk"
+      columns: ["keyframe_asset_id"]
+isOneToOne: false
+      referencedRelation: "media_assets"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "media_shots_selected_take_asset_fk"
+      columns: ["selected_take_asset_id"]
+isOneToOne: false
+      referencedRelation: "media_assets"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "media_shots_story_owner_fk"
+      columns: ["story_id","user_id"]
+isOneToOne: false
+      referencedRelation: "stories"
+      referencedColumns: ["id","user_id"]
+    },{
+      foreignKeyName: "media_shots_version_fk"
+      columns: ["episode_version_id","episode_id"]
+isOneToOne: false
+      referencedRelation: "episode_versions"
+      referencedColumns: ["id","episode_id"]
+    }
+                  ]
+                },"media_spend_reservations": {
+                  Row: {
+                    "actual_micros": number | null,"created_at": string,"day": string,"estimate_micros": number,"job_id": string,"month": string,"released_at": string | null,"user_id": string
+                  }
+                  Insert: {
+                    "actual_micros"?: number | null,"created_at"?: string,"day": string,"estimate_micros": number,"job_id": string,"month": string,"released_at"?: string | null,"user_id": string
+                  }
+                  Update: {
+                    "actual_micros"?: number | null,"created_at"?: string,"day"?: string,"estimate_micros"?: number,"job_id"?: string,"month"?: string,"released_at"?: string | null,"user_id"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"media_storage_tombstones": {
+                  Row: {
+                    "attempts": number,"bucket": string,"created_at": string,"id": string,"path": string
+                  }
+                  Insert: {
+                    "attempts"?: number,"bucket": string,"created_at"?: string,"id"?: string,"path": string
+                  }
+                  Update: {
+                    "attempts"?: number,"bucket"?: string,"created_at"?: string,"id"?: string,"path"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
                 },"profiles": {
                   Row: {
                     "avatar_url": string | null,"created_at": string,"display_name": string | null,"email": string | null,"id": string,"updated_at": string
@@ -314,6 +513,26 @@ isOneToOne: false
                   Relationships: [
                     
                   ]
+                },"ops_media_costs_daily": {
+                  Row: {
+                    "actual_usd_micros": number | null,"cancelled": number | null,"credits_charged": number | null,"credits_refunded": number | null,"day": string | null,"estimate_usd_micros": number | null,"failed": number | null,"jobs": number | null,"kind": string | null,"model": string | null,"provider": string | null,"succeeded": number | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"ops_media_stalled": {
+                  Row: {
+                    "age": string | null,"attempts": number | null,"created_at": string | null,"deadline_at": string | null,"error_code": string | null,"job_id": string | null,"kind": string | null,"lease_expires_at": string | null,"model": string | null,"next_run_at": string | null,"problem": string | null,"provider": string | null,"provider_task_id": string | null,"reconcile_until": string | null,"status": string | null,"submitted_at": string | null,"updated_at": string | null,"user_id": string | null
+                  }
+                  Insert: {
+                           "age"?: never,"attempts"?: number | null,"created_at"?: string | null,"deadline_at"?: string | null,"error_code"?: string | null,"job_id"?: string | null,"kind"?: string | null,"lease_expires_at"?: string | null,"model"?: string | null,"next_run_at"?: string | null,"problem"?: never,"provider"?: string | null,"provider_task_id"?: string | null,"reconcile_until"?: string | null,"status"?: string | null,"submitted_at"?: string | null,"updated_at"?: string | null,"user_id"?: string | null
+                         }
+                        Update: {
+                           "age"?: never,"attempts"?: number | null,"created_at"?: string | null,"deadline_at"?: string | null,"error_code"?: string | null,"job_id"?: string | null,"kind"?: string | null,"lease_expires_at"?: string | null,"model"?: string | null,"next_run_at"?: string | null,"problem"?: never,"provider"?: string | null,"provider_task_id"?: string | null,"reconcile_until"?: string | null,"status"?: string | null,"submitted_at"?: string | null,"updated_at"?: string | null,"user_id"?: string | null
+                         }
+                        Relationships: [
+                    
+                  ]
                 },"ops_unsettled_runs": {
                   Row: {
                     "age": string | null,"charged_in_ledger": boolean | null,"created_at": string | null,"credit_reference": string | null,"credits_charged": number | null,"error_code": string | null,"kind": string | null,"problem": string | null,"refunded_in_ledger": boolean | null,"run_id": string | null,"status": string | null,"tool": string | null,"updated_at": string | null,"user_id": string | null
@@ -373,9 +592,53 @@ isOneToOne: false
               "amount": number,"applied": boolean,"balance_after": number,"transaction_id": string
             }[]
                            },
+"media_claim_jobs":
+{ Args: { "p_lease_seconds": number,"p_limit": number,"p_slots": Json,"p_worker": string }; Returns: {
+              "actual_usd_micros": number | null,
+"attempts": number,
+"character_id": string | null,
+"completed_at": string | null,
+"created_at": string,
+"credits_charged": number,
+"credits_refunded": boolean,
+"deadline_at": string | null,
+"error_code": string | null,
+"error_retryable": boolean | null,
+"estimate_usd_micros": number,
+"id": string,
+"input": NonNullable<Json>,
+"kind": string,
+"lease_expires_at": string | null,
+"lease_owner": string | null,
+"model": string,
+"next_run_at": string | null,
+"output_asset_id": string | null,
+"price_version": string,
+"provider": string,
+"provider_task_id": string | null,
+"reconcile_until": string | null,
+"request_id": string,
+"shot_id": string | null,
+"status": string,
+"submitted_at": string | null,
+"updated_at": string,
+"user_id": string
+            }[]
+                          SetofOptions: {
+        from: "*"
+        to: "media_jobs"
+        isOneToOne: false
+        isSetofReturn: true
+      } },
+"media_finalize_spend":
+{ Args: { "p_actual_micros": number,"p_job_id": string,"p_release": boolean }; Returns: undefined
+                           },
+"media_reserve_spend":
+{ Args: { "p_estimate_micros": number,"p_global_day_cap": number,"p_global_month_cap": number,"p_job_id": string,"p_user_day_cap": number,"p_user_id": string,"p_user_month_cap": number }; Returns: boolean
+                           },
 "ops_unsettled_users":
 { Args: { "p_after_oldest"?: string,"p_after_user"?: string,"p_limit"?: number,"p_stale_before": string }; Returns: {
-              "analyses": number,"episodes": number,"oldest_at": string,"stories": number,"user_id": string
+              "analyses": number,"episodes": number,"media": number,"oldest_at": string,"stories": number,"user_id": string
             }[]
                            },
 "prune_rate_limits":

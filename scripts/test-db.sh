@@ -2,7 +2,7 @@
 # Applies all migrations to a throwaway local PostgreSQL cluster and runs the
 # database test suites (RLS, schema-wide privilege invariants, credits,
 # billing, analyzer, stories, episodes, analytics, rate limits, hardening,
-# billing mode, ops, anonymous sessions, and the concurrency tests). Every
+# billing mode, ops, anonymous sessions, media, and the concurrency tests). Every
 # suite is required. Requires PostgreSQL client/server binaries (initdb,
 # pg_ctl, psql) on PATH — e.g. `brew install postgresql@17` (production runs
 # PostgreSQL 17, supabase/config.toml major_version; another major runs with a
@@ -109,6 +109,7 @@ run_suite "Running hardening tests" "$ROOT/scripts/db/hardening-test.sql"
 run_suite "Running billing mode tests" "$ROOT/scripts/db/billing-mode-test.sql"
 run_suite "Running ops tests" "$ROOT/scripts/db/ops-test.sql"
 run_suite "Running anonymous session tests" "$ROOT/scripts/db/anonymous-test.sql"
+run_suite "Running media tests" "$ROOT/scripts/db/media-test.sql"
 
 echo "Running credit concurrency tests"
 PSQL_ARGS="${PSQL[*]}" bash "$ROOT/scripts/db/credits-concurrency.sh"
@@ -118,6 +119,9 @@ PSQL_ARGS="${PSQL[*]}" bash "$ROOT/scripts/db/billing-concurrency.sh"
 
 echo "Running per-user cap concurrency tests"
 PSQL_ARGS="${PSQL[*]}" bash "$ROOT/scripts/db/hardening-concurrency.sh"
+
+echo "Running media concurrency tests"
+PSQL_ARGS="${PSQL[*]}" bash "$ROOT/scripts/db/media-concurrency.sh"
 
 echo "All database tests passed."
 if [ -n "$PG_WARNING" ]; then

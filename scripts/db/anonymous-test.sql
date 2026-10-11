@@ -50,8 +50,32 @@ insert into public.episode_versions
   (id, episode_id, user_id, request_id, kind, credits_charged, provider, model, prompt_version, schema_version)
 values ('a7000000-0000-4000-8000-0000000e5a01', 'a7000000-0000-4000-8000-0000000e0a01',
         'a7a7a7a7-0000-4000-8000-000000000001', gen_random_uuid(), 'episode', 0, 'fake', 'm', 'v1', 'v1');
-update public.episode_versions set status = 'completed', content = '{"title": "e1", "scenes": []}', script_text = 'EPISODE 1'
+update public.episode_versions set status = 'completed', content = '{"title": "e1", "scenes": [{"number": 1}]}',
+       script_text = 'EPISODE 1'
  where id = 'a7000000-0000-4000-8000-0000000e5a01';
+-- Media (20261010134700_media.sql): a character, a shot of scene 1 of that
+-- version with the character, a keyframe job and the asset it produced.
+insert into public.media_characters (id, user_id, story_id, display_name)
+values ('a7000000-0000-4000-8000-0000000c0a01', 'a7a7a7a7-0000-4000-8000-000000000001',
+        'a7000000-0000-4000-8000-0000000005a1', 'Mei');
+insert into public.media_shots
+  (id, user_id, story_id, episode_id, episode_version_id, scene_number, prompt, duration_seconds, audio_mode)
+values ('a7000000-0000-4000-8000-0000000d0a01', 'a7a7a7a7-0000-4000-8000-000000000001',
+        'a7000000-0000-4000-8000-0000000005a1', 'a7000000-0000-4000-8000-0000000e0a01',
+        'a7000000-0000-4000-8000-0000000e5a01', 1, 'Mei at the window', 5, 'off');
+insert into public.media_shot_characters (shot_id, character_id, user_id)
+values ('a7000000-0000-4000-8000-0000000d0a01', 'a7000000-0000-4000-8000-0000000c0a01',
+        'a7a7a7a7-0000-4000-8000-000000000001');
+insert into public.media_jobs
+  (id, user_id, request_id, kind, shot_id, credits_charged, estimate_usd_micros, provider, model, price_version, input)
+values ('a7000000-0000-4000-8000-0000000b0a01', 'a7a7a7a7-0000-4000-8000-000000000001', gen_random_uuid(),
+        'keyframe', 'a7000000-0000-4000-8000-0000000d0a01', 10, 50000, 'fake', 'fake-image', 'v1', '{}');
+insert into public.media_assets
+  (id, user_id, story_id, kind, shot_id, job_id, bucket, path, mime, byte_size, width, height, sha256)
+values ('a7000000-0000-4000-8000-0000000fa001', 'a7a7a7a7-0000-4000-8000-000000000001',
+        'a7000000-0000-4000-8000-0000000005a1', 'keyframe', 'a7000000-0000-4000-8000-0000000d0a01',
+        'a7000000-0000-4000-8000-0000000b0a01', 'media', 'ann/keyframe.png', 'image/png', 10, 768, 1376,
+        repeat('a', 64));
 reset role;
 
 -- Ann's row count per user table, as the superuser sees them.
@@ -66,7 +90,8 @@ declare
 begin
   foreach t in array array[
     'profiles', 'projects', 'credit_balances', 'credit_transactions', 'subscriptions',
-    'drama_analyses', 'stories', 'story_versions', 'episodes', 'episode_versions'
+    'drama_analyses', 'stories', 'story_versions', 'episodes', 'episode_versions',
+    'media_characters', 'media_shots', 'media_shot_characters', 'media_jobs', 'media_assets'
   ] loop
     execute format('select count(*) from public.%I where %I = $1', t,
                    case when t = 'profiles' then 'id' else 'user_id' end)
@@ -89,7 +114,7 @@ begin
   assert (select current_version_id from public.episodes where id = 'a7000000-0000-4000-8000-0000000e0a01')
          = 'a7000000-0000-4000-8000-0000000e5a01', 'fixture: the completed episode version is current';
   perform set_config('test.counts', counts::text, true);
-  raise notice 'PASS fixtures: Ann has a row in each of the 10 user tables';
+  raise notice 'PASS fixtures: Ann has a row in each of the 15 user tables';
 end $$;
 
 -- The guard is a RESTRICTIVE policy for all commands on each of those tables.
@@ -97,9 +122,9 @@ do $$
 begin
   assert (select count(*) from pg_policies
            where schemaname = 'public' and policyname = 'Anonymous sessions have no access'
-             and permissive = 'RESTRICTIVE' and cmd = 'ALL' and roles = '{authenticated}') = 10,
+             and permissive = 'RESTRICTIVE' and cmd = 'ALL' and roles = '{authenticated}') = 15,
     'one restrictive FOR ALL guard per user table';
-  raise notice 'PASS the anonymous guard is a restrictive FOR ALL policy on all 10 user tables';
+  raise notice 'PASS the anonymous guard is a restrictive FOR ALL policy on all 15 user tables';
 end $$;
 
 

@@ -48,6 +48,16 @@ export const RATE_LIMITS = {
    * verified Stripe events) are never counted: see lib/analytics/index.ts.
    */
   analyticsEvents: { limit: 1000, windowSeconds: 24 * 60 * 60 },
+  /**
+   * Media generations (images and clips, lib/media/quota.ts): a separate
+   * budget from the text tools', so long-running clips never block them.
+   * Jobs of one user not yet finished at the same time (counted from the jobs
+   * themselves), jobs started per day, and failed (refunded) jobs per day that
+   * the request may have caused (refusals, invalid output).
+   */
+  mediaInFlight: { limit: 2, windowSeconds: 0 },
+  mediaAttempts: { limit: 30, windowSeconds: 24 * 60 * 60 },
+  mediaFailures: { limit: 10, windowSeconds: 24 * 60 * 60 },
 } as const satisfies Record<string, RateLimit>;
 
 export type RateLimitName = keyof typeof RATE_LIMITS;

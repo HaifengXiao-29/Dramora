@@ -3,7 +3,9 @@
 What it takes to run Dramora (working title: ShortDrama AI — the product name
 lives in [`lib/config/brand.ts`](../lib/config/brand.ts)) in production on
 Vercel + Supabase + Stripe + Anthropic, and how to check each step. Written for
-Milestone 9.
+Milestone 9; media generation (Milestone 11, Phase 1 — still fake providers
+only, unavailable in the app) adds the Storage bucket, the media cron and the
+media settings below.
 
 This is a to-do list, not a record: nothing has been deployed to production,
 and live Stripe, production SMTP and database backups have not been set up or
@@ -59,6 +61,8 @@ How values are read:
 | `RATE_LIMIT_SALT` | secret | random | a different random value | yes |
 | `EXPECT_BILLING_LIVE` | build guard, production-only | `false` until billing launch, then `true` | unset | — |
 | `REQUIRE_PUBLIC_APP_URL` | build guard | `1` (or `true`) | optional `1` | — |
+| `MEDIA_ENABLED` | server-only | `false` (unset) until a provider adapter ships and the **PO** approves media | `false`, or `true` on staging for media tests | — |
+| `MEDIA_SPEND_USER_DAILY_USD`, `MEDIA_SPEND_USER_MONTHLY_USD`, `MEDIA_SPEND_GLOBAL_DAILY_USD`, `MEDIA_SPEND_GLOBAL_MONTHLY_USD` | server-only | **PO** caps in USD (proposed 8 / 40 per user, 20 / 200 global) | lower caps | yes |
 
 - **Development scope in Vercel:** optional. Local development uses
   `.env.local` (copied from `.env.example`) with the local Supabase stack and
@@ -102,7 +106,9 @@ What happens when a value is wrong:
 | `EXPECT_BILLING_LIVE=true` but paid plans not open, or open with a test key (or `false` but open) | The build fails. |
 | `EXPECT_BILLING_LIVE` neither `true` nor `false` (e.g. `yes`, `1`) | The build fails; `config.status` reports `"invalid"`. |
 | `REQUIRE_PUBLIC_APP_URL` with a typo | Counts as on (fails closed). |
-| `CRON_SECRET` missing or shorter than 16 characters | Cron returns 503 (`ops.cron_not_configured`). |
+| `CRON_SECRET` missing or shorter than 16 characters | Both crons return 503 (`ops.cron_not_configured`, `job: "maintenance"` / `"media"`). |
+| `MEDIA_ENABLED` not `true` / `false` | Media off; `media.config_invalid` (warn, names only). |
+| A media spending cap missing or invalid (not a plain decimal, ≤ 0, > 100000) | Media off — fails closed (`config.status` `media.spendCapsConfigured: false`; `media.config_invalid` when one is invalid, or when media is enabled without caps). |
 | `ANTHROPIC_API_KEY` missing | AI tools show as unavailable; nothing is charged. |
 | `AI_PROVIDER` / `AI_MODEL` not allowed | AI tools disabled (`ai.config_invalid`). |
 
@@ -138,7 +144,20 @@ Checks:
 - [ ] Nothing else to configure for the database connection: the app talks to
       Supabase only through supabase-js over HTTPS (Data API and Auth), not a
       Postgres connection string.
-- [ ] No Storage buckets are used; don't create any.
+- [ ] **PO** Storage for media (M11): production needs a Supabase paid plan
+      (Pro) — check the plan's Storage size, egress and per-file upload limit
+      (the bucket allows 50 MiB clips; the project's global file size limit
+      must not be lower).
+- [ ] One Storage bucket only: `media`, created by migration
+      `20261010134700_media` — private (`public = false`), file size limit
+      52428800 (50 MiB), allowed types `image/png`, `image/jpeg`, `video/mp4`.
+      Check under Storage → Buckets after pushing; don't create it by hand,
+      don't make it public and don't add policies on `storage.objects` (only
+      the server's service role touches files; browsers get them through
+      `/api/media/assets/<id>`). Expect no rows:
+  ```sql
+  select policyname from pg_policies where schemaname = 'storage' and tablename = 'objects';
+  ```
 
 ### 2.2 Migrations
 
@@ -162,7 +181,7 @@ npx supabase migration list                      # every local migration now has
 - [ ] Never run `supabase db reset --linked` or
       `supabase migration down --linked` against production: they reset or
       roll back the linked remote database.
-- [ ] History shows 14 migrations, `20261002213000` … `20261010100000`. In the
+- [ ] History shows 17 migrations, `20261002213000` … `20261010213900`. In the
       SQL editor:
       `select version from supabase_migrations.schema_migrations order by version;`
 - [ ] No CHECK constraint was left `NOT VALID`. `20261009120000_hardening`
@@ -178,9 +197,10 @@ npx supabase migration list                      # every local migration now has
       prints a WARNING (and still passes) when the native server isn't
       PostgreSQL 17; `npm run test:db:docker` is the PostgreSQL 17 gate (the
       inactive CI workflow runs the same).
-- [ ] Database → Advisors → Performance lists 10 `auth_rls_initplan`
-      warnings, one per "Anonymous sessions have no access" policy
-      (`20261009150000_anonymous_guard`). They are expected: the policy
+- [ ] Database → Advisors → Performance lists 15 `auth_rls_initplan`
+      warnings, one per "Anonymous sessions have no access" policy (10 from
+      `20261009150000_anonymous_guard`, 5 on the media tables from
+      `20261010134700_media`). They are expected: the policy
       already wraps the check in a `select`, which Postgres evaluates once per
       query, but the linter doesn't recognize that form. Don't edit the
       policies in the dashboard — `scripts/db/privileges-test.sql` requires
@@ -502,10 +522,12 @@ are refunded but still billed by the provider, up to 15 per user per day.
 
 Project settings:
 
-- [ ] **PO** Vercel plan. The 15-minute cron needs a plan that allows it
-      (Hobby only allows daily cron jobs), the AI pages need 300 s functions,
-      and Vercel's terms limit Hobby to non-commercial use — verify on
-      Vercel's pricing and limits pages.
+- [ ] **PO** Vercel plan. The 15-minute maintenance cron and the per-minute
+      media cron need a plan that allows them (Pro; Hobby only allows daily
+      cron jobs), the AI pages and the media routes need 300 s functions, and
+      Vercel's terms limit Hobby to non-commercial use — verify on Vercel's
+      pricing and limits pages. Also verify that a function may stream a
+      50 MiB response (`/api/media/assets/<id>` streams clips through the app).
 - [ ] Import the Git repository; Next.js preset; build command
       `npm run build`; dependencies from `package-lock.json`; no output
       directory override.
@@ -529,6 +551,16 @@ Project settings:
       runs and pending refunds of users who don't come back and prunes
       rate-limit counters; without it they settle only when the user returns.
       It needs `CRON_SECRET` and `SUPABASE_SERVICE_ROLE_KEY`.
+- [ ] Media cron: `vercel.json` also schedules `GET /api/cron/media` every
+      minute (`maxDuration` 300; same bearer auth). It runs the media worker;
+      while media is unavailable it answers `{"ok":true,"skipped":"disabled"}`
+      without a database call. Crons run only on Production deployments — on
+      Preview, run media ticks by hand (README → Media generation).
+- [ ] Media routes: `POST /api/media/callback/<provider>` is excluded from
+      the proxy (no session; signature-verified) and answers 404 for any
+      provider name while no video provider is wired in;
+      `GET /api/media/assets/<id>` runs through the proxy and serves only the
+      signed-in owner's files.
 - [ ] CI (lint, typecheck, unit tests, build with dummy values, database
       tests on PostgreSQL 17) runs on pull requests. It is committed inactive
       at `.github/pending-workflows/ci.yml`: **PO**/repo owner runs
@@ -694,6 +726,10 @@ curl -s $D/sitemap.xml | grep -o '<loc>[^<]*</loc>'   # only https://<domain>/�
 curl -sI $D/ | grep -iE '^(content-security-policy|strict-transport-security|x-frame-options|x-content-type-options|referrer-policy|permissions-policy|x-powered-by):'
 curl -s -o /dev/null -w '%{http_code}\n' -X POST $D/api/stripe/webhook   # 400 (503: service-role key or Supabase URL missing)
 curl -s -o /dev/null -w '%{http_code}\n' $D/api/cron/maintenance         # 401 (503: CRON_SECRET missing or too short)
+curl -s -o /dev/null -w '%{http_code}\n' $D/api/cron/media               # 401 (503: CRON_SECRET missing or too short)
+curl -s -H "Authorization: Bearer $CRON_SECRET" $D/api/cron/media        # {"ok":true,"skipped":"disabled"} while media is off
+curl -s -o /dev/null -w '%{http_code}\n' -X POST $D/api/media/callback/kling   # 404 (no video provider wired in)
+curl -s -o /dev/null -w '%{http_code}\n' $D/api/media/assets/00000000-0000-4000-8000-000000000000   # 404 (signed out)
 ```
 
 - [ ] Headers: `Content-Security-Policy` (ending in `upgrade-insecure-requests`),
@@ -722,8 +758,8 @@ curl -s -o /dev/null -w '%{http_code}\n' $D/api/cron/maintenance         # 401 (
 - [ ] **PO**-approved (real spend): one short Drama Analyzer run, checked as on
       Preview.
 - [ ] `config.status` line as expected (§9).
-- [ ] Vercel → Settings → Cron Jobs lists the maintenance job; a run logs
-      `ops.maintenance` with `"ok":true`.
+- [ ] Vercel → Settings → Cron Jobs lists the maintenance and media jobs; a
+      maintenance run logs `ops.maintenance` with `"ok":true`.
 - [ ] The ops views (§9) return no unexpected rows.
 
 ### After the billing launch
@@ -769,6 +805,7 @@ only, never values. Expected in Production:
 | `appUrlPublicHttps`, `requirePublicAppUrl` | `true` | `true` |
 | `cronSecret`, `rateLimitSalt` | `true` | `true` |
 | `anthropicEnvOverrides` | `[]` | `[]` |
+| `media` | `{ enabled: false, reason: "disabled" or "no_provider", spendCapsConfigured, providers: "none" }` (P1.1 ships no provider) | same until a provider adapter ships |
 
 Events worth an alert:
 
@@ -791,6 +828,14 @@ Events worth an alert:
 | `auth.proxy_get_claims_timeout`, `auth.get_claims_timeout` | Supabase Auth didn't answer within 3.5 s: requests count as signed out (Auth incident). A slow limiter doesn't cause this: the refresh-budget check has its own 1 s bound and fails open, logged as `rate_limit.unavailable` (`limit: "sessionRefreshPerClient"`, `reason: "timeout"`). `stage: "rate_limit"` would only mean the event loop stalled. |
 | `auth.proxy_refresh_throttled`, `auth.callback_throttled` (spikes) | A client used up its refresh or auth-link budget: abuse, or a large shared address (NAT) that needs a higher limit (§2.3). |
 | `auth.callback_sign_out_failed` | Ending a confirmation's session failed; the callback deleted the browser's session cookies instead (the session stays valid on the server until it expires). |
+| Rows in `ops_media_stalled` (check every few minutes once media is on) | A media job whose lease expired more than 5 minutes ago (`lease_expired`: worker crashed, or no worker runs) or that is overdue by more than 15 minutes (`overdue`: the media cron isn't running, provider slots are exhausted, or the provider isn't configured). Never settle by hand: fix the cron or provider; the worker reconciles by job id. |
+| `media.worker_failed`, `media.worker_crashed`, `media.worker_unavailable`, `media.claim_failed`, `media.job_crashed`, `ops.cron_not_configured` with `job: "media"` | The media worker can't run (database, service role, configuration). |
+| `media.refund_failed`, `media.settle_refund_failed`, `media.mark_failed_failed`, `media.mark_refunded_failed`, `media.charge_failed`, `media.settle_failed`, `media.settle_lookup_failed` | Media credit settlement problems (the sweep retries refunds). |
+| `media.spend_check_failed`, `media.spend_refused` (spikes), `media.spend_finalize_failed`, `media.spend_release_failed`, `media.config_invalid` | Spending caps unavailable (fails closed: every start refused), reached, or misconfigured. |
+| `media.task_store_failed`, `media.submit_ambiguous`, `media.reconciling`, `media.resubmit`, `media.lookup_failed`, `media.expired` | Unknown provider outcomes being reconciled by job id; `media.expired` means a clip was refunded after the 24 h horizon (a late result is still delivered free — `media.late_delivered` — but only when a verified provider callback names the job: expired jobs aren't polled, so without a configured callback secret, or with a lost callback, a late result is never delivered). |
+| `media.failed`, `media.provider_error`, `media.provider_crashed`, `media.output_invalid`, `media.result_url_refused`, `media.save_failed`, `media.interrupted` (spikes) | Provider refusals or outages, invalid files, results from off-list hosts, storage write failures. |
+| `media.asset_file_missing`, `media.asset_unservable`, `media.asset_stream_failed`, `media.asset_lookup_failed`, `media.tombstones_remove_failed`, `media.tombstones_lookup_failed`, `media.orphan_remove_failed`, `media.orphan_tombstone_failed`, `ops.media_tombstones_failed` | Delivery or Storage inconsistencies (a ready asset without its file, Storage unavailable, files of deleted assets not cleaned up yet — tombstones are retried every worker tick and every maintenance run; `media.orphan_tombstone_failed` means a file without an asset row may be left behind). |
+| `media.callback_not_configured`, `media.callback_rejected` (spikes), `media.callback_failed` | Provider callbacks without a secret, with bad signatures, or failing. |
 
 Ops views (service role only; the Supabase SQL editor can read them):
 
@@ -799,7 +844,13 @@ select * from ops_unsettled_runs order by age desc limit 50;      -- interrupted
 select * from ops_webhook_failures order by created_at desc limit 50;   -- failed or abandoned webhook events
 select * from ops_ai_failures_daily where day > current_date - 7 order by day desc, failures desc;
 select * from analytics_funnel order by day desc limit 14;
+select * from ops_media_stalled order by age desc limit 50;                 -- media jobs stuck at a worker or provider
+select * from ops_media_costs_daily where day > current_date - 7 order by day desc;   -- jobs, credits and provider USD per day
 ```
+
+- [ ] `ops_media_costs_daily`: compare estimated and actual provider cost
+      (micro-USD) with the providers' consoles once media is on; credits
+      charged vs refunded per kind and provider.
 
 - [ ] `ops_unsettled_runs`: runs processing for more than 6 minutes or failed
       with the refund pending. The cron or the user's next visit settles them —
@@ -856,6 +907,14 @@ Kill switches (each needs a redeploy):
       Refresh status and the portal become unavailable (handle cancellations in
       the Stripe Dashboard meanwhile); webhooks keep syncing and granting,
       since they need only the key and the webhook secret.
+- [ ] **Media:** set `MEDIA_ENABLED=false` (or unset a spending cap). New
+      starts are refused before any charge and the media cron skips its ticks
+      entirely, so jobs already at a provider don't move until media is back
+      on (then they are reconciled by job id); the maintenance sweep still
+      retries pending media refunds, settles abandoned claims and removes the
+      Storage files of deleted assets (deleted accounts included). To stop
+      spend at the provider itself, also revoke or cap the provider key in
+      its console.
 - [ ] Never pause billing by removing `STRIPE_SECRET_KEY` or
       `STRIPE_WEBHOOK_SECRET`: webhooks would return 503 and renewals would go
       uncredited until resent.
@@ -891,6 +950,9 @@ Database:
 | `20261009140000_ops` | Three read-only views + `ops_unsettled_users()` | No. |
 | `20261009150000_anonymous_guard` | Restrictive RLS policies: anonymous sessions get no access | No; accounts are unaffected. |
 | `20261010100000_episode_dialogue` | Re-creates two CHECKs on `episode_versions`: `kind` also accepts `dialogue`; `target` required for `scene` and `dialogue` | No: every existing row (`episode`, `scene`, `edit`) satisfies both. The checks are validated when added: `ALTER TABLE` locks `episode_versions` while it scans it (fine on small tables). |
+| `20261010134700_media` | New media tables, triggers and functions; the private `media` bucket (inserted into `storage.buckets`, or updated to private with the limits if a bucket `media` exists) | No for the tables. A bucket named `media` created by hand would be made private and limited — check none exists first. |
+| `20261010134800_media_ops` | Drops and re-creates `ops_unsettled_users()` (same arguments, grants and text-tool behaviour, plus a `media` column); two new views | No (no table or row changes). A maintenance run during the migration fails its lookup once (`ops.unsettled_lookup_failed`). Code from before it reads the extra column harmlessly. |
+| `20261010213900_media_engine_fixes` | Replaces `media_claim_jobs()` (queued clips of a provider that isn't wired in are leased, for the worker to settle) and the media asset guard (results only for active or expired jobs; the insert locks the job row); new trigger drops a refunded job's stored result (marked deleted, tombstoned) | No (function bodies and one trigger; no table or row changes). |
 
 None of them should fail on a database built from the earlier migrations; they
 would only fail if objects with the same names had been created by hand. Run
@@ -1001,6 +1063,16 @@ Decisions:
       policy. Decide what must exist before taking payments.
 - [ ] Authorization for the production deployment, and for any smoke test
       with real spend (AI runs, a live purchase).
+- [ ] Media (M11, `docs/milestones/M11-decision-record.md` §4): media credit
+      costs (`MEDIA_CREDIT_COSTS`, provisional: 10 per image, 20 / 15 credits
+      per second of clip with / without audio) and the four spending caps;
+      default clip audio mode; retention of unapproved and approved media;
+      Vercel Pro (per-minute cron) and Supabase Pro (Storage); the paid
+      provider spike ($50 ceiling) — each needs separate approval.
+- [ ] **Kling written-terms gate:** Kling stays disabled for real users
+      until its commercial-use terms (resale / incorporation of the service,
+      labelling, consent) are confirmed in writing (decision D-1). No Kling
+      key in any deployed environment before that.
 
 Accepted limitations (recorded in the M9 completion pass; revisit before
 launch):

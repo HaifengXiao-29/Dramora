@@ -371,6 +371,31 @@ This milestone prepares launch infrastructure but does not assume or guarantee b
 
 ---
 
+## M11 — AI Media Production, Phase 1
+
+Status: IN PROGRESS — authorized by the Product Owner on 2026-10-10, Phase 1
+only, ahead of M10. P1.0 (spec, decision record) and P1.1 (job engine, credits
+and refunds, spending caps, private storage — fake providers only, no UI) are
+underway. No paid provider calls without separate approval; Kling is not
+enabled for users until its commercial-use terms are confirmed in writing.
+
+Specification:
+
+`docs/milestones/M11-media-phase-1.md` (decisions:
+`docs/milestones/M11-decision-record.md`)
+
+Purpose:
+
+Character reference images and real image-to-video clips from an exact episode
+script version, with persistent background jobs, exactly-once refunds through
+the existing credit ledger, and private media.
+
+Scope override: for character references and image-to-video only, this
+overrides `PROJECT_SPEC.md` §49. TTS, subtitles, music, editing and assembly
+stay out (M12 — not authorized).
+
+---
+
 # Dependency Graph
 
 The intended dependency chain is:
@@ -392,6 +417,8 @@ M7
 M8
 ↓
 M9
+↓
+M11 Phase 1 (authorized ahead of M10, 2026-10-10)
 ↓
 M10
 

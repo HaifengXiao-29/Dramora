@@ -24,6 +24,15 @@ const SECRETS = {
   RATE_LIMIT_SALT: "rate-limit-salt-value-555",
 };
 
+/** Media settings: not secret, but their amounts are never logged either. */
+const MEDIA_CAPS = {
+  MEDIA_SPEND_USER_DAILY_USD: "8.25",
+  MEDIA_SPEND_USER_MONTHLY_USD: "40.75",
+  MEDIA_SPEND_GLOBAL_DAILY_USD: "21.5",
+  MEDIA_SPEND_GLOBAL_MONTHLY_USD: "201.25",
+};
+const MEDIA_NAMES = ["MEDIA_ENABLED", ...Object.keys(MEDIA_CAPS)];
+
 const ALL_NAMES = [
   ...Object.keys(SECRETS),
   "STRIPE_STUDIO_PRICE_ID",
@@ -34,6 +43,7 @@ const ALL_NAMES = [
   "AI_MODEL",
   "VERCEL_ENV",
   ...FORBIDDEN_ANTHROPIC_ENV,
+  ...MEDIA_NAMES,
 ];
 
 function clearEnv() {
@@ -77,6 +87,7 @@ describe("getConfigStatus", () => {
       cronSecret: true,
       rateLimitSalt: true,
       anthropicEnvOverrides: [],
+      media: { enabled: false, reason: "disabled", spendCapsConfigured: false, providers: "none" },
     });
   });
 
@@ -98,7 +109,22 @@ describe("getConfigStatus", () => {
       appUrlPublicHttps: false,
       cronSecret: false,
       rateLimitSalt: false,
+      media: { enabled: false, reason: "disabled", spendCapsConfigured: false, providers: "none" },
     });
+  });
+
+  it("reports media as unavailable without a provider adapter (P1.1), with the cap state as a boolean", () => {
+    stubAll({ MEDIA_ENABLED: "true", ...MEDIA_CAPS });
+    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "no_provider", spendCapsConfigured: true, providers: "none" });
+
+    stubAll({ MEDIA_ENABLED: "true", ...MEDIA_CAPS, MEDIA_SPEND_GLOBAL_DAILY_USD: "" });
+    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "no_spend_caps", spendCapsConfigured: false, providers: "none" });
+
+    stubAll({ MEDIA_ENABLED: "true", ...MEDIA_CAPS, MEDIA_SPEND_USER_DAILY_USD: "-1" });
+    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "invalid_spend_caps", spendCapsConfigured: false, providers: "none" });
+
+    stubAll({ MEDIA_ENABLED: "false", ...MEDIA_CAPS });
+    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "disabled", spendCapsConfigured: true, providers: "none" });
   });
 
   it("flags mismatched Stripe modes, malformed values and a non-public app URL", () => {
@@ -195,7 +221,7 @@ describe("getConfigStatus", () => {
 
 describe("logConfigStatus", () => {
   it("logs one config.status line that contains no configured value", () => {
-    stubAll({ ...SECRETS, STRIPE_EXPECTED_MODE: "live" });
+    stubAll({ ...SECRETS, STRIPE_EXPECTED_MODE: "live", MEDIA_ENABLED: "true", ...MEDIA_CAPS });
 
     logConfigStatus();
 
@@ -208,6 +234,7 @@ describe("logConfigStatus", () => {
       vi.mocked(logger.error).mock.calls,
     ]);
     for (const value of Object.values(SECRETS)) expect(logged).not.toContain(value);
+    for (const value of Object.values(MEDIA_CAPS)) expect(logged).not.toContain(value);
     expect(logged).not.toContain("prodref123");
     expect(logged).not.toContain("dramora-prod.com");
   });

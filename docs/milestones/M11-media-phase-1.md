@@ -1,0 +1,340 @@
+# Milestone 11, Phase 1 — Character References, Image-to-Video, Background Jobs, Credits and Refunds
+
+Status: AUTHORIZED 2026-10-10 by the Product Owner, Phase 1 only (see "Authorization" at the end).
+Phase 2 (M12 — TTS, subtitles, assembly) is NOT authorized.
+
+Decision record: `docs/milestones/M11-decision-record.md`.
+
+---
+
+## Execution Rules
+
+I am currently working on M9 Production.
+
+For now, treat this as a future implementation specification. Do not interrupt, modify, reset, or interfere with M9. Do not begin implementation until I explicitly authorize Phase 1 after M9 is complete, verified, committed, and pushed to `origin/dev`.
+
+Before implementation, inspect `AGENTS.md`, `PROJECT_SPEC.md`, the milestone roadmap, `docs/PRODUCTION_CHECKLIST.md`, and the existing M5–M9 implementation.
+
+Do not deploy. Do not push to `main`. Work on `dev` only when implementation is authorized.
+
+Follow existing project architecture and security rules. Extend existing functionality; do not rebuild it.
+
+## 1. Objective
+
+Implement the first usable media-production pipeline for the existing AI short-drama platform.
+
+A user must be able to select an existing episode and its exact script version, create and approve character reference images, generate short video clips from images, track generation jobs asynchronously, and safely manage credit charges and refunds.
+
+Phase 1 is not required to produce a fully edited episode. It must produce real, previewable video clips from a real provider after explicit authorization for paid manual testing.
+
+## 2. Repository Assessment Before Coding
+
+Inspect and document:
+
+* Existing episode, scene, character, script-version, project, and export models.
+* Existing Supabase database schema, RLS policies, storage configuration, and migration conventions.
+* Existing credit reservation, charge, refund, idempotency, and ledger behavior.
+* Existing rate limits and failure-budget logic.
+* Existing server action and API route patterns.
+* Whether a persistent queue, worker, scheduler, or callback infrastructure already exists.
+* Existing AI provider abstractions and environment configuration.
+* Current navigation, UI components, and design conventions.
+
+Do not assume any infrastructure exists without verifying it.
+
+Propose any necessary architecture adjustments before implementing them. Preserve all valid ongoing work.
+
+## 3. Provider Architecture
+
+Implement provider-independent server-side interfaces for:
+
+* Image generation.
+* Image-to-video generation.
+
+Choose one initial image provider and one initial video provider after verifying their current official documentation, supported models, image-reference requirements, output formats, pricing, rate limits, and API terms.
+
+The video provider must support the actual workflow of generating video from an input image or reference image. Do not substitute text-to-video while claiming image-to-video is implemented.
+
+Keep provider-specific SDKs, request formats, authentication, polling, and error normalization inside adapters.
+
+Use server-only environment variables for credentials. Never expose API keys to the browser, source control, client bundles, or unsafe logs.
+
+Use fake providers for automated tests. Real provider calls must be explicitly opt-in and restricted to manual tests.
+
+Do not add multiple providers without a concrete need. Design the interfaces so another provider can be added later.
+
+## 4. Character Reference Images
+
+Allow users to create reusable character references from an existing story or episode.
+
+Each character record or equivalent domain entity should support:
+
+* Stable character identifier.
+* Project ownership.
+* Character name and description.
+* Appearance and wardrobe description.
+* Visual traits that should remain consistent.
+* Generated reference images.
+* A user-approved canonical reference.
+* Creation time and relevant provenance.
+
+Requirements:
+
+1. Reuse existing character/story data when available.
+2. Do not create a second source of truth for story characters.
+3. Let users generate a reference image from the character description.
+4. Let users preview, approve, replace, and regenerate a reference image.
+5. Associate images with the correct project and character.
+6. Keep reference images private by default.
+7. Ensure users can only view or modify assets belonging to projects they own.
+8. Track provider, model, asset metadata, and generation job ID.
+9. Validate output type, file size, and image metadata before storage.
+10. Do not claim guaranteed character consistency; the canonical image is a reference input, not a guarantee of identical results.
+
+## 5. Image-to-Video Generation
+
+Allow users to generate video clips from approved character or scene images.
+
+Each shot should retain its association with:
+
+* Project.
+* Episode.
+* Exact script version.
+* Source scene.
+* Character references.
+* Input image.
+* Prompt and visual direction.
+* Requested duration and supported aspect ratio.
+* Provider and model.
+* Generation job.
+* Output asset.
+
+Requirements:
+
+* Let the user edit the prompt before generation.
+* Show estimated credit cost before starting.
+* Enforce server-side limits for duration, resolution, image size, project concurrency, and generation frequency.
+* Verify provider-supported duration, aspect ratio, resolution, and image-input constraints.
+* Persist request IDs and job state.
+* Store completed videos privately.
+* Support preview and download through authenticated access or expiring signed URLs.
+* Allow regeneration of a single shot without rebuilding the entire episode.
+* Preserve previously completed assets when another shot fails.
+
+Do not silently modify the source script or canonical character reference during generation.
+
+## 6. Persistent Background Jobs
+
+Video generation must not depend on an HTTP request remaining open.
+
+Inspect the existing infrastructure and choose a persistent job mechanism compatible with the actual deployment environment. This may be a database-backed queue with a worker, a managed queue, or an existing supported job system.
+
+Do not assume that a Next.js serverless function can run indefinitely. Document any required worker or external service.
+
+Use explicit persisted job states appropriate to the provider, such as:
+
+* queued
+* running
+* provider_processing
+* succeeded
+* failed
+* cancelled
+* refund_pending
+* refunded
+
+Define valid state transitions and terminal states. Prevent invalid transitions and duplicate execution.
+
+Requirements:
+
+* Persist job creation before returning success to the UI.
+* Poll the provider or process verified callbacks as appropriate.
+* Verify callback authenticity if callbacks are supported.
+* Make duplicate callbacks and repeated requests idempotent.
+* Use bounded exponential backoff with jitter for transient failures.
+* Set maximum attempts and a clear terminal failure policy.
+* Recover stale jobs after worker interruption.
+* Support page refresh without losing progress.
+* Provide cancellation where the provider and job state permit it.
+* Avoid charging twice when a request is retried.
+* Avoid duplicate provider jobs after ambiguous network failures whenever the provider supports idempotency or request reconciliation.
+* Never fabricate progress percentages.
+
+If the chosen queue infrastructure is not available, report the blocker and propose the smallest reliable alternative before proceeding.
+
+## 7. Credits, Charging, and Refunds
+
+Read and follow the existing credit architecture, including `lib/credits/service.ts`, `lib/config/credits.ts`, and relevant billing policies.
+
+Do not directly write to credit tables. Do not introduce a separate wallet.
+
+Define a clear, documented credit lifecycle for media generation:
+
+1. Validate ownership, inputs, limits, and pricing.
+2. Reserve or debit credits using the existing supported service.
+3. Create a stable idempotency reference linking the credit operation to the generation job.
+4. Submit the provider job.
+5. Persist provider request identifiers and status.
+6. On success, finalize the charge according to the existing credit model.
+7. On qualifying failure, issue at most one refund through the supported credit service.
+8. Record every charge and refund in the existing ledger.
+
+Before implementation, determine whether the current credit service supports reservation/settlement or only immediate charges and refunds. Extend it safely if necessary; do not invent unsupported APIs.
+
+Explicitly define refund behavior for:
+
+* Provider rejection before generation.
+* Transient provider errors.
+* Permanent provider failures.
+* Timeout with unknown provider outcome.
+* Invalid output.
+* Internal persistence failure after successful generation.
+* User cancellation.
+* Worker crash and recovery.
+* Duplicate callbacks or retries.
+
+An ambiguous timeout must not trigger an immediate refund if the provider may still complete a billable job. Reconcile the provider outcome first when possible.
+
+Ensure that retries cannot produce unlimited free generations. A voluntary regeneration of an otherwise valid clip is a new billable operation unless an explicitly documented product policy says otherwise.
+
+Track actual provider cost separately from user credit charges.
+
+Do not finalize product credit pricing without presenting a recommendation for approval.
+
+## 8. Security and Storage
+
+* Enforce authentication and project ownership on every operation.
+* Use RLS and server-side authorization consistently.
+* Validate all user inputs with the repository's validation conventions.
+* Keep media private by default.
+* Use short-lived signed URLs or equivalent authenticated delivery.
+* Prevent insecure direct object references.
+* Validate file content and metadata rather than trusting file extensions.
+* Set storage and payload limits.
+* Avoid storing binary media in database rows.
+* Clean up orphaned temporary files and failed uploads safely.
+* Avoid logging secrets or sensitive data.
+* Treat provider responses as untrusted input.
+* Keep user-facing errors useful but do not reveal internal secrets or stack traces.
+
+## 9. UI Requirements
+
+Extend the existing application.
+
+Implement:
+
+* Character reference management.
+* Reference image preview and approval.
+* Shot list with source scene and character references.
+* Prompt editing.
+* Generation cost display.
+* Job status and actual progress information where available.
+* Video preview.
+* Per-shot retry and regeneration.
+* Clear distinction between retryable and permanent errors.
+* Project-level media overview.
+
+Follow existing navigation and brand configuration. Do not create fake generation results or fake progress.
+
+## 10. Testing
+
+Automated tests must use fake providers by default and incur no real provider charges.
+
+Test:
+
+* Image generation success and failure.
+* Video generation success, failure, timeout, and invalid output.
+* Duplicate submissions and concurrent requests.
+* Job state transitions and stale-job recovery.
+* Provider callback authenticity and idempotency.
+* Credit charge, reservation, refund, and ledger consistency.
+* Refund exactly-once behavior.
+* Ambiguous provider outcomes.
+* Retry budgets and rate limits.
+* Project ownership and asset access control.
+* Script-version immutability.
+* Private storage and signed URL authorization.
+* Worker interruption and restart.
+* Oversized payloads and invalid metadata.
+
+Run the repository's prescribed lint, typecheck, unit, database, integration, and build checks where supported.
+
+Clearly report any checks blocked by unavailable infrastructure.
+
+## 11. Acceptance Criteria
+
+Phase 1 is complete only when:
+
+* A user can select an existing episode and exact script version.
+* Character reference images can be generated and explicitly approved.
+* A real image-to-video provider is integrated.
+* A short video clip can be generated from an image and previewed by its owner.
+* Generation runs asynchronously and survives page refreshes and recoverable worker interruptions.
+* Credits are charged and refunded through the existing supported service.
+* Duplicate jobs and duplicate refunds are prevented.
+* Failures and costs are observable.
+* Automated tests cover the critical billing, retry, and access-control paths.
+* All available required checks pass, and unavailable checks are disclosed.
+* Documentation covers provider setup, job infrastructure, cost behavior, and manual testing.
+
+Do not declare Phase 1 complete based only on fake-provider tests.
+
+---
+
+## Authorization (Product Owner, 2026-10-10)
+
+Recorded verbatim from the Product Owner's approval:
+
+> I have reviewed the M11–M12 Media Build Plan. I approve the overall direction and the staged approach, with the following conditions.
+>
+> Scope authorization
+>
+> * Proceed with M11 Phase 1 only.
+> * You may begin P1.0 planning/specification work and P1.1 implementation using fake providers.
+> * Do not implement M12 yet.
+> * Do not make paid provider API calls or purchase Kling credits without my separate explicit approval.
+> * Do not deploy, push to `main`, or modify `main`.
+> * Continue to use `dev` and push only to `origin/dev` when I explicitly authorize a commit/push.
+>
+> Required safeguards
+>
+> 1. Keep Kling behind a provider adapter. Do not enable it for real users until its commercial-use terms are confirmed in writing.
+> 2. Treat provider prices, model capabilities, output dimensions, codecs, and input constraints as unverified until confirmed by documentation or a controlled test. Document the source and verification date.
+> 3. Preserve the existing credits service. Do not create a second wallet or bypass the credit ledger.
+> 4. For uncertain provider outcomes, reconcile by the stable provider task ID before considering a retry. Never blindly resubmit a potentially accepted paid task.
+> 5. Use fake providers for automated tests. No real paid calls in CI.
+> 6. Keep media private by default, validate uploaded/generated files, and enforce ownership checks on every media operation.
+> 7. Before restarting local Supabase, report the exact command and expected impact and wait for my approval.
+> 8. Do not weaken existing M9 security controls or change unrelated billing/auth behavior.
+>
+> P1.1 acceptance criteria
+>
+> * Fake jobs work end to end.
+> * Duplicate requests cannot create duplicate charges or provider tasks.
+> * Injected failures refund exactly once.
+> * Worker crashes recover without blindly resubmitting jobs.
+> * Spending caps fail closed.
+> * Non-owners cannot access another user's assets.
+> * Private storage, signed-link expiry, and file validation are covered by tests.
+> * Run the applicable lint, typecheck, unit, database, integration, and build checks.
+
+The P1.1 implementation plan and decisions D1–D10 were confirmed on 2026-10-10
+("sounds good, you can go ahead and do d1-d10"), and the local Supabase
+commands (apply the media migrations locally; restart the stack with Storage)
+were approved as long as they cost nothing. The decisions are recorded in
+`docs/milestones/M11-decision-record.md`.
+
+**Scope override.** For character reference images and image-to-video only,
+this authorization overrides `PROJECT_SPEC.md` §49 (MVP scope boundary:
+"Character image consistency system" and "Full AI video generation"). Automatic
+video editing, music, subtitles, TTS and assembly stay out of scope (M12, not
+authorized). M10 (launch) is not started; Phase 1 was authorized ahead of it.
+
+## Phase plan
+
+| Step | Scope | Status |
+|---|---|---|
+| P1.0 | Spec, decision record, roadmap entry; provider-facts table | Done (2026-10-10) |
+| P1.1 | Schema, job engine, credits and refunds, spending caps, private storage and delivery, callbacks, sweep integration — **fake providers only, no UI** | Implemented (2026-10-10); tested with fake providers and local Storage; final completion gates and PO review pending |
+| P1.2 | Gemini image adapter; character visual profiles, references, approval UI | Not started |
+| P1.3 | Kling image-to-video adapter; shots, first frames, takes, preview and download | Not started |
+| P1.4 | Project media overview, hardening, documentation, real-provider acceptance (paid tests only with separate approval) | Not started |

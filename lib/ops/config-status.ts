@@ -15,6 +15,7 @@ import { purchasablePlanKeys } from "@/lib/billing/plans";
 import { getPublicAppUrl, getSupabaseConfig, parseRequirePublicAppUrl } from "@/lib/env";
 import { getServiceRoleKey } from "@/lib/env.server";
 import { logger } from "@/lib/logger";
+import { getMediaConfig, type MediaUnavailableReason } from "@/lib/media/config";
 import { getCronSecret } from "@/lib/ops/cron-auth";
 
 /**
@@ -77,6 +78,18 @@ export type ConfigStatus = {
   rateLimitSalt: boolean;
   /** Names (only) of FORBIDDEN_ANTHROPIC_ENV variables that are set. */
   anthropicEnvOverrides: string[];
+  /**
+   * Image and video generation (lib/media/config.ts): whether it is
+   * available and why not, whether all four MEDIA_SPEND_* caps are valid
+   * (never their amounts), and whether a provider adapter is wired in
+   * ("none" until P1.2/P1.3 add the real adapters).
+   */
+  media: {
+    enabled: boolean;
+    reason: MediaUnavailableReason | null;
+    spendCapsConfigured: boolean;
+    providers: "none" | "configured";
+  };
 };
 
 function isSet(name: string): boolean {
@@ -95,6 +108,16 @@ function probe<T>(read: () => T, fallback: T): T {
 function expectBillingLiveStatus(): ConfigStatus["expectBillingLive"] {
   const value = getExpectBillingLive();
   return value === null ? "unset" : value === "invalid" ? "invalid" : value ? "true" : "false";
+}
+
+function mediaStatus(): ConfigStatus["media"] {
+  const media = getMediaConfig();
+  return {
+    enabled: media.enabled,
+    reason: media.reason ?? null,
+    spendCapsConfigured: media.spendCaps !== null,
+    providers: media.providers.image || media.providers.video ? "configured" : "none",
+  };
 }
 
 export function getConfigStatus(): ConfigStatus {
@@ -119,6 +142,7 @@ export function getConfigStatus(): ConfigStatus {
     cronSecret: probe(() => getCronSecret() !== null, false),
     rateLimitSalt: isSet("RATE_LIMIT_SALT"),
     anthropicEnvOverrides: FORBIDDEN_ANTHROPIC_ENV.filter((name) => isSet(name)),
+    media: probe(mediaStatus, { enabled: false, reason: "disabled", spendCapsConfigured: false, providers: "none" }),
   };
 }
 

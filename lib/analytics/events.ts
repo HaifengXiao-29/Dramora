@@ -48,9 +48,12 @@ const paidPlan = z.enum(PAID_PLAN_IDS);
 const creditAmount = z.int().positive().max(CREDIT_LIMITS.maxOperationAmount);
 
 /** Which product feature a credit deduction paid for (derived from the credit metadata). */
-export const CREDIT_FEATURES = ["analyzer", "story", "episode", "other"] as const;
-/** The operation a credit deduction paid for (derived from the credit metadata). */
-export const CREDIT_OPERATIONS = ["analyze_drama", ...STORY_OPERATIONS, "scene", "dialogue", "other"] as const;
+export const CREDIT_FEATURES = ["analyzer", "story", "episode", "media", "other"] as const;
+/**
+ * The operation a credit deduction paid for (derived from the credit metadata).
+ * Media jobs: "image" (a character reference or a keyframe) and "video" (a clip).
+ */
+export const CREDIT_OPERATIONS = ["analyze_drama", ...STORY_OPERATIONS, "scene", "dialogue", "image", "video", "other"] as const;
 
 export type AnalyticsScope = "user" | "anonymous";
 
@@ -193,9 +196,11 @@ export function parseEventProperties(event: AnalyticsEventName, properties: unkn
 // ------------------------------------------------------------- credit metadata
 
 /**
- * Maps a deduction's credit metadata (written by the analyzer, story and
- * episode services) to typed credits_used properties. Unknown shapes become
- * "other" — metadata values are never copied through as free text.
+ * Maps a deduction's credit metadata (written by the analyzer, story,
+ * episode and media services) to typed credits_used properties. Unknown
+ * shapes become "other" — metadata values are never copied through as free
+ * text. Media comes first: a media job's metadata is recognized by its
+ * media_job_id whatever else it carries (lib/media/service.ts).
  */
 export function creditUsage(metadata: Record<string, unknown> | undefined): {
   feature: (typeof CREDIT_FEATURES)[number];
@@ -205,6 +210,8 @@ export function creditUsage(metadata: Record<string, unknown> | undefined): {
   const known = (value: unknown): (typeof CREDIT_OPERATIONS)[number] =>
     (CREDIT_OPERATIONS as readonly unknown[]).includes(value) ? (value as (typeof CREDIT_OPERATIONS)[number]) : "other";
 
+  // Charges carry media_job_id and the operation; refunds carry only the job id.
+  if (metadata && "media_job_id" in metadata) return { feature: "media", operation: known(operation) };
   if (metadata && "analysis_id" in metadata) return { feature: "analyzer", operation: known(operation) };
   // Charges carry episode_id; refunds carry only the version id.
   if (metadata && ("episode_id" in metadata || "episode_version_id" in metadata)) {

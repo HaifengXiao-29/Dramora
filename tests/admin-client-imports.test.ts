@@ -27,6 +27,10 @@ const ALLOWED_IMPORTERS: (string | RegExp)[] = [
   "lib/analytics/index.ts",
   /^lib\/rate-limit\/[^/]+\.ts$/,
   "lib/ops/maintenance.ts",
+  // Media (M11): the repository's production instance, the service, and private storage (signed with the service role).
+  "lib/media/repository.ts",
+  "lib/media/service.ts",
+  "lib/media/storage.ts",
   // The three AI services and the shared quota create it and hand it to their repositories.
   "lib/analyzer/service.ts",
   "lib/stories/service.ts",
@@ -137,6 +141,9 @@ describe("the service-role (admin) client", () => {
         "lib/rate-limit/index.ts",
         "lib/ops/maintenance.ts",
         "lib/ai/quota.ts",
+        "lib/media/repository.ts",
+        "lib/media/service.ts",
+        "lib/media/storage.ts",
       ]),
     );
 
