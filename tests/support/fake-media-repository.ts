@@ -788,18 +788,20 @@ export class FakeMediaRepository implements MediaRepository {
     );
   }
 
+  /** Unfinished jobs plus the ready files jobs produced (a job counted once), like the real repository. */
   countSubjectJobs(kind: MediaJobKind, subjectId: string, cap: number) {
-    return this.run("countSubjectJobs", [kind, subjectId, cap], () =>
-      Math.min(
-        cap,
-        [...this.jobs.values()].filter(
-          (job) =>
-            job.kind === kind &&
-            (job.character_id ?? job.shot_id) === subjectId &&
-            (ACTIVE.includes(job.status) || job.status === "succeeded"),
-        ).length,
-      ),
-    );
+    return this.run("countSubjectJobs", [kind, subjectId, cap], () => {
+      const jobs = new Set<string>();
+      for (const job of this.jobs.values()) {
+        if (job.kind === kind && (job.character_id ?? job.shot_id) === subjectId && ACTIVE.includes(job.status)) jobs.add(job.id);
+      }
+      for (const asset of this.assets.values()) {
+        if (asset.kind === kind && (asset.character_id ?? asset.shot_id) === subjectId && asset.status === "ready" && asset.job_id) {
+          jobs.add(asset.job_id);
+        }
+      }
+      return Math.min(cap, jobs.size);
+    });
   }
 
   claimJob(job: NewMediaJob) {
@@ -896,6 +898,34 @@ export class FakeMediaRepository implements MediaRepository {
         actual_micros: null,
         released_at: null,
       });
+      return true;
+    });
+  }
+
+  /** media_extend_spend: the reservation's own UTC day and month buckets, under the same four caps. */
+  extendSpend(jobId: string, userId: string, totalMicros: number, caps: MediaSpendCapsMicros) {
+    return this.run("extendSpend", [jobId, userId, totalMicros, caps], () => {
+      const values = [totalMicros, caps.userDayMicros, caps.userMonthMicros, caps.globalDayMicros, caps.globalMonthMicros];
+      if (!jobId || !userId || values.some((value) => typeof value !== "number" || !(value > 0))) {
+        throw dbError("extendSpend", "22023", "every argument is required");
+      }
+      const row = this.reservations.get(jobId);
+      if (!row || row.user_id !== userId || row.released_at !== null) return false;
+      const job = this.jobs.get(jobId);
+      if (!job || job.user_id !== userId || (job.status !== "queued" && job.status !== "running")) return false;
+      const add = totalMicros - (row.actual_micros ?? row.estimate_micros);
+      if (add <= 0) return true;
+      const live = [...this.reservations.values()].filter((other) => other.released_at === null);
+      const sum = (rows: Reservation[]) => rows.reduce((total, other) => total + (other.actual_micros ?? other.estimate_micros), 0);
+      if (
+        sum(live.filter((other) => other.user_id === userId && other.day === row.day)) + add > caps.userDayMicros ||
+        sum(live.filter((other) => other.user_id === userId && other.month === row.month)) + add > caps.userMonthMicros ||
+        sum(live.filter((other) => other.day === row.day)) + add > caps.globalDayMicros ||
+        sum(live.filter((other) => other.month === row.month)) + add > caps.globalMonthMicros
+      ) {
+        return false;
+      }
+      row.actual_micros = totalMicros;
       return true;
     });
   }

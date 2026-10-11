@@ -26,7 +26,10 @@
 --     leased without one), argument checks
 --   * media_reserve_spend / media_finalize_spend: argument checks (fail
 --     closed), each of the four caps, released and actual spend, UTC day and
---     month, idempotency
+--     month, idempotency; media_extend_spend
+--     (20261011162753_media_spend_extend.sql): argument checks, each cap on
+--     the reservation's own day and month, only a live reservation of the
+--     user's queued or running job, idempotent
 --   * media_access (20261011004206_media_access.sql): server-only — no user
 --     reads or writes any row (not even their own), RLS with no policies;
 --     the service role grants, changes and revokes; key, bounds, user FK;
@@ -39,6 +42,13 @@
 --   * deletion: a shot or character with jobs (also only settled ones) can't
 --     be deleted on its own; deleting the account removes everything (its
 --     media access too) and leaves tombstones
+--   * retention (20261011152629_media_retention.sql): media_retention_sweep
+--     marks nothing without a cutoff, refuses cutoffs younger than 7 days,
+--     takes the oldest first within its limit, applies the unapproved and
+--     approved rules separately (pointers clear), skips files of active jobs
+--     (produced or read as input), tombstones what it marks, is idempotent
+--     and never changes a job, the ledger or a spend reservation; server-only;
+--     ops_media_job_costs reads a job's length, sound and reference count
 -- Concurrency (SKIP LOCKED, slots and caps under parallel callers) is in
 -- scripts/db/media-concurrency.sh. Runs in a rolled-back transaction.
 
@@ -495,6 +505,9 @@ begin
     select public.media_reserve_spend(gen_random_uuid(), 'a1a1a1a1-0000-4000-8000-000000000001', 1, 9, 9, 9, 9) $s$,
     '42501');
   perform pg_temp.expect_error('finalize spend', $s$ select public.media_finalize_spend(gen_random_uuid(), 0, false) $s$,
+    '42501');
+  perform pg_temp.expect_error('extend spend', $s$
+    select public.media_extend_spend(gen_random_uuid(), 'a1a1a1a1-0000-4000-8000-000000000001', 1, 9, 9, 9, 9) $s$,
     '42501');
   raise notice 'PASS an owner reads her media rows (listed columns only) and can write none of them';
 end $$;
@@ -1875,6 +1888,136 @@ begin
 end $$;
 
 
+-- -------------------------------- media_extend_spend (20261011162753_media_spend_extend.sql)
+-- Before an image job's next provider call: its live reservation is raised to
+-- the new total only within the caps of the reservation's own UTC day/month.
+do $$
+declare
+  alice constant uuid := 'a1a1a1a1-0000-4000-8000-000000000001';
+  j uuid;
+  i integer;
+  args bigint[];
+  bad bigint;
+begin
+  -- Rolled back at the end (ZZ999): no job or reservation is left for the suites below.
+  begin
+  j := pg_temp.job_at('claimed');
+  assert public.media_reserve_spend(j, alice, 300, 1000000, 1000000, 1000000, 1000000);
+  update public.media_jobs set status = 'queued' where id = j;
+  -- Fail closed: any missing argument, a non-positive total or cap.
+  perform pg_temp.expect_error('no job', format('select public.media_extend_spend(null, %L, 600, 9, 9, 9, 9)', alice), '22023');
+  perform pg_temp.expect_error('no user', format('select public.media_extend_spend(%L, null, 600, 9, 9, 9, 9)', j), '22023');
+  for i in 1..5 loop
+    args := array[600, 9, 9, 9, 9]::bigint[];
+    args[i] := null;
+    perform pg_temp.expect_error(format('argument %s null', i + 2), format(
+      'select public.media_extend_spend(%L, %L, %s, %s, %s, %s, %s)', j, alice,
+      coalesce(args[1]::text, 'null'), coalesce(args[2]::text, 'null'), coalesce(args[3]::text, 'null'),
+      coalesce(args[4]::text, 'null'), coalesce(args[5]::text, 'null')), '22023');
+    foreach bad in array array[0, -1]::bigint[] loop
+      args[i] := bad;
+      perform pg_temp.expect_error(format('argument %s = %s', i + 2, bad), format(
+        'select public.media_extend_spend(%L, %L, %s, %s, %s, %s, %s)', j, alice,
+        args[1], args[2], args[3], args[4], args[5]), '22023');
+    end loop;
+  end loop;
+  assert (select estimate_micros = 300 and actual_micros is null and released_at is null
+            from public.media_spend_reservations where job_id = j), 'a refused call changes nothing';
+  raise exception using errcode = 'ZZ999';
+  exception when sqlstate 'ZZ999' then null;
+  end;
+  raise notice 'PASS media_extend_spend raises on any missing or non-positive argument';
+end $$;
+
+do $$
+declare
+  big constant bigint := 1000000000000;
+  alice constant uuid := 'a1a1a1a1-0000-4000-8000-000000000001';
+  bob constant uuid := 'b2b2b2b2-0000-4000-8000-000000000002';
+  today constant date := (now() at time zone 'utc')::date;
+  this_month constant date := date_trunc('month', (now() at time zone 'utc'))::date;
+  other_day constant date := case when today = this_month then today + 1 else today - 1 end;
+  j uuid;
+  k uuid;
+  c text;
+  reserved constant text := 'select estimate_micros || ''/'' || coalesce(actual_micros::text, ''-'') || ''/'' || (released_at is null)
+                               from public.media_spend_reservations where job_id = %L';
+  state text;
+begin
+  foreach c in array array['caps', 'idempotent', 'who and what', 'own day'] loop
+    begin
+      -- Only this case's spend counts (the suites above left reservations; rolled back with the case).
+      delete from public.media_spend_reservations;
+      -- Alice's queued image job reserved 300 today; Alice spent 200 more today, Bob 400.
+      j := pg_temp.job_at('claimed');
+      assert public.media_reserve_spend(j, alice, 300, big, big, big, big);
+      update public.media_jobs set status = 'queued' where id = j;
+      perform pg_temp.spent(alice, today, 200);
+      perform pg_temp.spent(bob, today, 400);
+      if c = 'caps' then
+        -- To 600 (+300): Alice's day 500 → 800, everyone's 900 → 1200.
+        assert not public.media_extend_spend(j, alice, 600, 799, big, big, big), 'over the user''s daily cap';
+        assert not public.media_extend_spend(j, alice, 600, big, 799, big, big), 'over the user''s monthly cap';
+        assert not public.media_extend_spend(j, alice, 600, big, big, 1199, big), 'over the global daily cap (Bob counts)';
+        assert not public.media_extend_spend(j, alice, 600, big, big, big, 1199), 'over the global monthly cap';
+        execute format(reserved, j) into state;
+        assert state = '300/-/true', 'a refused extension changes nothing: ' || state;
+        assert public.media_extend_spend(j, alice, 600, 800, 800, 1200, 1200), 'exactly at every cap';
+        execute format(reserved, j) into state;
+        assert state = '300/600/true', 'the reservation counts the new total: ' || state;
+        -- The new total counts against everyone else's next reservation and extension.
+        k := pg_temp.job_at('claimed');
+        assert not public.media_reserve_spend(k, alice, 1, 800, big, big, big), 'the extension fills Alice''s day';
+      elsif c = 'idempotent' then
+        assert public.media_extend_spend(j, alice, 600, big, big, big, big);
+        assert public.media_extend_spend(j, alice, 600, 1, 1, 1, 1), 'the same total again: true, not re-checked';
+        assert public.media_extend_spend(j, alice, 300, 1, 1, 1, 1), 'a smaller total: true, nothing lowered';
+        execute format(reserved, j) into state;
+        assert state = '300/600/true', state;
+        -- A running job (the worker's next call) too; the recorded cost replaces it later.
+        update public.media_jobs set status = 'running', lease_owner = 'w', lease_expires_at = now() + interval '2 minutes'
+         where id = j;
+        assert public.media_extend_spend(j, alice, 900, big, big, big, big);
+        perform public.media_finalize_spend(j, 650, false);
+        execute format(reserved, j) into state;
+        assert state = '300/650/true', state;
+      elsif c = 'who and what' then
+        assert not public.media_extend_spend(j, bob, 600, big, big, big, big), 'another user';
+        assert not public.media_extend_spend(gen_random_uuid(), alice, 600, big, big, big, big), 'no reservation';
+        -- A claimed job (not started) or a settled one: false.
+        k := pg_temp.job_at('claimed');
+        assert public.media_reserve_spend(k, alice, 100, big, big, big, big);
+        assert not public.media_extend_spend(k, alice, 200, big, big, big, big), 'a claim';
+        update public.media_jobs set status = 'failed', error_code = 'PROVIDER_UNAVAILABLE' where id = j;
+        assert not public.media_extend_spend(j, alice, 600, big, big, big, big), 'a settled job';
+        -- A released reservation (the job never reached a provider) isn't live again.
+        k := pg_temp.job_at('claimed');
+        assert public.media_reserve_spend(k, alice, 100, big, big, big, big);
+        update public.media_jobs set status = 'queued' where id = k;
+        perform public.media_finalize_spend(k, null, true);
+        assert not public.media_extend_spend(k, alice, 200, big, big, big, big), 'a released reservation';
+        execute format(reserved, k) into state;
+        assert state = '100/-/false', state;
+        execute format(reserved, j) into state;
+        assert state = '300/-/true', state;
+      elsif c = 'own day' then
+        -- A reservation of another day of this month counts in that day: today's spend doesn't bind its day cap.
+        update public.media_spend_reservations set day = other_day where job_id = j;
+        assert public.media_extend_spend(j, alice, 600, 600, big, big, big), 'its own day: 300 + 300';
+        perform pg_temp.spent(alice, other_day, 1);
+        assert not public.media_extend_spend(j, alice, 900, 900, big, big, big), 'its own day: 601 + 300';
+        -- …but the month is shared.
+        assert not public.media_extend_spend(j, alice, 900, big, 1100, big, big), 'the month: 200 + 600 + 1 + 300';
+        assert public.media_extend_spend(j, alice, 900, big, 1101, big, big);
+      end if;
+      raise exception using errcode = 'ZZ999';
+    exception when sqlstate 'ZZ999' then null;
+    end;
+  end loop;
+  raise notice 'PASS media_extend_spend raises a live reservation of a queued/running job only within the four caps of its own day and month; idempotent; nothing else';
+end $$;
+
+
 -- ---------------------------------------------------------------- deletion
 do $$
 declare
@@ -1974,6 +2117,234 @@ begin
     'the maintenance sweep lists the cancelled, charged job for its refund';
   raise notice 'PASS the media kill switch''s operator refund cancels exactly the never-sent jobs and releases their spend';
 end $$;
+
+-- ---------------------------------------------------------------- retention
+-- media_retention_sweep (20261011152629_media_retention.sql): off unless a
+-- cutoff is given, never younger than 7 days, oldest first within the limit;
+-- the unapproved rule takes only files nothing points at, the approved rule
+-- only pointed-at ones (their pointers clear); files an active job produced
+-- or reads are skipped; marking tombstones the file; jobs, the ledger and
+-- spend reservations never change; idempotent. Fixtures (all Alice's on her
+-- first story unless noted, created N days ago):
+--   r1 (character R1) unapproved 40 d   r2 (R1) unapproved 10 d (too young for 30 d)
+--   r3 (R2) approved 100 d              r4 (R1) unapproved 100 d, a queued keyframe job's reference input
+--   r5 (R2) unapproved 100 d, produced by R2's running job
+--   k1 (shot S9) approved keyframe 100 d   k2 (S9) unapproved keyframe 100 d, a queued clip job's first frame
+--   t1 (S9) selected take 100 d         t2 (S9) unapproved clip 100 d
+--   d1 (R1) already deleted 100 d       b1 Bob's unapproved reference 40 d
+do $$
+declare
+  alice constant uuid := 'a1a1a1a1-0000-4000-8000-000000000001';
+  bob constant uuid := 'b2b2b2b2-0000-4000-8000-000000000002';
+  a1 constant uuid := 'a0000000-0000-4000-8000-0000000005a1';
+  r1c constant uuid := 'a0000000-0000-4000-8000-0000000c0101';
+  r2c constant uuid := 'a0000000-0000-4000-8000-0000000c0102';
+  s9 constant uuid := 'a0000000-0000-4000-8000-0000000d0101';
+  r2_job constant uuid := 'a0000000-0000-4000-8000-0000000b0101';
+  kf_job constant uuid := 'a0000000-0000-4000-8000-0000000b0102';
+  clip_job constant uuid := 'a0000000-0000-4000-8000-0000000b0103';
+  ids uuid[];
+  v_ledger text;
+  v_jobs text;
+  v_spend text;
+  v_fresh bigint;
+  r record;
+begin
+  insert into public.media_characters (id, user_id, story_id, display_name) values
+    (r1c, alice, a1, 'Retention One'), (r2c, alice, a1, 'Retention Two');
+  insert into public.media_shots
+    (id, user_id, story_id, episode_id, episode_version_id, scene_number, prompt, duration_seconds, audio_mode)
+  values (s9, alice, a1, 'a0000000-0000-4000-8000-0000000e0a12', 'a0000000-0000-4000-8000-0000000e5a11', 1,
+          'Retention shot', 8, 'native');
+
+  insert into public.media_assets
+    (id, user_id, story_id, kind, character_id, shot_id, bucket, path, mime, byte_size, width, height,
+     duration_ms, video_codec, has_audio, sha256, created_at)
+  select v.id::uuid, alice, a1, v.kind, v.character_id::uuid, v.shot_id::uuid, 'media', 'retention/' || v.name,
+         case when v.kind = 'video_clip' then 'video/mp4' else 'image/png' end, 100, 720, 1280,
+         case when v.kind = 'video_clip' then 8000 end, case when v.kind = 'video_clip' then 'avc1' end,
+         case when v.kind = 'video_clip' then true end, repeat('e', 64), now() - make_interval(days => v.age)
+    from (values
+      ('a0000000-0000-4000-8000-0000000fe001', 'r1.png', 'character_reference', r1c::text, null, 40),
+      ('a0000000-0000-4000-8000-0000000fe002', 'r2.png', 'character_reference', r1c::text, null, 10),
+      ('a0000000-0000-4000-8000-0000000fe003', 'r3.png', 'character_reference', r2c::text, null, 100),
+      ('a0000000-0000-4000-8000-0000000fe004', 'r4.png', 'character_reference', r1c::text, null, 100),
+      ('a0000000-0000-4000-8000-0000000fe011', 'k1.png', 'keyframe', null, s9::text, 100),
+      ('a0000000-0000-4000-8000-0000000fe012', 'k2.png', 'keyframe', null, s9::text, 100),
+      ('a0000000-0000-4000-8000-0000000fe021', 't1.mp4', 'video_clip', null, s9::text, 100),
+      ('a0000000-0000-4000-8000-0000000fe022', 't2.mp4', 'video_clip', null, s9::text, 100),
+      ('a0000000-0000-4000-8000-0000000fe031', 'd1.png', 'character_reference', r1c::text, null, 100)
+    ) v (id, name, kind, character_id, shot_id, age);
+  insert into public.media_assets
+    (id, user_id, story_id, kind, character_id, bucket, path, mime, byte_size, width, height, sha256, created_at)
+  values ('b0000000-0000-4000-8000-0000000fe001', bob, 'b0000000-0000-4000-8000-0000000005b1', 'character_reference',
+          'b0000000-0000-4000-8000-0000000c0001', 'media', 'retention/b1.png', 'image/png', 100, 768, 1376,
+          repeat('e', 64), now() - interval '40 days');
+  update public.media_assets set status = 'deleted' where id = 'a0000000-0000-4000-8000-0000000fe031';
+  delete from public.media_storage_tombstones where path = 'retention/d1.png';
+  update public.media_characters set approved_asset_id = 'a0000000-0000-4000-8000-0000000fe003' where id = r2c;
+  update public.media_shots
+     set keyframe_asset_id = 'a0000000-0000-4000-8000-0000000fe011',
+         selected_take_asset_id = 'a0000000-0000-4000-8000-0000000fe021'
+   where id = s9;
+
+  -- R2's reference job is running and produced r5; a keyframe job of S9 is queued with r4 as a
+  -- reference; a clip job of S9 is queued with k2 as its first frame.
+  insert into public.media_jobs
+    (id, user_id, request_id, kind, character_id, shot_id, credits_charged, estimate_usd_micros, provider, model,
+     price_version, input) values
+    (r2_job, alice, gen_random_uuid(), 'character_reference', r2c, null, 10, 50000, 'fake', 'fake-image', 'v1',
+     '{"prompt": "r", "references": []}'),
+    (kf_job, alice, gen_random_uuid(), 'keyframe', null, s9, 10, 50000, 'fake', 'fake-image', 'v1',
+     '{"prompt": "k", "references": [{"assetId": "a0000000-0000-4000-8000-0000000fe004", "path": "retention/r4.png", "mime": "image/png"}]}'),
+    (clip_job, alice, gen_random_uuid(), 'video_clip', null, s9, 160, 896000, 'fake', 'fake-video', 'v1',
+     '{"prompt": "c", "durationSeconds": 8, "audio": "native", "keyframe": {"assetId": "a0000000-0000-4000-8000-0000000fe012", "path": "retention/k2.png", "mime": "image/png"}}');
+  update public.media_jobs set status = 'queued' where id in (r2_job, kf_job, clip_job);
+  update public.media_jobs set status = 'running', lease_owner = 'w', lease_expires_at = now() + interval '2 minutes'
+   where id = r2_job;
+  insert into public.media_assets
+    (id, user_id, story_id, kind, character_id, job_id, bucket, path, mime, byte_size, width, height, sha256, created_at)
+  values ('a0000000-0000-4000-8000-0000000fe005', alice, a1, 'character_reference', r2c, r2_job, 'media',
+          'retention/r5.png', 'image/png', 100, 768, 1376, repeat('e', 64), now() - interval '100 days');
+  set constraints all immediate;
+  set constraints all deferred;
+
+  -- The view's cost columns follow the frozen input (no prompt).
+  select * into r from public.ops_media_job_costs where job_id = clip_job;
+  assert r.clip_seconds = 8 and r.clip_audio = 'native' and r.reference_images is null and r.price_credits = 160
+         and r.credits_charged = 0 and r.estimate_usd_micros = 896000, 'ops_media_job_costs reads the clip''s length and sound';
+  select * into r from public.ops_media_job_costs where job_id = kf_job;
+  assert r.reference_images = 1 and r.clip_seconds is null and r.clip_audio is null, 'and a keyframe''s reference count';
+
+  select md5(coalesce(string_agg(t::text, ',' order by t.id), '')) into v_ledger from public.credit_transactions t;
+  select md5(string_agg(j::text, ',' order by j.id)) into v_jobs from public.media_jobs j;
+  select md5(coalesce(string_agg(s::text, ',' order by s.job_id), '')) into v_spend from public.media_spend_reservations s;
+
+  -- Argument checks: fail closed.
+  perform pg_temp.expect_error('no limit',
+    'select * from public.media_retention_sweep(now() - interval ''30 days'', null, null)', '22023');
+  perform pg_temp.expect_error('limit 0',
+    'select * from public.media_retention_sweep(now() - interval ''30 days'', null, 0)', '22023');
+  perform pg_temp.expect_error('limit 501',
+    'select * from public.media_retention_sweep(now() - interval ''30 days'', null, 501)', '22023');
+  perform pg_temp.expect_error('an unapproved cutoff younger than 7 days',
+    'select * from public.media_retention_sweep(now() - interval ''6 days 23 hours'', null, 10)', '22023');
+  perform pg_temp.expect_error('an approved cutoff younger than 7 days',
+    'select * from public.media_retention_sweep(null, now() - interval ''1 day'', 10)', '22023');
+  perform pg_temp.expect_error('a cutoff in the future',
+    'select * from public.media_retention_sweep(''infinity'', null, 10)', '22023');
+  -- Both rules off: nothing at all.
+  select * into r from public.media_retention_sweep(null, null, 500);
+  assert r.unapproved = 0 and r.approved = 0, 'both rules off: nothing marked';
+  assert (select count(*) from public.media_assets where path like 'retention/%' and status = 'ready') = 10,
+    'both rules off: every file stays';
+  -- Exactly 7 days is allowed (nothing that young here).
+  select * into r from public.media_retention_sweep(now() - interval '7 days', null, 1);
+  assert r.unapproved = 1 and r.approved = 0, 'a 7-day cutoff is accepted; limit 1 marks one';
+  assert (select status from public.media_assets where id = 'a0000000-0000-4000-8000-0000000fe022') = 'deleted',
+    'oldest first: the 100-day unapproved clip t2 went first';
+  assert exists (select 1 from public.media_storage_tombstones where path = 'retention/t2.mp4'), 'its file is tombstoned';
+
+  -- The unapproved rule (30 days).
+  select * into r from public.media_retention_sweep(now() - interval '30 days', null, 500);
+  assert r.unapproved = 2 and r.approved = 0, format('r1 and Bob''s b1, got %s/%s', r.unapproved, r.approved);
+  select array_agg(id order by id) into ids from public.media_assets where path like 'retention/%' and status = 'deleted';
+  assert ids = array['a0000000-0000-4000-8000-0000000fe001', 'a0000000-0000-4000-8000-0000000fe022',
+                     'a0000000-0000-4000-8000-0000000fe031', 'b0000000-0000-4000-8000-0000000fe001']::uuid[],
+    format('only the old unpointed files are deleted (and d1 from before), got %s', ids);
+  assert (select count(*) from public.media_storage_tombstones
+           where path in ('retention/r1.png', 'retention/b1.png', 'retention/t2.mp4')) = 3, 'their files are tombstoned';
+  assert not exists (select 1 from public.media_storage_tombstones where path = 'retention/d1.png'),
+    'an asset deleted before isn''t tombstoned again';
+  assert (select approved_asset_id from public.media_characters where id = r2c) = 'a0000000-0000-4000-8000-0000000fe003'
+     and (select keyframe_asset_id = 'a0000000-0000-4000-8000-0000000fe011'
+                 and selected_take_asset_id = 'a0000000-0000-4000-8000-0000000fe021'
+            from public.media_shots where id = s9),
+    'approved files and their pointers stay without the approved rule';
+  assert (select status from public.media_assets where id = 'a0000000-0000-4000-8000-0000000fe002') = 'ready',
+    'a 10-day-old file stays under a 30-day rule';
+  assert (select count(*) from public.media_assets
+           where id in ('a0000000-0000-4000-8000-0000000fe004', 'a0000000-0000-4000-8000-0000000fe005',
+                        'a0000000-0000-4000-8000-0000000fe012') and status = 'ready') = 3,
+    'files an active job produced or reads (reference input, first frame) stay';
+  -- Idempotent.
+  select * into r from public.media_retention_sweep(now() - interval '30 days', null, 500);
+  assert r.unapproved = 0 and r.approved = 0, 'a second run marks nothing';
+
+  -- The approved rule (90 days) on its own: the approved reference, keyframe and take; pointers clear.
+  select * into r from public.media_retention_sweep(null, now() - interval '90 days', 500);
+  assert r.unapproved = 0 and r.approved = 3, format('r3, k1 and t1, got %s/%s', r.unapproved, r.approved);
+  assert (select count(*) from public.media_assets
+           where id in ('a0000000-0000-4000-8000-0000000fe003', 'a0000000-0000-4000-8000-0000000fe011',
+                        'a0000000-0000-4000-8000-0000000fe021') and status = 'deleted') = 3, 'deleted';
+  assert (select approved_asset_id is null from public.media_characters where id = r2c), 'the approval is cleared';
+  assert (select keyframe_asset_id is null and selected_take_asset_id is null from public.media_shots where id = s9),
+    'the shot''s keyframe and take are cleared';
+  assert (select count(*) from public.media_storage_tombstones
+           where path in ('retention/r3.png', 'retention/k1.png', 'retention/t1.mp4')) = 3, 'their files are tombstoned';
+  assert (select count(*) from public.media_assets
+           where id in ('a0000000-0000-4000-8000-0000000fe004', 'a0000000-0000-4000-8000-0000000fe005',
+                        'a0000000-0000-4000-8000-0000000fe012') and status = 'ready') = 3,
+    'the active jobs'' files still stay (the approved rule doesn''t take unpointed files)';
+
+  assert (select md5(string_agg(j::text, ',' order by j.id)) from public.media_jobs j) = v_jobs,
+    'no retention run changed a job';
+
+  -- Once the jobs are over, their files follow the rules like any other.
+  update public.media_jobs set status = 'cancelled' where id in (kf_job, clip_job);
+  update public.media_jobs set status = 'succeeded', output_asset_id = 'a0000000-0000-4000-8000-0000000fe005'
+   where id = r2_job;
+  select md5(string_agg(j::text, ',' order by j.id)) into v_jobs from public.media_jobs j;
+  select * into r from public.media_retention_sweep(now() - interval '30 days', now() - interval '90 days', 500);
+  assert r.unapproved = 3 and r.approved = 0, format('r4, r5 and k2, got %s/%s', r.unapproved, r.approved);
+  assert (select output_asset_id from public.media_jobs where id = r2_job) = 'a0000000-0000-4000-8000-0000000fe005',
+    'the job row isn''t touched (it still names its output)';
+  assert (select count(*) from public.media_assets where path like 'retention/%' and status = 'ready') = 1
+     and (select status from public.media_assets where id = 'a0000000-0000-4000-8000-0000000fe002') = 'ready',
+    'only the young file is left';
+
+  -- Never a job, a ledger entry or a spend reservation.
+  assert (select md5(string_agg(j::text, ',' order by j.id)) from public.media_jobs j) = v_jobs, 'jobs unchanged';
+  assert (select md5(coalesce(string_agg(t::text, ',' order by t.id), '')) from public.credit_transactions t) = v_ledger,
+    'the ledger is unchanged';
+  assert (select md5(coalesce(string_agg(s::text, ',' order by s.job_id), '')) from public.media_spend_reservations s)
+         = v_spend, 'spend reservations unchanged';
+  -- The shortest cutoffs (7 days) take the 10-day-old file too, and never the suite's fresh files.
+  select count(*) into v_fresh from public.media_assets where path not like 'retention/%' and status = 'ready';
+  assert v_fresh > 0, 'the suite''s other files exist (created now)';
+  select * into r from public.media_retention_sweep(now() - interval '7 days', now() - interval '7 days', 500);
+  assert r.unapproved = 1 and r.approved = 0, format('r2 at 7 days, got %s/%s', r.unapproved, r.approved);
+  assert not exists (select 1 from public.media_assets where path like 'retention/%' and status = 'ready'), 'all old files gone';
+  assert (select count(*) from public.media_assets where path not like 'retention/%' and status = 'ready') = v_fresh,
+    'nothing younger than the cutoffs is ever marked';
+  raise notice 'PASS media_retention_sweep: off without cutoffs, ≥ 7 days, oldest first, per rule, skips active jobs'' files, tombstones, never jobs or the ledger';
+end $$;
+
+-- The retention function is server-only and runs as its owner with an empty search_path.
+reset role;
+do $$
+declare
+  f constant text := 'public.media_retention_sweep(timestamptz, timestamptz, integer)';
+  v text;
+begin
+  assert (select prosecdef and proconfig @> array['search_path=""'] from pg_proc where oid = f::regprocedure),
+    'SECURITY DEFINER with an empty search_path';
+  assert has_function_privilege('service_role', f, 'execute'), 'service_role can execute it';
+  foreach v in array array['public', 'anon', 'authenticated'] loop
+    assert not has_function_privilege(v, f, 'execute'), format('%s cannot execute it', v);
+  end loop;
+  foreach v in array array['anon', 'authenticated'] loop
+    execute format('set local role %I', v);
+    begin
+      perform * from public.media_retention_sweep(now() - interval '30 days', null, 10);
+      raise exception 'FAIL: % ran media retention', v;
+    exception when insufficient_privilege then null;
+    end;
+    reset role;
+  end loop;
+  raise notice 'PASS API roles cannot run media retention';
+end $$;
+set local role service_role;
 
 -- Deleting an account removes all of its media (whatever the jobs' states),
 -- leaves tombstones for its files and keeps the spend history.

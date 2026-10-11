@@ -59,8 +59,9 @@ import { cn } from "@/lib/utils";
  * profile's revision with every save and generation, so a description saved
  * meanwhile (another tab) is never overwritten or generated from unseen —
  * the server refuses with PROFILE_CHANGED. A newer saved profile replaces
- * the form only while it has no unsaved changes; otherwise the card offers
- * to load it.
+ * the form only while it has no unsaved changes (also once changes made
+ * meanwhile were undone by hand); otherwise the card offers to load it. An
+ * older one — the page catching up after this card's own save — is ignored.
  *
  * Request ids: a generation gets a fresh id unless it repeats an attempt
  * whose answer never arrived (dropped connection) — then it reuses it, so the
@@ -132,8 +133,11 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
 
   // The saved profile the form started from (its revision goes with every save and generation) and the edits.
   const [form, setForm] = useState(() => initialProfileForm(incoming));
-  // A newer saved profile arrived (a save here, another tab, a refresh): taken unless there are unsaved edits.
-  if (incoming.revision !== form.seen) setForm(receiveSaved(form, incoming));
+  // A newer saved profile arrived (a save here, another tab, a refresh): taken unless there are unsaved edits —
+  // also once edits made meanwhile were undone; an older one (the page catching up) is ignored. receiveSaved
+  // answers the same state when there's nothing to take.
+  const received = receiveSaved(form, incoming);
+  if (received !== form) setForm(received);
   const { base, draft } = form;
   const dirty = isDirty(form);
 

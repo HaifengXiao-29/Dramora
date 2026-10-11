@@ -342,7 +342,14 @@ export type MediaRepository = {
   findJobByTask(provider: string, taskId: string): Promise<MediaJobRow | null>;
   /** The user's unfinished media jobs, counted up to `cap`. */
   countActiveJobs(userId: string, cap: number): Promise<number>;
-  /** Jobs of this kind for the subject that are unfinished or succeeded (paid generations), up to `cap`. */
+  /**
+   * The subject's generations of this kind that count toward the regeneration
+   * limit, up to `cap`: unfinished jobs plus the ready files jobs produced
+   * (one per job; a job counted once). A file retention (or anything else)
+   * deleted no longer counts, so a subject whose files expired can be
+   * generated again — it can be neither deleted (its jobs refer to it) nor
+   * re-created under the same name (P1.4 review).
+   */
   countSubjectJobs(kind: MediaJobKind, subjectId: string, cap: number): Promise<number>;
   /** Inserts the claim (status claimed); null when the user already sent this request id, SUBJECT_BUSY when the subject has an active job. */
   claimJob(job: NewMediaJob): Promise<MediaJobRow | null | typeof SUBJECT_BUSY>;
@@ -352,6 +359,15 @@ export type MediaRepository = {
   markQueued(jobId: string): Promise<boolean>;
   /** media_reserve_spend: false over a cap. Throws on any error (the caller refuses: fail closed). */
   reserveSpend(jobId: string, userId: string, estimateMicros: number, caps: MediaSpendCapsMicros): Promise<boolean>;
+  /**
+   * media_extend_spend: before an image job's next provider call, raises its
+   * live reservation to `totalMicros` (every call it may have been billed
+   * for, this one included) only if the caps still allow the difference.
+   * False over a cap, or when the job has no live reservation or isn't
+   * queued/running. Throws on any error (the worker settles without calling:
+   * fail closed).
+   */
+  extendSpend(jobId: string, userId: string, totalMicros: number, caps: MediaSpendCapsMicros): Promise<boolean>;
   /** media_finalize_spend: the actual cost, or `release` for a job that never reached a provider. */
   finalizeSpend(jobId: string, actualMicros: number | null, release: boolean): Promise<void>;
   /** Claims older than `claimedBefore`, and failed/cancelled jobs whose refund is pending (at most 20). */
@@ -831,17 +847,33 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
     },
 
     async countSubjectJobs(kind, subjectId, cap) {
-      return count(
-        "countSubjectJobs",
+      const subject = kind === "character_reference" ? "character_id" : "shot_id";
+      const [active, kept] = await Promise.all([
         db
           .from("media_jobs")
           .select("id")
           .eq("kind", kind)
-          .eq(kind === "character_reference" ? "character_id" : "shot_id", subjectId)
-          .in("status", [...ACTIVE_JOB_STATUSES, "succeeded"])
+          .eq(subject, subjectId)
+          .in("status", [...ACTIVE_JOB_STATUSES])
           .limit(cap)
           .abortSignal(fresh()),
-      );
+        // A job's file has the job's id (asset id = job id); one still being stored belongs to an active job: counted once.
+        db
+          .from("media_assets")
+          .select("job_id")
+          .eq("kind", kind)
+          .eq(subject, subjectId)
+          .eq("status", "ready")
+          .not("job_id", "is", null)
+          .limit(cap)
+          .abortSignal(fresh()),
+      ]);
+      if (active.error) fail("countSubjectJobs", active.error);
+      if (kept.error) fail("countSubjectJobs", kept.error);
+      const jobs = new Set<string>();
+      for (const row of active.data ?? []) jobs.add(row.id);
+      for (const row of kept.data ?? []) if (row.job_id) jobs.add(row.job_id);
+      return Math.min(cap, jobs.size);
     },
 
     async claimJob(job) {
@@ -898,6 +930,21 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
         p_global_month_cap: caps.globalMonthMicros,
       });
       if (error) fail("reserveSpend", error);
+      // Anything but an explicit true refuses.
+      return data === true;
+    },
+
+    async extendSpend(jobId, userId, totalMicros, caps) {
+      const { data, error } = await db.rpc("media_extend_spend", {
+        p_job_id: jobId,
+        p_user_id: userId,
+        p_total_micros: totalMicros,
+        p_user_day_cap: caps.userDayMicros,
+        p_user_month_cap: caps.userMonthMicros,
+        p_global_day_cap: caps.globalDayMicros,
+        p_global_month_cap: caps.globalMonthMicros,
+      });
+      if (error) fail("extendSpend", error);
       // Anything but an explicit true refuses.
       return data === true;
     },
@@ -1051,4 +1098,51 @@ let defaultRepository: MediaRepository | null = null;
 export function getMediaRepository(): MediaRepository {
   if (!defaultRepository) defaultRepository = createMediaRepository(createAdminClient());
   return defaultRepository;
+}
+
+// ---------------------------------------------------------------- retention
+
+/** The cutoffs of the two retention rules (lib/media/retention.ts); null turns a rule off. */
+export type MediaRetentionCutoffs = { unapprovedBefore: Date | null; approvedBefore: Date | null };
+
+/** Ready assets a retention call marked deleted, per rule. */
+export type MediaRetentionMarked = { unapproved: number; approved: number };
+
+/**
+ * Retention's only database call (P1.4, decision record D-18), kept apart
+ * from MediaRepository: the service and the worker never delete by age (the
+ * maintenance sweep builds it over its service-role client).
+ * media_retention_sweep (security definer, service role) marks at most
+ * `limit` ready assets older than the cutoffs deleted — which tombstones
+ * their files and clears the pointers to them — skipping files of active
+ * jobs; it never changes a job or the ledger, and refuses (throws here)
+ * cutoffs younger than 7 days or a limit outside 1–500. Throws on any error.
+ */
+export type MediaRetentionStore = {
+  markExpiredAssets(cutoffs: MediaRetentionCutoffs, limit: number): Promise<MediaRetentionMarked>;
+};
+
+export function createMediaRetentionStore(db: SupabaseClient<Database>): MediaRetentionStore {
+  return {
+    async markExpiredAssets(cutoffs, limit) {
+      const { data, error } = await db.rpc("media_retention_sweep", {
+        // The generated types have no null; the function takes one (that rule is off).
+        p_unapproved_before: (cutoffs.unapprovedBefore?.toISOString() ?? null) as string,
+        p_approved_before: (cutoffs.approvedBefore?.toISOString() ?? null) as string,
+        p_limit: limit,
+      });
+      if (error) {
+        const failure = error as DbError;
+        throw repositoryError(
+          `media repository markExpiredAssets failed: ${failure.code ?? ""} ${failure.message ?? ""}`.trim(),
+          failure.code,
+        );
+      }
+      const row = Array.isArray(data) ? data[0] : undefined;
+      if (!row || !Number.isSafeInteger(row.unapproved) || !Number.isSafeInteger(row.approved)) {
+        throw new Error("media repository markExpiredAssets: no counts returned");
+      }
+      return { unapproved: row.unapproved, approved: row.approved };
+    },
+  };
 }

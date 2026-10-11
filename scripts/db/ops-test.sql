@@ -2,7 +2,8 @@
 -- ops_webhook_failures and ops_ai_failures_daily (which rows they show, ledger
 -- state, problems), ops_unsettled_users() for the maintenance sweep (stale
 -- cutoff, per-tool counts, oldest first, limit — and the media jobs it can
--- settle now), the media views ops_media_stalled and ops_media_costs_daily,
+-- settle now), the media views ops_media_stalled, ops_media_costs_daily and
+-- ops_media_job_costs (per-job ledger credits, provider cost, reservation),
 -- and server-only access (anon/authenticated can read none of it). Runs in a
 -- rolled-back transaction.
 
@@ -393,6 +394,47 @@ begin
   raise notice 'PASS ops_media_costs_daily sums media jobs, ledger credits and provider cost per day, kind, provider and model';
 end $$;
 
+-- ops_media_job_costs (20261011152629_media_retention.sql): one row per job,
+-- credits from the ledger (not the job's flag), provider cost, the spend
+-- reservation, and the input's reference count. mj12 (Alice, claimed now)
+-- reads two reference images; mj07 has a reservation with its actual cost.
+insert into public.media_jobs
+  (id, user_id, request_id, kind, character_id, credits_charged, estimate_usd_micros, provider, model, price_version,
+   input)
+values ('a0000000-0000-4000-8000-0000000b0012', 'a1a1a1a1-0000-4000-8000-000000000001', gen_random_uuid(),
+        'character_reference', 'a0000000-0000-4000-8000-0000000c0012', 10, 69960, 'fake', 'fake-image', 'v1',
+        '{"prompt": "p", "references": [{"assetId": "x"}, {"assetId": "y"}]}');
+insert into public.media_spend_reservations (job_id, user_id, day, month, estimate_micros, actual_micros)
+values ('a0000000-0000-4000-8000-0000000b0007', 'a1a1a1a1-0000-4000-8000-000000000001', current_date,
+        date_trunc('month', current_date::timestamp)::date, 50000, 33600);
+
+do $$
+declare r record;
+begin
+  assert (select count(*) from public.ops_media_job_costs) = (select count(*) from public.media_jobs), 'one row per job';
+  select * into r from public.ops_media_job_costs where job_id = 'a0000000-0000-4000-8000-0000000b0006';
+  assert r.status = 'failed' and r.error_code = 'CREDITS_FAILED' and r.price_credits = 10 and r.credits_charged = 10
+         and r.credits_refunded = 10 and r.refund_recorded, 'mj06: charged and refunded in the ledger';
+  -- mj03's flag was set above without a refund in the ledger: the view shows the ledger.
+  select * into r from public.ops_media_job_costs where job_id = 'a0000000-0000-4000-8000-0000000b0003';
+  assert r.credits_charged = 10 and r.credits_refunded = 0 and r.refund_recorded,
+    'mj03: the ledger''s charge and (missing) refund, whatever the flag says';
+  select * into r from public.ops_media_job_costs where job_id = 'a0000000-0000-4000-8000-0000000b0007';
+  assert r.status = 'succeeded' and r.credits_charged = 10 and r.credits_refunded = 0 and not r.refund_recorded
+         and r.estimate_usd_micros = 50000 and r.actual_usd_micros = 33600
+         and r.spend_reserved_micros = 50000 and r.spend_actual_micros = 33600 and not r.spend_released
+         and r.completed_at is not null and r.provider = 'fake' and r.model = 'fake-image' and r.price_version = 'v1',
+    'mj07: charged, its provider cost and its reservation';
+  select * into r from public.ops_media_job_costs where job_id = 'a0000000-0000-4000-8000-0000000b0012';
+  assert r.status = 'claimed' and r.price_credits = 10 and r.credits_charged = 0 and r.credits_refunded = 0
+         and r.reference_images = 2 and r.clip_seconds is null and r.clip_audio is null
+         and r.spend_reserved_micros is null and r.actual_usd_micros is null,
+    'mj12: a claim, nothing charged or reserved yet, two reference images';
+  select * into r from public.ops_media_job_costs where job_id = 'a0000000-0000-4000-8000-0000000b0010';
+  assert r.provider_task_id = 'task-mj10' and r.submitted_at is not null, 'the provider task id, for the console';
+  raise notice 'PASS ops_media_job_costs shows each job''s ledger credits, provider cost, reservation and input size';
+end $$;
+
 -- ------------------------------------------------------------ Server-only access
 reset role;
 set local role authenticated;
@@ -403,7 +445,7 @@ do $$
 declare v text;
 begin
   foreach v in array array['ops_unsettled_runs', 'ops_webhook_failures', 'ops_ai_failures_daily',
-                          'ops_media_stalled', 'ops_media_costs_daily'] loop
+                          'ops_media_stalled', 'ops_media_costs_daily', 'ops_media_job_costs'] loop
     begin
       execute format('select count(*) from public.%I', v);
       raise exception 'FAIL: authenticated read %', v;
@@ -424,7 +466,7 @@ do $$
 declare v text;
 begin
   foreach v in array array['ops_unsettled_runs', 'ops_webhook_failures', 'ops_ai_failures_daily',
-                          'ops_media_stalled', 'ops_media_costs_daily'] loop
+                          'ops_media_stalled', 'ops_media_costs_daily', 'ops_media_job_costs'] loop
     begin
       execute format('select count(*) from public.%I', v);
       raise exception 'FAIL: anon read %', v;
@@ -446,7 +488,7 @@ declare
   r record;
 begin
   foreach v in array array['ops_unsettled_runs', 'ops_webhook_failures', 'ops_ai_failures_daily',
-                          'ops_media_stalled', 'ops_media_costs_daily'] loop
+                          'ops_media_stalled', 'ops_media_costs_daily', 'ops_media_job_costs'] loop
     assert has_table_privilege('service_role', format('public.%I', v), 'select'), format('service_role reads %s', v);
     assert not has_table_privilege('anon', format('public.%I', v), 'select'), format('anon has no select on %s', v);
     assert not has_table_privilege('authenticated', format('public.%I', v), 'select'),

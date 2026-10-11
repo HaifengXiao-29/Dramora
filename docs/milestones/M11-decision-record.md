@@ -7,7 +7,15 @@ access) and D-13 (character profiles and approval); amended for P1.3
 D-1 (the Kling gates; the local video simulator), D-3 (no same-id resubmit
 for a provider that can't take it), new D-14 (Kling video adapter), D-15
 (video testers and the commercial-terms flag), D-16 (shots, keyframes and
-takes) and D-17 (local progress without a cron). Scope:
+takes) and D-17 (local progress without a cron); amended for P1.4
+(2026-10-11, the lead's defaults — **provisional** until the PO confirms
+them): new D-18 (retention, off by default), D-19 (cost reconciliation and
+the paid acceptance runbook) and D-20 (the project media overview, with a
+D-13 amendment for the profile form); amended by the P1.4 review
+(2026-10-11, provisional likewise): D-4, D-5 (the caps checked before
+every image retry), D-11 (an answer without an image is a refusal), D-12,
+D-18 (the regeneration limit counts kept files; the cutoff margin), D-19,
+and new D-21 (the content rule in the media prompts). Scope:
 `docs/milestones/M11-media-phase-1.md`.
 Every provider fact below is **unverified until confirmed by documentation or a
 controlled test** (safeguard 2); the facts tables record the source, the date it
@@ -186,10 +194,17 @@ and Kling fact is documented only, until the separately approved paid tests
   after submission is not possible (Kling has no cancel).
 - Image calls whose outcome is unknown after sending are treated as possibly
   billed: every call counts against the spending caps (the estimate for each
-  earlier call), and an image job can't be cancelled once a provider call was
-  made.
-- Failure budget: content refusals (`REFUSED`) and invalid output
-  (`INVALID_OUTPUT`) count; outages, `EXPIRED`, `INTERRUPTED`, `CANCELLED` don't.
+  earlier call), each later call is made only if the caps still allow it
+  (D-5, P1.4 review), and an image job can't be cancelled once a provider
+  call was made.
+- Failure budget: content refusals (`REFUSED` — also a Gemini answer without
+  an image, D-11), invalid output (`INVALID_OUTPUT`) and image calls that ran
+  out of time (`TIMEOUT`) count; outages, `EXPIRED`, `INTERRUPTED`,
+  `CANCELLED` don't. A Kling task that failed for any reason but its content
+  (`PROVIDER_FAILED`) doesn't count either: if the paid test shows that
+  Kling bills failed tasks (§4 item 15 (6), not documented), it must count
+  before real users get clips — a user who can make tasks fail would
+  otherwise spend provider cash without using the budget.
 - Credit amounts (`MEDIA_CREDIT_COSTS`, `lib/config/credits.ts`), **provisional
   until the PO confirms**: 10 per image, 20 per second of video with native
   audio, 15 per second silent. Separate from `CREDIT_COSTS`, so public pages and
@@ -201,6 +216,19 @@ and Kling fact is documented only, until the separately approved paid tests
   definer) raises on any null/invalid cap and returns false over a cap; the
   service refuses on false **or any error**. Missing/invalid cap settings → media
   unavailable. `media_finalize_spend` records the actual cost.
+- **Image retries (P1.4 review):** a job reserves one estimate when it
+  starts; an image job may call again after an unclear or transient failure
+  (≤ 4 calls, each possibly billed). Each later call is checked first:
+  `media_extend_spend` (migration `20261011162753_media_spend_extend.sql`;
+  security definer, empty `search_path`, service role only, the same
+  advisory lock) raises the job's live reservation to every call it may
+  have been billed for, this one included, only if all four caps allow the
+  difference (summed over the reservation's own UTC day and month); false or
+  any error → the job is settled `PROVIDER_UNAVAILABLE` and refunded without
+  calling. Before, those calls were only recorded afterwards, so an
+  in-flight job could spend four estimates past a full cap. The caps now
+  bound recorded spend except a call's actual cost above its estimate (at
+  most the calls in flight).
 - Defaults [PO]: global $20/day and $200/month; per user $8/day and $40/month.
 
 ### D-6 Quota (D2)
@@ -270,7 +298,15 @@ and Kling fact is documented only, until the separately approved paid tests
   the file (signature, type, exact 9:16 size). Blocked content is recognised
   both as an HTTP error code and as a 200 with `status: "failed"` and a blocked
   `errors[]` code (→ REFUSED); account problems (key, billing, quota, model
-  access) → a bounded retry plus a `media.provider_alert` log. No retries in
+  access) → a bounded retry plus a `media.provider_alert` log. **An answer
+  without an image (P1.4 review)** — a completed interaction whose output
+  steps hold no image block (text only, or only thought images), or the
+  `no_image` error code (HTTP error or `errors[]`) — is a content outcome,
+  `CONTENT_REJECTED` → REFUSED: one call, never retried, counted toward the
+  failure budget (D-4). The user's own description can make the model
+  answer in text only (a soft refusal); treated as an outage it was retried
+  up to 4 billed calls per job, refunded, and never used the failure budget
+  or the regeneration limit (about 120 free billed calls per user per day). No retries in
   the adapter; network failures before sending → UNAVAILABLE, after sending →
   AMBIGUOUS (an image call may be billed, so its spend still counts). Response
   text never reaches an error, a log or the database.
@@ -302,12 +338,16 @@ and Kling fact is documented only, until the separately approved paid tests
 - The story page shows the "Character references" section only when media is
   available to the user (`getAvailability()`); otherwise it shows nothing
   about media (no teaser, no disabled button). So a user without access — or
-  everyone while media is off — has no media UI: no images, status or
-  Cancel. Refunds still happen (worker, sweep), files stay reachable by
-  direct URL, a revoked user's jobs keep running, and with media off queued
-  (charged) jobs wait until it is back on; operators can cancel never-sent
-  jobs with SQL for the sweep to refund (`docs/PRODUCTION_CHECKLIST.md`).
-  Showing such users a read-only list with Cancel would be a PO decision.
+  everyone while media is off — sees no media on the story and episode
+  pages: no images, status or Cancel there. Refunds still happen (worker,
+  sweep), the owner's files stay served by the asset route, a revoked user's
+  jobs keep running, and with media off queued (charged) jobs wait until it
+  is back on; operators can cancel never-sent jobs with SQL for the sweep to
+  refund (`docs/PRODUCTION_CHECKLIST.md`). **P1.4 (D-20):** the project
+  page's Media tab stays visible to such users, read-only, where they
+  already have media — their thumbnails and job statuses, and Cancel for
+  their queued, never-sent jobs (refunded at once) — so that is no longer
+  only an operator step.
 
 ### D-13 Character profiles and approval (P1.2)
 - Saving a profile from the page is a compare-and-swap on `profile_revision`
@@ -449,11 +489,142 @@ and Kling fact is documented only, until the separately approved paid tests
   changes nothing itself and never throws. Production keeps the per-minute
   cron; the story page's reference polling doesn't kick the worker.
 
+### D-18 Retention, off by default (P1.4; provisional)
+- **No retention policy is approved, so nothing is deleted by default.**
+  Two independent rules, each off unless the PO sets its days (server-only,
+  read only in `lib/media/config.ts` `getMediaRetention()`; whole days
+  7–3650; empty → off; anything else → off and logged once,
+  `media.config_invalid` `invalid_retention_days`):
+  `MEDIA_RETENTION_UNAPPROVED_DAYS` — ready files nothing points at (no
+  `approved_asset_id`, `keyframe_asset_id` or `selected_take_asset_id`) —
+  and `MEDIA_RETENTION_APPROVED_DAYS` — the pointed-at ones (their pointers
+  are cleared). Age is the file's `created_at` (no approval time is stored).
+  The proposal of §4 item 4 (30 / 90 days) is not approved.
+- Mechanism: one database function, `media_retention_sweep(unapproved_before,
+  approved_before, limit)` (migration `20261011152629_media_retention.sql`;
+  security definer, empty `search_path`, service role only), called only by
+  `lib/media/retention.ts` from the maintenance sweep, before its tombstone
+  drain — at most `MEDIA_RETENTION_BATCH` (100, the drain's batch) files a
+  run, oldest first. It marks ready assets `deleted`, so the existing
+  `media_assets_tombstone` trigger tombstones the file and clears the
+  pointers; the drain right after removes the file (usually in the same run). Idempotent (marking
+  is one-way). With both rules off the step reports `skipped` and makes no
+  database call.
+- Never touched: a file an active job (claimed … reconciling) produced or
+  reads as input (`media_jobs.input` references / keyframe), job rows, the
+  credit ledger and spend reservations. The function refuses cutoffs younger
+  than 7 days (a bug can't delete fresh files) and a limit outside 1–500.
+  It locks the character or shot row, then the asset, with `SKIP LOCKED`
+  before checking the pointers again, so an approval racing it is either
+  seen or refused afterwards by the pointer guard; it never waits.
+  Residual: a job claimed at the same instant with an approved file as its
+  input (approved rule only) may lose that input; it then fails, refunded.
+- Runs whatever `MEDIA_ENABLED` says (a storage policy, not generation).
+  `config.status` reports `media.retention` (on / off and the days only),
+  the sweep's summary `mediaRetention`, the log `media.retention` (counts and
+  days). A deletion is irreversible (the Storage objects are removed).
+- **Cutoff margin (P1.4 review):** each cutoff is its days plus 2 hours ago
+  (`MEDIA_RETENTION_CUTOFF_MARGIN_MS`), computed from the app's clock: a
+  7-day rule then never lands on the database's own 7-day floor, so an app
+  clock up to an hour ahead of the database's, or a non-UTC database time
+  zone across a daylight-saving change, can't make every run fail.
+- **The regeneration limit counts kept files (P1.4 review):** the limit of
+  5 per character, keyframe and clip counts a subject's unfinished jobs plus
+  the ready files its jobs produced (each job once; `countSubjectJobs`, and
+  the pages' counts in `lib/db/media.ts`), no longer every success. Before,
+  a character or shot whose 5 files retention deleted could never be
+  generated again: it can't be deleted (its jobs refer to it) or re-created
+  under the same name, and every shot of that character could never get a
+  keyframe. Now a deleted file frees one generation. Without retention
+  nothing changes (a succeeded job keeps its ready file), except that a late
+  clip delivered free after EXPIRED counts too (it is a file the user has).
+
+### D-19 Cost reconciliation and the paid acceptance runbook (P1.4)
+- A per-job service-role view, `ops_media_job_costs` (same migration;
+  `security_invoker`, SELECT for `service_role` only): kind, provider,
+  model, price version, status, error code, provider task id, attempts, the
+  clip length / sound / reference count the job was priced on (from its
+  frozen input; no prompt or other user text), the job's price, the
+  ledger's charge and refund for `media_job:{id}`, the refund flag, the
+  estimated and actual provider cost (micro-USD), the spend reservation and
+  the created / sent / finished times. Provider units aren't stored: for
+  Kling, units = `actual_usd_micros / 140000` (the adapter prices units at
+  the $0.14 list price; trial-pack units cost $0.098, so the app overstates
+  trial cash — conservative against the caps).
+- The reconciliation SQL (per job, per kind and provider, the ledger
+  invariants, pending refunds, stalled jobs, failures by code) is in README
+  → Media generation → Costs and reconciliation, the checklist §9 and the
+  runbook §9.
+- `docs/milestones/M11-paid-acceptance-runbook.md` is the plan for the first
+  real calls under the $50 ceiling (§4 item 7): ≈ $10.74 cash planned (one
+  Kling trial pack $9.80 + an estimated $0.94 of Gemini: 14 images, 31.2
+  units — the Gemini figure is the app's estimate, not a maximum: actual
+  prompt and thinking tokens may exceed its allowances, which the test
+  measures), $28.80 worst case if the operator stops at the $5 Gemini
+  budget alert (a second pack at the undiscounted $14; Google budgets only
+  alert), and an enforced bound of about $36 (Kling ≤ the two packs bought,
+  no cash balance; Gemini ≤ the app's $12 monthly global cap on recorded
+  cost, every image call checked against it since the P1.4 review, plus
+  calls in flight), stop rules, what to record (facts → *test-verified*
+  with the date) and the key rollback. **Found while writing it:** Kling must fetch
+  the first frame from a public https URL, and the local stack's signed URLs
+  are `http://127.0.0.1:54321/…` (the adapter refuses them before sending),
+  so the clip tiers need a hosted staging Supabase project (§4 item 18); with
+  `NEXT_PUBLIC_APP_URL` on localhost no `callback_url` is sent, so the
+  callback shape (§4 item 15, gap 5) stays untested until a deployment is.
+
+### D-20 Project media overview (P1.4; provisional — as built in P1.4, the lead verifies it)
+- A "Media" tab on the project page (spec §9): per story of the project
+  (`stories.project_id`) its characters (name, approved reference thumbnail,
+  candidate count, newest reference job) and its shots grouped by episode and
+  pinned version (scene, newest keyframe / clip job, the selected take or
+  "No take yet"), links to the story and episode pages, and totals
+  (references approved, shots, clips ready, jobs running, failed, refunded).
+  Read-only: RLS reads of granted columns only, bounded (the
+  `PROJECT_MEDIA_*` bounds in `lib/db/media.ts`; the tab says "showing the
+  first N"), the P1.2 / P1.3 status labels, no percentages.
+- **Visibility:** shown when media is available to the user OR the user
+  already has media rows in the project; in the second case read-only with
+  a short notice, and Cancel only for queued, never-sent jobs
+  (`cancelMediaJobAction`, checked again on the server). Hidden entirely
+  otherwise — no tab, no teaser. This settles the open point D-12 had in P1.2
+  ("showing such users a read-only list with Cancel would be a PO
+  decision") with the lead's default — owners keep sight of what they paid for — for the
+  project page only; the story and episode pages still show nothing to
+  them. The PO may reverse it.
+- **D-13 amendment (P1.4):** the profile form follows the shot form's rule
+  (P1.3): a revision older than the one the form started from is ignored (a
+  page that hasn't caught up, e.g. right after its own save); a newer one
+  replaces the form when it has no unsaved edits and is only recorded while
+  it has some.
+
+### D-21 The content rule in the media prompts (P1.4 review; provisional)
+- The plan's default ([PO], not yet confirmed): adult, AI-designed
+  characters only; scenes with minor characters are refused in M11; no real
+  person's likeness; an AI-generated label. As built through P1.3 only the
+  prompts carried a rule, and it forbade only "minors in any suggestive
+  context" — a photoreal reference of a child character from a bible was
+  allowed.
+- Until the PO decides (§4 item 20), every media prompt
+  (`lib/ai/prompts/media.ts`, `MEDIA_PROMPT_VERSION` `media-2026-10-11`)
+  says that every person shown is a fictional adult, clearly 18 or older,
+  never a child or teenager whatever the description says, and never a real
+  person's likeness (no sexual content, no graphic violence, no text, logos
+  or watermarks); the character reference asks for "one adult person (18 or
+  older)". `tests/media-prompt.test.ts` pins it with the data rule and the
+  fencing. It is an instruction to the model, not a classifier: the
+  providers' filters still apply, and a refusal settles as REFUSED
+  (counted, refunded). Nothing in the app refuses a scene by itself.
+- Not built: an in-app "AI-generated" label (Kling ToS §4.5; Google's
+  SynthID is in every Gemini image), age or consent guidance on the profile
+  form, or a check for real people's names — all part of the PO decision.
+
 ## 3. Provider facts (read 2026-10-10)
 
 Status: **documented** = stated on the official page; **not documented** = the
 page doesn't say; **test-verified** = confirmed by a controlled test (none yet;
-paid tests need separate PO approval).
+paid tests need separate PO approval — the plan and what it records:
+`docs/milestones/M11-paid-acceptance-runbook.md`).
 
 | Fact | Value | Source | Status |
 |---|---|---|---|
@@ -470,7 +641,7 @@ paid tests need separate PO approval).
 | Kling tasks | statuses submitted/processing/succeeded/failed; `external_task_id` unique per account; `GET /tasks?external_task_ids=`; no cancel endpoint; results purged after 30 days; over-concurrency 1303 rejected | …/video-omni; …/get-started/error-codes; …/concurrency-rules | documented |
 | Kling callbacks | Standard Webhooks (`webhook-id`, `webhook-timestamp` ±5 min, `webhook-signature` v1 HMAC-SHA256); unsigned without a console secret; new and legacy payload shapes | kling.ai/document-api/api/get-started/callbacks | documented |
 | Kling failed-task billing; maximum task lifetime; duplicate `external_task_id` behaviour; result hosts; AI-made photoreal faces accepted | — | — | not documented |
-| Kling terms | resale/incorporation restrictions (ToS §3.1 via paid §8.1; paid §8.2.3) vs commercial use not restricted (paid §6.4); labelling (ToS §4.5); consent (§3.7, §8.3); prompts logged 30 days (§5.5) | kling.ai/document-api/guides/protocols/paid-service (2026-04-21); kling.ai/docs/user-policy | documented; needs written confirmation |
+| Kling terms | resale/incorporation restrictions (ToS §3.1 via paid §8.1; paid §8.2.3) vs commercial use not restricted (paid §6.4); labelling (ToS §4.5); consent (§3.7, §8.3); no use against or endangering minors, under-13s barred (§8.2.7); prompts and responses logged 30 days (§5.5 — as the P1.0 fact check read it; re-read the exact wording before the privacy policy is written) | kling.ai/document-api/guides/protocols/paid-service (2026-04-21); kling.ai/docs/user-policy | documented; needs written confirmation |
 | Kling Lip Sync (M12) | identify-face 0.05 u + 0.5 u per 5 s; one face; audio 2–60 s, ≤5 MB | kling.ai/document-api/api/video/lip-sync | documented |
 | Veo 3.1 Fast | $0.10/s at 720p with audio; 9:16; 4/6/8 s (8 with reference images); Preview; Chinese "not evaluated"; no supplied audio | ai.google.dev/gemini-api/docs/veo (2026-10-08) | documented |
 
@@ -515,11 +686,19 @@ signature's documented test vector was recomputed locally (no call to Kling).
 
 ## 4. Open assumptions and decisions needing PO approval
 
-1. Credit amounts (D-4) and spending caps (D-5) — provisional defaults.
+1. Credit amounts (D-4) and spending caps (D-5) — provisional defaults
+   (still open after P1.4: `MEDIA_CREDIT_COSTS` 10 per image, 20 / 15 per
+   second with / without sound; caps 8 / 40 per user, 20 / 200 global).
 2. Kling commercial-use terms in writing before enabling it for users.
 3. Default clip audio mode (native vs silent), settled by the P1.0 spike.
-4. Retention (proposed: unapproved candidates 30 days; approved references,
-   first frames and selected takes 90 days) — implemented in P1.4.
+4. **Retention days** (proposed: unapproved candidates 30 days; approved
+   references, first frames and selected takes 90 days). P1.4 built the
+   mechanism (D-18) and left it **off**: nothing is deleted until the PO
+   approves days and they are set (`MEDIA_RETENTION_*_DAYS`). Weigh with
+   the days: an approved file deleted under the approved rule clears its
+   approval, so the user has to approve (or generate) another one before
+   the next keyframe or clip; the regeneration limit counts only kept files
+   (D-18, P1.4 review), so a deleted file frees a paid generation.
 5. Edit versions refused for shots (D10) — default applied.
 6. Timings (lease 120 s, image call 120 s, video deadline 75 min,
    reconciliation horizon 24 h, charge deferral 10 min, save retries about an
@@ -528,7 +707,11 @@ signature's documented test vector was recomputed locally (no call to Kling).
    that is **not documented** for Kling (duplicate `external_task_id`, lookup
    consistency). Before the Kling adapter (P1.3) enables it, the paid spike must
    verify both; otherwise an absent task fails and is refunded instead.
-7. The paid spike itself ($50 ceiling, two Kling trial packs) — separate approval.
+7. **The paid acceptance test** ($50 ceiling, two Kling trial packs at
+   most) — separate approval. P1.4: the runbook
+   (`docs/milestones/M11-paid-acceptance-runbook.md`, D-19) is ready and has
+   not run; it includes the Kling spike (item 15) and Gemini's undocumented
+   items, and Phase 1 isn't complete before it (spec §11).
 8. Vercel Pro (per-minute cron) and Supabase Pro (Storage in production).
 10. **18+ position:** Gemini's terms require users to be 18 or older and the
     app not to be directed at minors — the app needs a position (sign-up
@@ -560,7 +743,9 @@ signature's documented test vector was recomputed locally (no call to Kling).
     server-side GET downloads without a Referer, redirects, and the URL
     lifetime; (5) which callback shape this endpoint sends, how many per task
     and the retries on a non-2xx; (6) `billing[]` on succeeded and failed
-    tasks (is a failed task charged?) and the units charged for 5 s and 8 s;
+    tasks (is a failed task charged? — if it is, `PROVIDER_FAILED` must
+    count toward the failure budget before real users get clips, D-4) and
+    the units charged for 5 s and 8 s;
     (7) whether a signed Supabase URL with a query string works as
     `first_frame.url`, and when Kling fetches it (ours live 1 hour); (8) the
     external id limits (ours is a 36-character lower-case UUID). Items 1–2
@@ -573,3 +758,43 @@ signature's documented test vector was recomputed locally (no call to Kling).
 17. Kling needs the Gemini image adapter too: keyframes are images, and media
     is available to users only with an image provider (a Kling key alone
     shows nothing).
+18. **A hosted staging Supabase project for the paid test** (D-19): Kling
+    fetches the clip's first frame from a signed Storage URL that must be
+    public https; the local stack's are loopback http and are refused before
+    anything is sent. The Free plan suffices; migrations applied; Auth
+    allowing `http://localhost:3000/**`.
+19. P1.4 defaults to confirm (all provisional): retention off with its two
+    rules and bounds (D-18), the cost view (D-19), and the project
+    overview's visibility — also for users whose access was withdrawn —
+    with Cancel for never-sent jobs (D-20); from the P1.4 review: the caps
+    checked before every image retry (D-5), an answer without an image
+    counted as a refusal (D-11), the regeneration limit counting kept files
+    and the cutoff margin (D-18), the adults-only prompt rule (D-21).
+20. **Content policy for media, before real users** (the plan's [PO]
+    default, D-21): adult AI-designed characters only and scenes with minor
+    characters refused (Gemini's terms: 18+ users, apps not directed at
+    minors; Kling §8.2.7), no real person's likeness without the
+    rights-holder's consent (Kling §3.7, §8.3), and an in-app
+    "AI-generated" label (Kling ToS §4.5). Today only the provisional
+    prompt rule exists (D-21); nothing refuses a scene, labels a file or
+    guides the profile form.
+21. **Public copy before invited users get media in production:** the
+    public pages say the product doesn't generate images or video
+    (`lib/content/tools.ts`, the FAQ, the episodes showcase caption; pinned
+    by `tests/seo-content.test.ts`). True while media is off everywhere;
+    before `MEDIA_ENABLED=true` with invited users in production, the PO
+    approves updated copy (and the test changes) or confirms that the
+    invite-only beta wording stays acceptable.
+22. **Kling as a processor in the privacy policy** (like Google, checklist
+    §4.1): Kling AI Pte. Ltd. (Singapore) receives the prompt and the
+    user's approved keyframe (fetched by Kling through a 1-hour signed URL),
+    logs prompts and responses for 30 days (ToS §5.5, wording to re-read)
+    and keeps results on its servers for 30 days.
+
+Still open after P1.4 (summary): retention days (item 4); the 18+ position
+(10); the region restriction (11); Kling's written commercial terms (2, 14);
+the paid acceptance test and its staging project (7, 15, 18); the
+provisional credit prices and caps (1) and the P1.2–P1.4 defaults (13, 16,
+19); the default clip audio mode (3); Vercel Pro and Supabase Pro (8); the
+content policy (20); the public copy (21); the processors in the privacy
+policy (22, with Google's in the checklist §4.1).

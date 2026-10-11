@@ -73,6 +73,7 @@ How values are read:
 | `KLING_COMMERCIAL_TERMS_CONFIRMED` | server-only, **PO** | unset until the terms are confirmed in writing, then exactly `true` | unset | — |
 | `MEDIA_DEV_SIMULATED` | dev only | **unset** | **unset** (also in the Development scope) | — |
 | `MEDIA_SPEND_USER_DAILY_USD`, `MEDIA_SPEND_USER_MONTHLY_USD`, `MEDIA_SPEND_GLOBAL_DAILY_USD`, `MEDIA_SPEND_GLOBAL_MONTHLY_USD` | server-only | **PO** caps in USD (proposed 8 / 40 per user, 20 / 200 global) | lower caps | yes |
+| `MEDIA_RETENTION_UNAPPROVED_DAYS`, `MEDIA_RETENTION_APPROVED_DAYS` | server-only, **PO** | **unset** until the PO approves a retention policy, then the approved days (7–3650; proposal on file: 30 / 90) | unset (or the same days, if the PO wants staging pruned too) | — |
 
 - **Development scope in Vercel:** optional. Local development uses
   `.env.local` (copied from `.env.example`) with the local Supabase stack and
@@ -130,6 +131,8 @@ What happens when a value is wrong:
 | `KLING_WEBHOOK_SECRET` unset, malformed, or `NEXT_PUBLIC_APP_URL` not a public https origin | No `callback_url` is sent: clips are only polled (the per-minute cron); a malformed secret logs `media.config_invalid` `invalid_kling_webhook_secret`, a valid one with a non-public app URL `kling_callback_url_not_public`. Without a valid secret the callback route answers 503. A late result after expiry is then never delivered. |
 | `KLING_CONCURRENCY` not an integer 1–20 | 1 slot (`media.config_invalid` `invalid_kling_concurrency`). Above the package limit Kling refuses submits (1303): clips wait and retry, then fail refunded. |
 | `KLING_COMMERCIAL_TERMS_CONFIRMED` anything but exactly `true` (e.g. `TRUE`, `yes`) | Not confirmed: Kling clips stay for `video_tester` users only (`media.config_invalid` `invalid_kling_terms_flag`; `config.status` `media.klingTermsConfirmed: false`). |
+| `MEDIA_RETENTION_UNAPPROVED_DAYS` / `MEDIA_RETENTION_APPROVED_DAYS` unset (the default) | Retention off: nothing is ever deleted by age; the maintenance summary reports `mediaRetention.status: "skipped"`, `config.status` `media.retention.enabled: false`. |
+| A retention value that isn't a whole number 7–3650 | That rule is off (never a deletion on a bad value): `media.config_invalid` `invalid_retention_days` (names only). |
 | An invited user who isn't a video tester (Kling's terms not confirmed) | No clips: the episode page shows no "Video shots" section, and clip starts are refused before any charge (`NO_VIDEO_ACCESS`). Character references still work. |
 | `ANTHROPIC_API_KEY` missing | AI tools show as unavailable; nothing is charged. |
 | `AI_PROVIDER` / `AI_MODEL` not allowed | AI tools disabled (`ai.config_invalid`). |
@@ -592,15 +595,34 @@ No real Gemini call has been made: the facts below are documented by Google
   select user_id, granted_at, granted_by from public.media_access order by granted_at;   -- audit
   ```
       Revoking stops new work at once (only a retry of a start that was
-      already charged still gets its job back). The story page then shows the
-      user nothing about media — no images, no job status, no Cancel —
-      although the service never gates cancelling, settling or reading their
-      files: their queued and running jobs still run and are stored (or fail
-      and are refunded by the worker or the maintenance sweep), and their
-      files stay reachable only by direct URL (`/api/media/assets/<id>`).
-      Granting access again shows everything again. To refund a revoked
-      user's never-sent jobs instead, cancel them as in the media kill switch
-      (§10), adding `and user_id = '<user uuid>'`.
+      already charged still gets its job back). The story and episode pages
+      then show the user nothing about media; the project page's **Media**
+      tab stays visible to them, read-only, in projects where they already
+      have media (decision D-20): their thumbnails, job statuses and Cancel
+      for their queued, never-sent jobs (refunded at once). The service never
+      gates cancelling, settling or reading their files: their queued and
+      running jobs still run and are stored (or fail and are refunded by the
+      worker or the maintenance sweep), and their files stay served to them
+      by the asset route (`/api/media/assets/<id>`, owner only) — as the
+      tab's thumbnails, or by direct URL. Granting access again shows
+      everything again. To refund a revoked user's never-sent jobs without
+      waiting for them to cancel, cancel them as in the media kill switch
+      (§10), adding `and user_id = '<user uuid>'` (each job is refunded at
+      most once, whoever cancels it).
+- [ ] **PO** Content policy before inviting real users (decision record D-21,
+      §4 item 20): adult AI-designed characters only and scenes with minor
+      characters refused (Gemini: 18+ users, not an app directed at minors;
+      Kling §8.2.7), no real person's likeness without consent (Kling §3.7,
+      §8.3), and an in-app "AI-generated" label (Kling ToS §4.5). Today only
+      the provisional prompt rule exists (every person a fictional adult,
+      never a child or teenager, never a real person's likeness;
+      `tests/media-prompt.test.ts`): nothing refuses a scene, labels a file or
+      guides the profile form.
+- [ ] **PO** Public copy before `MEDIA_ENABLED=true` with invited users in
+      production (§4 item 21): the public pages say the product doesn't
+      generate images or video (`lib/content/tools.ts`, the FAQ, the episodes
+      showcase caption; `tests/seo-content.test.ts` pins them). Approve updated
+      copy and the test changes, or confirm the invite-only beta wording.
 - [ ] **PO** After the paid test, confirm or change the provisional defaults:
       1K references (768×1376), thinking level "minimal", the estimate's token
       allowances (2,000 text / 4,000 thinking) and `MEDIA_CREDIT_COSTS.IMAGE`
@@ -622,6 +644,16 @@ are images, and without an image provider users see no media at all.
       limits.
 - [ ] **PO** Kling's commercial-use terms (resale / incorporation of the
       service, labelling, consent) confirmed in writing (decision D-1).
+- [ ] Kling's data handling is in the privacy policy (§11), like Google's
+      (§4.1): Kling AI Pte. Ltd. (Singapore) is a processor; it receives the
+      prompt and the user's approved keyframe (Kling fetches it through a
+      1-hour signed URL), logs prompts and responses for 30 days (ToS §5.5 —
+      re-read the exact wording first) and keeps generated results on its
+      servers for 30 days (decision record §4 item 22).
+- [ ] If the spike shows that Kling bills a **failed** task (`billing[]` on a
+      failed task, §4 item 15 (6)), failed clips (`PROVIDER_FAILED`) must
+      count toward the media failure budget before real users get clips — a
+      code change (decision D-4); today they don't.
 - [ ] `KLING_API_KEY` (Kling console → API Keys; shown once): only after the
       PO approves paid use **and** the terms are confirmed in writing;
       Production scope only, Sensitive. If the PO approves a key earlier
@@ -671,6 +703,52 @@ are images, and without an image provider users see no media at all.
       9:16 ± 1 %, duration ± 1 s, an audio track when sound is on), the
       default audio mode, the tester gate and `MEDIA_CREDIT_COSTS` for clips.
 
+### 4.3 Media (M11 P1.4): the paid acceptance test, retention, the project overview
+
+- [ ] **PO** The paid acceptance test approved and run as written in
+      `docs/milestones/M11-paid-acceptance-runbook.md` ($50 cash ceiling:
+      ≈ $10.74 planned — one Kling trial pack $9.80 plus an estimated $0.94
+      of Gemini (an estimate, not a maximum: the test measures the tokens) —
+      $28.80 worst case if the operator stops at the $5 Gemini budget alert,
+      and about $36 enforced: Kling ≤ the two packs bought, Gemini ≤ the
+      app's $12 monthly global test cap plus calls in flight; its stop rules;
+      the facts it records). Phase 1
+      isn't complete before it (spec §11). Provider setup is the runbook's §2:
+      a dedicated billing-enabled Google project with a restricted key and a
+      $5 budget; a Kling developer account with a key, one trial pack and no
+      cash balance or automatic top-up; keys only in the lead machine's
+      `.env.local` for the test (never Vercel), deleted afterwards (§11 there).
+- [ ] **PO** A hosted staging Supabase project for that test (§11 below
+      lists one): Kling fetches the first frame from a signed Storage URL,
+      which must be public https — the local stack's `http://127.0.0.1` URLs
+      are refused before anything is sent. Migrations applied there (§2.2),
+      `media` bucket present, Auth allowing `http://localhost:3000/**`.
+- [ ] Afterwards: the runbook's record copied into the decision record
+      (facts → *test-verified* with the date), `KLING_RESULT_HOSTS` taken
+      from it, the test keys revoked, the tester's `video_tester` withdrawn.
+- [ ] **Retention stays off** (`MEDIA_RETENTION_UNAPPROVED_DAYS` /
+      `MEDIA_RETENTION_APPROVED_DAYS` unset in every scope) until the **PO**
+      approves a policy (decision record D-18; proposal on file: unapproved
+      30 days, approved 90). Once set, the maintenance sweep deletes at most
+      100 old files per run (marked `deleted` → tombstoned → removed from
+      Storage by the drain right after, usually in the same run; approvals
+      of deleted files cleared),
+      never a file an active job produced or reads, never a job or a ledger
+      row — and a deletion can't be undone except from a database backup
+      (Storage objects are gone). A file is deleted once it is older than its
+      days plus a 2-hour margin (so a 7-day rule never trips the database's
+      7-day floor). Deleting an approved file clears its approval (the user
+      approves another before the next keyframe or clip), and frees one of
+      the subject's 5 counted generations (the limit counts kept files only,
+      decision D-18). Check `config.status` `media.retention` after the
+      redeploy and the first runs' `mediaRetention` counts.
+- [ ] Project page "Media" tab (decision D-20): shown only to users who may
+      use media or who already have media in the project (then read-only,
+      Cancel only for never-sent queued jobs); nobody else sees a tab.
+      Smoke-test both cases (an invited user; the same user after the
+      invitation is withdrawn) and a third, uninvited user without media
+      (no tab).
+
 ## 5. Deployment (Vercel)
 
 Project settings:
@@ -707,8 +785,11 @@ Project settings:
 - [ ] Media cron: `vercel.json` also schedules `GET /api/cron/media` every
       minute (`maxDuration` 300; same bearer auth). It runs the media worker;
       while media is unavailable it answers `{"ok":true,"skipped":"disabled"}`
-      without a database call. Crons run only on Production deployments — on
-      Preview, run media ticks by hand (README → Media generation).
+      without a database call. Crons run only on Production deployments, and
+      a per-minute schedule needs a paid plan (**PO**: Vercel Pro) — on
+      Preview and locally, jobs move on with the start and refresh kicks
+      (`after()`, `refreshMediaAction`) or a media tick run by hand
+      (README → Media generation → Running the worker locally).
 - [ ] Media routes: `POST /api/media/callback/<provider>` is excluded from
       the proxy (no session; signature-verified) and answers 404 for every
       name but the wired video provider's (`kling` once Kling is wired in;
@@ -959,7 +1040,7 @@ only, never values. Expected in Production:
 | `appUrlPublicHttps`, `requirePublicAppUrl` | `true` | `true` |
 | `cronSecret`, `rateLimitSalt` | `true` | `true` |
 | `anthropicEnvOverrides` | `[]` | `[]` |
-| `media` | `{ enabled: false, reason: "disabled" or "no_provider", spendCapsConfigured, providers: "none", imageProvider: "none", videoProvider: "none", klingTermsConfirmed: false }` until the PO approves paid Gemini use | then `{ enabled: true, reason: null, spendCapsConfigured: true, providers: "configured", imageProvider: "gemini", videoProvider: "none", klingTermsConfirmed: false }`; `videoProvider: "kling"` only after §4.2, `klingTermsConfirmed: true` only once the terms are confirmed in writing — **never** `"simulated"` |
+| `media` | `{ enabled: false, reason: "disabled" or "no_provider", spendCapsConfigured, providers: "none", imageProvider: "none", videoProvider: "none", klingTermsConfirmed: false }` until the PO approves paid Gemini use | then `{ enabled: true, reason: null, spendCapsConfigured: true, providers: "configured", imageProvider: "gemini", videoProvider: "none", klingTermsConfirmed: false }`; `videoProvider: "kling"` only after §4.2, `klingTermsConfirmed: true` only once the terms are confirmed in writing — **never** `"simulated"`; `retention: { enabled: false, unapprovedDays: null, approvedDays: null }` until the PO approves retention days, then exactly those days |
 
 Events worth an alert:
 
@@ -991,12 +1072,16 @@ Events worth an alert:
 | `media.asset_file_missing`, `media.asset_unservable`, `media.asset_stream_failed`, `media.asset_lookup_failed`, `media.tombstones_remove_failed`, `media.tombstones_lookup_failed`, `media.orphan_remove_failed`, `media.orphan_tombstone_failed`, `ops.media_tombstones_failed` | Delivery or Storage inconsistencies (a ready asset without its file, Storage unavailable, files of deleted assets not cleaned up yet — tombstones are retried every worker tick and every maintenance run; `media.orphan_tombstone_failed` means a file without an asset row may be left behind). |
 | `media.callback_not_configured`, `media.callback_rejected` (spikes), `media.callback_failed` | Provider callbacks without a secret, with bad signatures, or failing. |
 | `media.provider_alert` | A provider account itself is failing — Gemini (key invalid or blocked, billing, quota, model access) or Kling (`provider: "kling"`: key, arrears, units exhausted, access, IP allow-list, platform policy; the integer `errorCode` says which): every job of that provider fails and is refunded until it is fixed in the provider's console. |
-| `media.provider_call` at warn (spikes), `media.provider_no_image`, `media.provider_oversize` | Gemini or Kling refusals, outages or unusable answers (statuses, integer codes, request ids, task statuses and token / unit counts only; never response text). |
+| `media.provider_call` at warn (spikes), `media.provider_no_image`, `media.provider_oversize` | Gemini or Kling refusals, outages or unusable answers (statuses, integer codes, request ids, task statuses and token / unit counts only; never response text). `media.provider_no_image`: Gemini answered without an image — settled as a refusal (counted toward the user's failure budget, refunded), never retried. |
+| `media.retry_spend_refused` (warn), `media.retry_spend_failed` (error) | An image job's next call wasn't made: the spending caps no longer allowed one more estimate (or couldn't be checked, or no caps are set) — the job was refunded as `PROVIDER_UNAVAILABLE`. Many of them: the caps are nearly used up. |
 | `media.video_terms_check_failed`, `media.shot_update_failed`, `media.shot_remove_failed`, `media.shot_pointer_save_failed`, `media.shot_recheck_failed` | Shot writes or the video-terms check failing (the terms check fails closed: clips tester-only). |
 | `media.worker_kick_failed` with `source: "refresh"` (spikes), `media.refresh_action_failed` | The episode page's polling can't kick the worker; clips still move on with the cron. |
 | `media.episode_availability_failed`, `media.episode_settle_failed`, `media.episode_shots_failed`, `media.episode_characters_failed`, `media.episode_pin_script_failed`, `media.list_shots_failed`, `media.list_shot_characters_failed`, `media.list_shot_assets_failed`, `media.list_shot_jobs_failed`, `media.active_jobs_failed`, `media.*_action_failed` (spikes) | The episode page's "Video shots" reads or the media actions failing (database or service errors): the section shows an error or nothing, the action a generic message; a failed read charges nothing. |
 | `media.access_check_failed`, `media.availability_failed` | Invitations (or media's availability) can't be checked: users are treated as not invited and see no media — fails closed. |
 | `media.simulated_image_provider`, `media.simulated_video_provider` | The local simulators are wired in. Must never appear in a deployment. |
+| `media.retention_failed`, `ops.media_retention_failed`, `ops.maintenance` with `mediaRetention.status: "failed"` | Retention (only when the PO set days) couldn't run; the run fails (500) and the next one retries. Nothing was deleted by the failed call. |
+| `media.retention` (info) with counts, `mediaRetention.more: true` for many runs | Retention is deleting files (only with PO-approved days): `more` means each run's batch of 100 was full and older files are still due. |
+| `media.project_availability_failed`, `media.project_overview_failed` | The project page's Media tab couldn't check access or read the project's media (the tab is hidden, or shows that it couldn't be read). |
 
 Ops views (service role only; the Supabase SQL editor can read them):
 
@@ -1007,11 +1092,26 @@ select * from ops_ai_failures_daily where day > current_date - 7 order by day de
 select * from analytics_funnel order by day desc limit 14;
 select * from ops_media_stalled order by age desc limit 50;                 -- media jobs stuck at a worker or provider
 select * from ops_media_costs_daily where day > current_date - 7 order by day desc;   -- jobs, credits and provider USD per day
+select * from ops_media_job_costs where created_at > now() - interval '1 day' order by created_at desc;   -- per job: ledger charge/refund, provider cost, task id
 ```
 
 - [ ] `ops_media_costs_daily`: compare estimated and actual provider cost
       (micro-USD) with the providers' consoles once media is on; credits
       charged vs refunded per kind and provider.
+- [ ] `ops_media_job_costs` (per job): reconcile single jobs with the
+      provider consoles by `provider_task_id`; Kling units = `actual_usd_micros
+      / 140000` (the adapter prices units at the $0.14 list price). The
+      ledger invariants must return no rows (also in README → Media
+      generation → Costs and reconciliation, and the paid acceptance
+      runbook §9):
+  ```sql
+  select job_id, status, price_credits, credits_charged, credits_refunded, refund_recorded
+    from ops_media_job_costs
+   where credits_charged not in (0, price_credits) or credits_refunded not in (0, credits_charged)
+      or (status = 'succeeded' and (credits_charged <> price_credits or credits_refunded <> 0))
+      or (status not in ('failed', 'cancelled') and credits_refunded <> 0)
+      or (refund_recorded and credits_refunded <> credits_charged);
+  ```
 
 - [ ] `ops_unsettled_runs`: runs processing for more than 6 minutes or failed
       with the refund pending. The cron or the user's next visit settles them —
@@ -1073,15 +1173,19 @@ Kill switches (each needs a redeploy):
       entirely, so jobs already at a provider don't move until media is back
       on (then they are reconciled by job id) — and neither do jobs that were
       queued (charged) but not yet sent: they stay charged and run when media
-      is back on. Users see nothing about media meanwhile (no list, no
-      Cancel). The maintenance sweep still retries pending media refunds,
+      is back on. Meanwhile the story and episode pages show nothing about
+      media; the project page's **Media** tab still lists each owner's media
+      read-only (decision D-20) and lets them cancel their queued, never-sent
+      jobs (refunded at once). The maintenance sweep still retries pending media refunds,
       settles abandoned claims and removes the Storage files of deleted
       assets (deleted accounts included). To stop spend at the provider
       itself, also revoke or cap the provider key in its console.
       If media stays off, refund the never-sent jobs (the rule `cancelJob`
       applies; a job a worker holds or that may have reached the provider is
       left alone) in the SQL editor — the next maintenance run refunds each
-      cancelled job once (`ops_unsettled_users` lists it):
+      cancelled job once (`ops_unsettled_users` lists it). It works alongside
+      the users' own Cancel: both apply the same rule, and the ledger refunds
+      each `media_job:{id}` at most once:
   ```sql
   with cancelled as (
     update public.media_jobs set status = 'cancelled'
@@ -1101,6 +1205,11 @@ Kill switches (each needs a redeploy):
       finish and bill it (it has no cancel), and its result is never
       delivered. To open clips only to testers again instead, unset
       `KLING_COMMERCIAL_TERMS_CONFIRMED`.
+- [ ] **Retention:** unset `MEDIA_RETENTION_UNAPPROVED_DAYS` and
+      `MEDIA_RETENTION_APPROVED_DAYS` and redeploy — the next maintenance run
+      reports `mediaRetention.status: "skipped"` and deletes nothing more.
+      Files it already deleted are gone (their Storage objects were removed;
+      only the asset rows, marked `deleted`, remain).
 - [ ] Never pause billing by removing `STRIPE_SECRET_KEY` or
       `STRIPE_WEBHOOK_SECRET`: webhooks would return 503 and renewals would go
       uncredited until resent.
@@ -1248,17 +1357,28 @@ Decisions:
 - [ ] Email budget: SMTP provider limits and Supabase's email rate limit sized
       for peak sign-ups + resets (§2.3).
 - [ ] Legal pages: the app has no terms of service, privacy policy or refund
-      policy. Decide what must exist before taking payments.
+      policy. Decide what must exist before taking payments. With media, the
+      privacy policy names its processors and their retention: Google (§4.1:
+      55-day abuse-monitoring log) and Kling AI Pte. Ltd., Singapore (§4.2:
+      prompts and responses logged 30 days, results kept 30 days, the
+      keyframe fetched by Kling).
 - [ ] Authorization for the production deployment, and for any smoke test
       with real spend (AI runs, a live purchase).
 - [ ] Media (M11, `docs/milestones/M11-decision-record.md` §4): media credit
       costs (`MEDIA_CREDIT_COSTS`, provisional: 10 per image, 20 / 15 credits
       per second of clip with / without audio) and the four spending caps;
-      default clip audio mode; retention of unapproved and approved media;
+      default clip audio mode; retention days for unapproved and approved
+      media (the mechanism is built and off: `MEDIA_RETENTION_*_DAYS`, §4.3);
       Vercel Pro (per-minute cron) and Supabase Pro (Storage); the paid
-      provider spike ($50 ceiling) — each needs separate approval.
+      acceptance test ($50 ceiling, `docs/milestones/M11-paid-acceptance-runbook.md`)
+      and its staging Supabase project — each needs separate approval.
 - [ ] Media with Gemini (§4.1): paid use and the production key, the 18+
       position, the region restriction, and who gets `media_access`.
+- [ ] Media content policy and public copy (§4.1; decision record §4 items
+      20–21): adults only / scenes with minors refused, real-person likeness
+      and consent, an "AI-generated" label; and the public pages' "doesn't
+      generate images or video" statements before invited users get media in
+      production.
 - [ ] **Kling written-terms gate:** Kling stays disabled for real users
       until its commercial-use terms (resale / incorporation of the service,
       labelling, consent) are confirmed in writing (decision D-1). No Kling

@@ -203,6 +203,12 @@ isOneToOne: false
       foreignKeyName: "media_assets_job_fk"
       columns: ["job_id"]
 isOneToOne: false
+      referencedRelation: "ops_media_job_costs"
+      referencedColumns: ["job_id"]
+    },{
+      foreignKeyName: "media_assets_job_fk"
+      columns: ["job_id"]
+isOneToOne: false
       referencedRelation: "ops_media_stalled"
       referencedColumns: ["job_id"]
     },{
@@ -533,6 +539,13 @@ isOneToOne: false
                   Relationships: [
                     
                   ]
+                },"ops_media_job_costs": {
+                  Row: {
+                    "actual_usd_micros": number | null,"attempts": number | null,"clip_audio": string | null,"clip_seconds": number | null,"completed_at": string | null,"created_at": string | null,"credits_charged": number | null,"credits_refunded": number | null,"error_code": string | null,"estimate_usd_micros": number | null,"job_id": string | null,"kind": string | null,"model": string | null,"price_credits": number | null,"price_version": string | null,"provider": string | null,"provider_task_id": string | null,"reference_images": number | null,"refund_recorded": boolean | null,"spend_actual_micros": number | null,"spend_released": boolean | null,"spend_reserved_micros": number | null,"status": string | null,"submitted_at": string | null,"user_id": string | null
+                  }
+                  Relationships: [
+                    
+                  ]
                 },"ops_media_stalled": {
                   Row: {
                     "age": string | null,"attempts": number | null,"created_at": string | null,"deadline_at": string | null,"error_code": string | null,"job_id": string | null,"kind": string | null,"lease_expires_at": string | null,"model": string | null,"next_run_at": string | null,"problem": string | null,"provider": string | null,"provider_task_id": string | null,"reconcile_until": string | null,"status": string | null,"submitted_at": string | null,"updated_at": string | null,"user_id": string | null
@@ -643,11 +656,19 @@ isOneToOne: false
         isOneToOne: false
         isSetofReturn: true
       } },
+"media_extend_spend":
+{ Args: { "p_global_day_cap": number,"p_global_month_cap": number,"p_job_id": string,"p_total_micros": number,"p_user_day_cap": number,"p_user_id": string,"p_user_month_cap": number }; Returns: boolean
+                           },
 "media_finalize_spend":
 { Args: { "p_actual_micros": number,"p_job_id": string,"p_release": boolean }; Returns: undefined
                            },
 "media_reserve_spend":
 { Args: { "p_estimate_micros": number,"p_global_day_cap": number,"p_global_month_cap": number,"p_job_id": string,"p_user_day_cap": number,"p_user_id": string,"p_user_month_cap": number }; Returns: boolean
+                           },
+"media_retention_sweep":
+{ Args: { "p_approved_before": string,"p_limit": number,"p_unapproved_before": string }; Returns: {
+              "approved": number,"unapproved": number
+            }[]
                            },
 "ops_unsettled_users":
 { Args: { "p_after_oldest"?: string,"p_after_user"?: string,"p_limit"?: number,"p_stale_before": string }; Returns: {

@@ -38,6 +38,7 @@ const SUMMARY: MaintenanceSummary = {
     stalled: false,
   },
   rateLimits: { pruned: 3, failed: false },
+  mediaRetention: { status: "skipped", unapprovedDays: null, approvedDays: null, unapproved: null, approved: null, more: false },
   mediaTombstones: { removed: 0, failed: false },
 };
 
@@ -172,6 +173,7 @@ describe("GET /api/cron/maintenance", () => {
           media: async () => undefined,
         },
         pruneRateLimits: async () => 0,
+        applyMediaRetention: async () => SUMMARY.mediaRetention,
         drainMediaTombstones: async () => ({ removed: 0, failed: false }),
         now: () => new Date(),
       };
@@ -190,6 +192,35 @@ describe("GET /api/cron/maintenance", () => {
     expect(partial.status).toBe(200);
     expect(await partial.json()).toMatchObject({ ok: true, settlement: { progressedUsers: 1, remainingUsers: 1 } });
     expect(logger.warn).toHaveBeenCalledWith("ops.maintenance", expect.objectContaining({ ok: true }));
+  });
+
+  it("returns 500 when media retention failed, and reports retention in the summary (skipped by default)", async () => {
+    const actual = await vi.importActual<typeof import("@/lib/ops/maintenance")>("@/lib/ops/maintenance");
+    const deps = (retention: MaintenanceSummary["mediaRetention"]): MaintenanceDeps => ({
+      findUnsettledUsers: async () => [],
+      settle: { analyzer: async () => undefined, stories: async () => undefined, episodes: async () => undefined, media: async () => undefined },
+      pruneRateLimits: async () => 0,
+      applyMediaRetention: async () => retention,
+      drainMediaTombstones: async () => ({ removed: 0, failed: false }),
+      now: () => new Date(),
+    });
+    vi.mocked(runMaintenance).mockImplementation((d) => actual.runMaintenance(d));
+
+    vi.mocked(createMaintenanceDeps).mockReturnValueOnce(deps(SUMMARY.mediaRetention));
+    const skipped = await call(`Bearer ${SECRET}`);
+    expect(skipped.status).toBe(200);
+    expect(await skipped.json()).toMatchObject({ ok: true, mediaRetention: { status: "skipped" } });
+
+    const ran = { ...SUMMARY.mediaRetention, status: "ran" as const, unapprovedDays: 30, unapproved: 3, approved: 0 };
+    vi.mocked(createMaintenanceDeps).mockReturnValueOnce(deps(ran));
+    const marked = await call(`Bearer ${SECRET}`);
+    expect(marked.status).toBe(200);
+    expect(await marked.json()).toMatchObject({ ok: true, mediaRetention: ran });
+
+    vi.mocked(createMaintenanceDeps).mockReturnValueOnce(deps({ ...SUMMARY.mediaRetention, status: "failed", unapprovedDays: 30 }));
+    const failed = await call(`Bearer ${SECRET}`);
+    expect(failed.status).toBe(500);
+    expect(await failed.json()).toMatchObject({ ok: false, mediaRetention: { status: "failed" } });
   });
 
   it("is not behind the session gate (Vercel Cron sends no cookies)", () => {

@@ -32,7 +32,10 @@ const MEDIA_CAPS = {
   MEDIA_SPEND_GLOBAL_MONTHLY_USD: "201.25",
 };
 const KLING_NAMES = ["KLING_API_KEY", "KLING_RESULT_HOSTS", "KLING_WEBHOOK_SECRET", "KLING_CONCURRENCY", "KLING_COMMERCIAL_TERMS_CONFIRMED"];
-const MEDIA_NAMES = ["MEDIA_ENABLED", ...Object.keys(MEDIA_CAPS), "GEMINI_API_KEY", "MEDIA_DEV_SIMULATED", ...KLING_NAMES];
+const RETENTION_NAMES = ["MEDIA_RETENTION_UNAPPROVED_DAYS", "MEDIA_RETENTION_APPROVED_DAYS"];
+const MEDIA_NAMES = ["MEDIA_ENABLED", ...Object.keys(MEDIA_CAPS), "GEMINI_API_KEY", "MEDIA_DEV_SIMULATED", ...KLING_NAMES, ...RETENTION_NAMES];
+/** Media retention as config.status reports it by default: off (nothing is ever deleted). */
+const RETENTION_OFF = { enabled: false, unapprovedDays: null, approvedDays: null };
 /** A dummy Gemini key (never a real one): config.status must never log it. */
 const GEMINI_KEY = "test-gemini-key-value-777-0123456789";
 /** Dummy Kling settings (never real ones): config.status must never log them. */
@@ -105,6 +108,7 @@ describe("getConfigStatus", () => {
         imageProvider: "none",
         videoProvider: "none",
         klingTermsConfirmed: false,
+        retention: RETENTION_OFF,
       },
     });
   });
@@ -135,12 +139,13 @@ describe("getConfigStatus", () => {
         imageProvider: "none",
         videoProvider: "none",
         klingTermsConfirmed: false,
+        retention: RETENTION_OFF,
       },
     });
   });
 
   it("reports media as unavailable without a provider adapter, with the cap state as a boolean", () => {
-    const none = { providers: "none", imageProvider: "none", videoProvider: "none", klingTermsConfirmed: false };
+    const none = { providers: "none", imageProvider: "none", videoProvider: "none", klingTermsConfirmed: false, retention: RETENTION_OFF };
     stubAll({ MEDIA_ENABLED: "true", ...MEDIA_CAPS });
     expect(getConfigStatus().media).toEqual({ enabled: false, reason: "no_provider", spendCapsConfigured: true, ...none });
 
@@ -164,6 +169,7 @@ describe("getConfigStatus", () => {
       imageProvider: "none",
       videoProvider: "kling",
       klingTermsConfirmed: false,
+      retention: RETENTION_OFF,
     });
     vi.stubEnv("KLING_COMMERCIAL_TERMS_CONFIRMED", "true");
     expect(getConfigStatus().media).toMatchObject({ videoProvider: "kling", klingTermsConfirmed: true });
@@ -187,6 +193,7 @@ describe("getConfigStatus", () => {
       imageProvider: "gemini",
       videoProvider: "none",
       klingTermsConfirmed: false,
+      retention: RETENTION_OFF,
     });
 
     // The simulator flag outside local development (NODE_ENV=test here) turns the image provider off (fail closed:
@@ -206,6 +213,19 @@ describe("getConfigStatus", () => {
     expect(getConfigStatus().media.imageProvider).toBe("gemini");
     vi.stubEnv("GEMINI_API_KEY", "");
     expect(getConfigStatus().media).toMatchObject({ enabled: false, reason: "no_provider", providers: "none", imageProvider: "none" });
+  });
+
+  it("reports media retention as on/off and the days only (off by default; an invalid value is off)", () => {
+    expect(getConfigStatus().media.retention).toEqual(RETENTION_OFF);
+    stubAll({ MEDIA_RETENTION_UNAPPROVED_DAYS: "30" });
+    expect(getConfigStatus().media.retention).toEqual({ enabled: true, unapprovedDays: 30, approvedDays: null });
+    stubAll({ MEDIA_RETENTION_APPROVED_DAYS: "90" });
+    expect(getConfigStatus().media.retention).toEqual({ enabled: true, unapprovedDays: 30, approvedDays: 90 });
+    stubAll({ MEDIA_RETENTION_UNAPPROVED_DAYS: "6", MEDIA_RETENTION_APPROVED_DAYS: "ninety" });
+    expect(getConfigStatus().media.retention).toEqual(RETENTION_OFF);
+    // Independent of generation: media stays off here, retention is reported as configured.
+    stubAll({ MEDIA_RETENTION_UNAPPROVED_DAYS: "45" });
+    expect(getConfigStatus().media).toMatchObject({ enabled: false, reason: "disabled", retention: { enabled: true, unapprovedDays: 45 } });
   });
 
   it("flags mismatched Stripe modes, malformed values and a non-public app URL", () => {

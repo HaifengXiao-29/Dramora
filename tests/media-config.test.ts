@@ -29,12 +29,16 @@ import {
   NO_MEDIA_PROVIDERS,
   getMediaConfig,
   getMediaImageProviderKind,
+  MEDIA_RETENTION_MAX_DAYS,
+  MEDIA_RETENTION_MIN_DAYS,
   getMediaProviders,
+  getMediaRetention,
   getMediaVideoProviderKind,
   isKlingTermsConfirmed,
   parseKlingConcurrency,
   parseMediaEnabled,
   parseResultHosts,
+  parseRetentionDays,
   parseUsdMicros,
 } from "@/lib/media/config";
 import { FakeImageProvider, FakeVideoProvider, fakeMediaProviders, jpegBytes } from "@/tests/support/fake-media";
@@ -53,7 +57,16 @@ const KLING_HOSTS = "results.kling.test-cdn.com, Cdn2.Kling-Results.com";
 /** Kling's documented test secret (callbacks page), not a real one. */
 const KLING_SECRET = "whsec_dGVzdHNlY3JldHRlc3RzZWNyZXR0ZXN0c2VjcmV0MTI=";
 const KLING_NAMES = ["KLING_API_KEY", "KLING_RESULT_HOSTS", "KLING_WEBHOOK_SECRET", "KLING_CONCURRENCY", "KLING_COMMERCIAL_TERMS_CONFIRMED"];
-const NAMES = ["MEDIA_ENABLED", ...Object.keys(CAPS), "GEMINI_API_KEY", "MEDIA_DEV_SIMULATED", ...KLING_NAMES, "NEXT_PUBLIC_APP_URL"];
+const RETENTION_NAMES = ["MEDIA_RETENTION_UNAPPROVED_DAYS", "MEDIA_RETENTION_APPROVED_DAYS"];
+const NAMES = [
+  "MEDIA_ENABLED",
+  ...Object.keys(CAPS),
+  "GEMINI_API_KEY",
+  "MEDIA_DEV_SIMULATED",
+  ...KLING_NAMES,
+  "NEXT_PUBLIC_APP_URL",
+  ...RETENTION_NAMES,
+];
 
 function setEnv(values: Record<string, string>) {
   for (const name of NAMES) vi.stubEnv(name, values[name] ?? "");
@@ -801,5 +814,65 @@ describe("isKlingTermsConfirmed (KLING_COMMERCIAL_TERMS_CONFIRMED, strict)", () 
     vi.stubEnv("KLING_COMMERCIAL_TERMS_CONFIRMED", "true");
     expect(getMediaProviders()).toBe(wired);
     expect(getMediaVideoProviderKind()).toBe("kling");
+  });
+});
+
+describe("media retention settings (MEDIA_RETENTION_*_DAYS: off unless the Product Owner sets days)", () => {
+  it("is off by default: both rules unset", () => {
+    expect(getMediaRetention()).toEqual({ unapprovedDays: null, approvedDays: null });
+    vi.unstubAllEnvs();
+    for (const name of RETENTION_NAMES) delete process.env[name];
+    expect(getMediaRetention()).toEqual({ unapprovedDays: null, approvedDays: null });
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it("takes whole days within 7–3650, each rule on its own", () => {
+    expect([MEDIA_RETENTION_MIN_DAYS, MEDIA_RETENTION_MAX_DAYS]).toEqual([7, 3650]);
+    setEnv({ MEDIA_RETENTION_UNAPPROVED_DAYS: "30" });
+    expect(getMediaRetention()).toEqual({ unapprovedDays: 30, approvedDays: null });
+    setEnv({ MEDIA_RETENTION_APPROVED_DAYS: " 90 " });
+    expect(getMediaRetention()).toEqual({ unapprovedDays: null, approvedDays: 90 });
+    setEnv({ MEDIA_RETENTION_UNAPPROVED_DAYS: "7", MEDIA_RETENTION_APPROVED_DAYS: "3650" });
+    expect(getMediaRetention()).toEqual({ unapprovedDays: 7, approvedDays: 3650 });
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it.each(["6", "0", "3651", "-30", "+30", "30.0", "30d", "1e2", "0x1e", "30 ", "3,0", "thirty", "00007000", "１４"])(
+    "parses %j strictly", (value) => {
+      const expected = value.trim() === "30" ? 30 : "invalid";
+      expect(parseRetentionDays(value)).toBe(expected);
+    },
+  );
+
+  it("parses unset and blank as off", () => {
+    for (const value of [undefined, null, "", "   "]) expect(parseRetentionDays(value), String(value)).toBeNull();
+    expect(parseRetentionDays("0007")).toBe(7);
+    expect(parseRetentionDays("3650")).toBe(3650);
+  });
+
+  it("turns an invalid rule off (never deletes on a bad value) and logs it once by name, never the value", async () => {
+    vi.resetModules();
+    const fresh = await import("@/lib/media/config");
+    const { logger: freshLogger } = await import("@/lib/logger");
+    setEnv({ MEDIA_RETENTION_UNAPPROVED_DAYS: "3 days", MEDIA_RETENTION_APPROVED_DAYS: "2" });
+    expect(fresh.getMediaRetention()).toEqual({ unapprovedDays: null, approvedDays: null });
+    expect(fresh.getMediaRetention()).toEqual({ unapprovedDays: null, approvedDays: null });
+    expect(freshLogger.warn).toHaveBeenCalledTimes(1);
+    expect(freshLogger.warn).toHaveBeenCalledWith("media.config_invalid", {
+      reason: "invalid_retention_days",
+      variables: ["MEDIA_RETENTION_UNAPPROVED_DAYS", "MEDIA_RETENTION_APPROVED_DAYS"],
+    });
+    expect(JSON.stringify(vi.mocked(freshLogger.warn).mock.calls)).not.toContain("3 days");
+
+    // An invalid rule doesn't switch off a valid one.
+    setEnv({ MEDIA_RETENTION_UNAPPROVED_DAYS: "45", MEDIA_RETENTION_APPROVED_DAYS: "5" });
+    expect(fresh.getMediaRetention()).toEqual({ unapprovedDays: 45, approvedDays: null });
+  });
+
+  it("has nothing to do with generation: media's availability doesn't change with retention", () => {
+    setEnv({ MEDIA_ENABLED: "true", ...CAPS, MEDIA_RETENTION_UNAPPROVED_DAYS: "30", MEDIA_RETENTION_APPROVED_DAYS: "90" });
+    expect(getMediaConfig()).toMatchObject({ enabled: false, reason: "no_provider" });
+    setEnv({ MEDIA_RETENTION_UNAPPROVED_DAYS: "30" });
+    expect(getMediaConfig()).toMatchObject({ enabled: false, reason: "disabled" });
   });
 });

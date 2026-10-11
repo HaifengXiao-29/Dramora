@@ -561,6 +561,42 @@ describe("character profile form state", () => {
     const refreshed = form.receiveSaved(editing, saved(4, "tall"));
     expect(form.afterSave(refreshed, saved(4, "tall"))).toEqual(answered);
   });
+
+  it("takes the newer saved profile once edits made meanwhile are undone by hand (never stuck on the old revision)", () => {
+    const newer = { revision: 2, appearance: "silver hair", wardrobe: "long coat", consistentTraits: "scar" };
+    let state = form.editField(form.initialProfileForm(saved(1)), "appearance", "look 1, taller");
+    state = form.receiveSaved(state, newer);
+    expect(form.changedElsewhere(state, newer)).toBe(true);
+    state = form.editField(state, "appearance", "look 1"); // back to what it started from: nothing unsaved
+    expect(form.isDirty(state)).toBe(false);
+
+    // The next render still shows revision 2: the form takes it (the description, and the revision a save or generation sends).
+    const next = form.receiveSaved(state, newer);
+    expect(next).toEqual({ base: newer, draft: { appearance: "silver hair", wardrobe: "long coat", consistentTraits: "scar" }, seen: 2 });
+    expect(form.changedElsewhere(next, newer)).toBe(false);
+    // And then nothing more to take: the same state (the card compares by identity).
+    expect(form.receiveSaved(next, newer)).toBe(next);
+  });
+
+  it("ignores an older revision than the form started from (a page that hasn't caught up after the form's own save)", () => {
+    const answered = form.afterSave(form.initialProfileForm(saved(3)), saved(4, "tall"));
+    // Never back to revision 3 (its description, and the revision a generation would send).
+    expect(form.receiveSaved(answered, saved(3))).toBe(answered);
+    const editing = form.editField(answered, "appearance", "taller");
+    expect(form.receiveSaved(editing, saved(3))).toBe(editing);
+    // Not "saved somewhere else": revision 3 is older, not another tab's save.
+    expect(form.changedElsewhere(editing, saved(3))).toBe(false);
+    expect(form.receiveSaved(form.initialProfileForm(saved(4)), saved(4))).toEqual(form.initialProfileForm(saved(4)));
+  });
+
+  it("before the first save (revision 0), a profile saved in another tab is recorded while there are edits", () => {
+    const editing = form.editField(form.initialProfileForm(saved(0, "")), "appearance", "my edit");
+    const next = form.receiveSaved(editing, saved(1));
+    expect(next).toEqual({ ...editing, seen: 1 });
+    expect(form.changedElsewhere(next, saved(1))).toBe(true);
+    // Without edits it's taken.
+    expect(form.receiveSaved(form.initialProfileForm(saved(0, "")), saved(1))).toEqual(form.initialProfileForm(saved(1)));
+  });
 });
 
 // ---------------------------------------------------------------- video shots (P1.3)

@@ -80,9 +80,19 @@ export const GEMINI_BLOCKED_CODES: ReadonlySet<string> = new Set([
   "content_blocked",
 ]);
 
+/**
+ * The model answered without an image (the `no_image` code, or a completed
+ * answer whose output steps hold no image block): usually a soft refusal of
+ * what the user described, and something the user's own text can provoke at
+ * will. A content outcome like a block (CONTENT_REJECTED → REFUSED): one call,
+ * never retried, counted toward the failure budget — never UNAVAILABLE, whose
+ * bounded retry would make up to submitMaxAttempts billed calls per job
+ * without using the failure budget (P1.4 review).
+ */
+export const GEMINI_NO_IMAGE_CODE = "no_image";
+
 /** Generation errors that aren't the user's content: a bounded automatic retry (UNAVAILABLE). */
 const GENERATION_ERROR_CODES: ReadonlySet<string> = new Set([
-  "no_image",
   "malformed_function_call",
   "malformed_tool_call",
   "unexpected_tool_call",
@@ -296,13 +306,14 @@ type Mapped = { code: MediaProviderErrorCode; alert?: boolean };
 
 /**
  * An HTTP error → our code (spec §4.2). A known error code decides first
- * (blocked content, generation errors, then the Interactions and
+ * (blocked content and no_image, generation errors, then the Interactions and
  * generateContent codes); otherwise the HTTP status does. `alert` marks
  * account problems (key, billing, quota, model access) for an ops alert: they
  * are ours, not the user's.
  */
 export function mapGeminiHttpError(httpStatus: number, code: string | null, reasons: readonly string[], aborted: boolean): Mapped {
   if (code !== null && GEMINI_BLOCKED_CODES.has(code)) return { code: "CONTENT_REJECTED" };
+  if (code === GEMINI_NO_IMAGE_CODE) return { code: "CONTENT_REJECTED" };
   if (code !== null && GENERATION_ERROR_CODES.has(code)) return { code: "UNAVAILABLE" };
   if (reasons.includes("API_KEY_INVALID")) return { code: "UNAVAILABLE", alert: true };
   switch (code) {
@@ -534,10 +545,12 @@ export function createGeminiImageProvider(options: GeminiImageProviderOptions): 
       const status = typeof parsed.status === "string" && INTERACTION_STATUSES.has(parsed.status) ? parsed.status : "unrecognized";
       const errorCodes = codesOf(parsed.errors);
       const blockedCode = errorCodes.find((code) => GEMINI_BLOCKED_CODES.has(code));
-      const context = { httpStatus, status, providerRequestId, errorCode: blockedCode ?? errorCodes[0] };
+      const noImage = errorCodes.includes(GEMINI_NO_IMAGE_CODE);
+      const errorCode = blockedCode ?? (noImage ? GEMINI_NO_IMAGE_CODE : errorCodes[0]);
+      const context = { httpStatus, status, providerRequestId, errorCode };
 
       if (parsed.status !== "completed") {
-        throw failure(started, blockedCode ? "CONTENT_REJECTED" : "UNAVAILABLE", context);
+        throw failure(started, blockedCode || noImage ? "CONTENT_REJECTED" : "UNAVAILABLE", context);
       }
 
       // Only the model's output steps: thought steps (interim images, summaries) and text blocks are ignored.
@@ -547,9 +560,9 @@ export function createGeminiImageProvider(options: GeminiImageProviderOptions): 
         .flatMap((step) => (Array.isArray(step.content) ? step.content : []))
         .filter((block): block is JsonObject => isObject(block) && block.type === "image");
       if (images.length === 0) {
-        if (blockedCode) throw failure(started, "CONTENT_REJECTED", context);
-        logger.warn("media.provider_no_image", { provider: GEMINI_PROVIDER_NAME, providerRequestId });
-        throw failure(started, "UNAVAILABLE", context);
+        // Blocked, or answered without an image (text only, thought images only): a content outcome either way.
+        if (!blockedCode) logger.warn("media.provider_no_image", { provider: GEMINI_PROVIDER_NAME, providerRequestId });
+        throw failure(started, "CONTENT_REJECTED", context);
       }
 
       // The last image block, like the SDK's output_image.

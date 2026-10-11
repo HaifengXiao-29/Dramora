@@ -31,6 +31,15 @@
  * it has no jobs; and the page's polling kick (refreshMediaAction) with its
  * rate limit in rate_limit_counters.
  *
+ * P1.4 adds retention (off unless the Product Owner sets days): with no days
+ * nothing is marked, however old; with both rules set, the maintenance
+ * sweep's retention step (the real media_retention_sweep) marks only eligible
+ * files — unapproved and approved separately, approvals cleared — leaves a
+ * file an active job reads until that job is done, never changes a job or
+ * the ledger, and the same sweep's tombstone drain removes the files. The
+ * rules are set to the longest allowed (3650 days) and the test's files are
+ * backdated further, so no other row of the local database can qualify.
+ *
  * Delivery goes through the real route handler (GET /api/media/assets/[id])
  * with real session cookies: users sign in through the app's own server
  * client (lib/supabase/server.ts → @supabase/ssr), the cookies it writes are
@@ -95,10 +104,12 @@ import { RATE_LIMITS } from "@/lib/config/rate-limits";
 import { listStoryCharacterMedia, listVersionShots } from "@/lib/db/media";
 import { refreshMediaAction } from "@/lib/media/actions";
 import {
+  MEDIA_RETENTION_MAX_DAYS,
   MEDIA_TIMINGS,
   getMediaConfig,
   getMediaImageProviderKind,
   getMediaProviders,
+  getMediaRetention,
   getMediaVideoProviderKind,
   isKlingTermsConfirmed,
 } from "@/lib/media/config";
@@ -119,7 +130,7 @@ import { productionVideoTermsConfirmed } from "@/lib/media/service";
 import { MEDIA_BUCKET, MediaStorageError, isMediaStorageError, mediaPath } from "@/lib/media/storage";
 import { validateImage, validateVideo } from "@/lib/media/validate";
 import { deliverLateResult, handleMediaCallback } from "@/lib/media/worker";
-import { createMaintenanceDeps } from "@/lib/ops/maintenance";
+import { createMaintenanceDeps, runMaintenance } from "@/lib/ops/maintenance";
 import { createClient as createServerSupabase } from "@/lib/supabase/server";
 import type { Database } from "@/types/database";
 
@@ -233,6 +244,9 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
 
   beforeEach(() => {
     for (const [name, value] of Object.entries({ ...ROOMY_CAP_ENV, ...NO_REAL_PROVIDER_ENV })) vi.stubEnv(name, value);
+    // Retention stays off whatever .env.local says (it would act on the whole local database); only its own tests set it.
+    vi.stubEnv("MEDIA_RETENTION_UNAPPROVED_DAYS", "");
+    vi.stubEnv("MEDIA_RETENTION_APPROVED_DAYS", "");
   });
 
   afterEach(() => {
@@ -1092,6 +1106,38 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       const { data: spend } = await admin.from("media_spend_reservations").select("job_id").eq("user_id", user.id);
       expect(spend).toEqual([{ job_id: jobId }]);
       expect(r.image.calls).toBe(1);
+    });
+
+    it("an image retry past the user's daily cap isn't made: the job is refunded, the reservation stays at the one call (P1.4 review)", async () => {
+      // Room for one image call ($0.0336), not two.
+      vi.stubEnv("MEDIA_SPEND_USER_DAILY_USD", "0.05");
+      const user = await fx.createUser("media-caps-retry");
+      const r = rig(user);
+      const character = await characterOf(user);
+      const startBalance = await fx.balanceOf(user.id);
+      r.image.failTransiently(2);
+
+      const { jobId } = await startRef(r, user, character.id);
+      expect(await r.untilSettled(jobId)).toMatchObject({ status: "failed", error_code: "PROVIDER_UNAVAILABLE", credits_refunded: true });
+      expect(r.image.calls).toBe(1);
+      // media_extend_spend refused the second call: the reservation still counts the one call at its estimate.
+      expect(await fx.reservation(jobId)).toMatchObject({ estimate_micros: FAKE_IMAGE_PRICES["1K"], actual_micros: null, released_at: null });
+      expect(await fx.ledgerFor(user.id, jobId)).toEqual([
+        { type: "generation", amount: -IMAGE_COST },
+        { type: "refund", amount: IMAGE_COST },
+      ]);
+      expect(await fx.balanceOf(user.id)).toBe(startBalance);
+
+      // With room for the retry, it is made, and counted before it is made.
+      vi.stubEnv("MEDIA_SPEND_USER_DAILY_USD", "50");
+      const other = await fx.createUser("media-caps-retry-ok");
+      const ok = rig(other);
+      const otherCharacter = await characterOf(other);
+      ok.image.failTransiently(1);
+      const second = await startRef(ok, other, otherCharacter.id);
+      expect(await ok.untilSettled(second.jobId)).toMatchObject({ status: "succeeded", attempts: 2 });
+      expect(ok.image.calls).toBe(2);
+      expect(await fx.reservation(second.jobId)).toMatchObject({ actual_micros: 2 * FAKE_IMAGE_PRICES["1K"], released_at: null });
     });
 
     it("over the global daily cap: refused for everyone, nothing written", async () => {
@@ -2853,6 +2899,192 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       // Credits are still charged in the local ledger.
       expect(await fx.mediaLedgerOf(user.id)).toEqual([{ type: "generation", amount: -CLIP_COST }]);
       expect(await fx.balanceOf(user.id)).toBe(startBalance - CLIP_COST);
+    });
+  });
+
+  // ======================================================================
+  // Retention (P1.4): off unless the Product Owner sets days
+  // ======================================================================
+
+  describe("retention (P1.4)", () => {
+    const DAY_MS = 86_400_000;
+    /** Older than the longest rule (3650 days): only this suite's backdated rows can qualify in the local database. */
+    const ANCIENT = () => new Date(Date.now() - (MEDIA_RETENTION_MAX_DAYS + 350) * DAY_MS);
+    /** Old, but younger than the longest rule: never taken here (nor by a parallel sweep with these rules). */
+    const OLD_BUT_KEPT = () => new Date(Date.now() - (MEDIA_RETENTION_MAX_DAYS - 650) * DAY_MS);
+    const LONGEST = String(MEDIA_RETENTION_MAX_DAYS);
+
+    /** The maintenance sweep with its production dependencies, settling nobody (its retention and drain steps are global). */
+    const sweep = () => runMaintenance({ ...createMaintenanceDeps(), findUnsettledUsers: async () => [] });
+
+    it("is off by default: with no days set the sweep's retention step marks nothing — not even files over ten years old", async () => {
+      vi.stubEnv("MEDIA_RETENTION_UNAPPROVED_DAYS", "");
+      vi.stubEnv("MEDIA_RETENTION_APPROVED_DAYS", "");
+      expect(getMediaRetention()).toEqual({ unapprovedDays: null, approvedDays: null });
+      const user = await fx.createUser("media-retention-off");
+      const { storyId } = await fx.seedStory(user);
+      const character = await fx.seedCharacter(user, storyId);
+      const { asset } = await fx.seedAsset(user, { kind: "character_reference", storyId, characterId: character.id }, { createdAt: ANCIENT() });
+      const shot = await fx.seedShot(user, storyId);
+      const { asset: take } = await fx.seedAsset(user, { kind: "video_clip", storyId, shotId: shot.id }, { createdAt: ANCIENT() });
+      const ledger = await fx.ledgerOf(user.id);
+
+      const summary = await sweep();
+      expect(summary.mediaRetention).toEqual({
+        status: "skipped",
+        unapprovedDays: null,
+        approvedDays: null,
+        unapproved: null,
+        approved: null,
+        more: false,
+      });
+      // An invalid value is off too.
+      vi.stubEnv("MEDIA_RETENTION_UNAPPROVED_DAYS", "1");
+      vi.stubEnv("MEDIA_RETENTION_APPROVED_DAYS", "forever");
+      expect((await sweep()).mediaRetention.status).toBe("skipped");
+
+      for (const row of [asset, take]) {
+        expect(await fx.asset(row.id)).toMatchObject({ status: "ready" });
+        expect(await fx.download(row.path)).not.toBeNull();
+      }
+      expect(await fx.tombstonedPaths([asset.path, take.path])).toEqual([]);
+      expect(await fx.ledgerOf(user.id)).toEqual(ledger);
+    });
+
+    it("with both rules set, the sweep marks only eligible files (approvals cleared), skips a file an active job reads until it is done, drains the files in the same run, and never touches a job or the ledger", async () => {
+      vi.stubEnv("MEDIA_RETENTION_UNAPPROVED_DAYS", LONGEST);
+      vi.stubEnv("MEDIA_RETENTION_APPROVED_DAYS", LONGEST);
+      const user = await fx.createUser("media-retention-on");
+      const r = rig(user);
+      const { storyId } = await fx.seedStory(user);
+      const { versionId } = await fx.seedScript(user, storyId);
+      const mara = await fx.seedCharacter(user, storyId, "Mara Quinn");
+      const elias = await fx.seedCharacter(user, storyId, "Elias Venn");
+      const seed = (subject: Parameters<Fixtures["seedAsset"]>[1], createdAt: Date) =>
+        fx.seedAsset(user, subject, { createdAt }).then(({ asset }) => asset);
+
+      // Mara's approved reference (ancient) is what a keyframe job reads; Elias's approved one isn't read by anything.
+      const maraApproved = await seed({ kind: "character_reference", storyId, characterId: mara.id }, ANCIENT());
+      const eliasApproved = await seed({ kind: "character_reference", storyId, characterId: elias.id }, ANCIENT());
+      const unapproved = await seed({ kind: "character_reference", storyId, characterId: mara.id }, ANCIENT());
+      const kept = await seed({ kind: "character_reference", storyId, characterId: elias.id }, OLD_BUT_KEPT());
+      const fresh = await seed({ kind: "character_reference", storyId, characterId: elias.id }, new Date());
+      expect(await r.service.approveReference(user.id, mara.id, maraApproved.id)).toMatchObject({ changed: true });
+      expect(await r.service.approveReference(user.id, elias.id, eliasApproved.id)).toMatchObject({ changed: true });
+
+      // A shot with an approved (ancient) keyframe and selected take, and an unselected ancient clip.
+      const shot = await r.service.createShot(user.id, {
+        episodeVersionId: versionId,
+        sceneNumber: 1,
+        prompt: "Mara climbs the lighthouse stairs.",
+        durationSeconds: 5,
+        audioMode: "native",
+        characterIds: [mara.id],
+      });
+      const keyframe = await seed({ kind: "keyframe", storyId, shotId: shot.id }, ANCIENT());
+      const take = await seed({ kind: "video_clip", storyId, shotId: shot.id }, ANCIENT());
+      const outtake = await seed({ kind: "video_clip", storyId, shotId: shot.id }, ANCIENT());
+      expect(await r.service.approveKeyframe(user.id, shot.id, keyframe.id)).toMatchObject({ changed: true });
+      expect(await r.service.selectTake(user.id, shot.id, take.id)).toMatchObject({ changed: true });
+
+      // An active job: a keyframe of the shot, queued, reading Mara's approved reference (charged).
+      const job = await startKeyframe(r, user, shot.id);
+      expect(job).toMatchObject({ status: "queued", replayed: false });
+      const jobBefore = await fx.job(job.jobId);
+      const ledger = await fx.ledgerOf(user.id);
+      const balance = await fx.balanceOf(user.id);
+      const ownerCookie = await sessionCookieFor(user);
+
+      const first = await sweep();
+      expect(first.ok).toBe(true);
+      expect(first.mediaRetention).toMatchObject({ status: "ran", unapprovedDays: MEDIA_RETENTION_MAX_DAYS, approvedDays: MEDIA_RETENTION_MAX_DAYS });
+      expect(first.mediaRetention.unapproved).toBeGreaterThanOrEqual(2);
+      expect(first.mediaRetention.approved).toBeGreaterThanOrEqual(3);
+      const status = async (rows: { id: string }[]) => Promise.all(rows.map(async (row) => (await fx.asset(row.id))?.status));
+      expect(await status([unapproved, outtake, eliasApproved, keyframe, take])).toEqual(["deleted", "deleted", "deleted", "deleted", "deleted"]);
+      expect(await status([maraApproved, kept, fresh])).toEqual(["ready", "ready", "ready"]);
+      // Approvals of deleted files are cleared; the active job's input and its approval stay.
+      expect(await fx.character(elias.id)).toMatchObject({ approved_asset_id: null });
+      expect(await fx.character(mara.id)).toMatchObject({ approved_asset_id: maraApproved.id });
+      expect(await fx.shot(shot.id)).toMatchObject({ keyframe_asset_id: null, selected_take_asset_id: null });
+      // Their files are tombstoned, and the sweep's drain (right after retention, one batch per run: usually this
+      // same run) removes them from Storage; the route no longer serves them.
+      const gone = [unapproved, outtake, eliasApproved, keyframe, take];
+      const paths = gone.map((row) => row.path);
+      for (let i = 0; i < 10 && (await fx.tombstonedPaths(paths)).length > 0; i++) {
+        expect(await createMaintenanceDeps().drainMediaTombstones()).toMatchObject({ failed: false });
+      }
+      expect(await fx.tombstonedPaths(paths)).toEqual([]);
+      for (const row of gone) {
+        expect(await fx.download(row.path), row.path).toBeNull();
+        expect((await getAsset(row.id, ownerCookie)).status).toBe(404);
+      }
+      expect(await fx.download(maraApproved.path)).not.toBeNull();
+      expect((await getAsset(maraApproved.id, ownerCookie)).status).toBe(200);
+      // The job is untouched, nothing was charged or refunded.
+      expect(await fx.job(job.jobId)).toEqual(jobBefore);
+      expect(await fx.ledgerOf(user.id)).toEqual(ledger);
+
+      // The job runs with its (still stored) input and succeeds; then the input follows the approved rule like any file.
+      expect(await r.untilSettled(job.jobId)).toMatchObject({ status: "succeeded", output_asset_id: job.jobId });
+      expect(r.image.requests[0].referenceImages.map((image) => sha256(image.bytes))).toEqual([maraApproved.sha256]);
+      const afterJob = await fx.ledgerOf(user.id);
+      const second = await sweep();
+      expect(second.mediaRetention).toMatchObject({ status: "ran" });
+      expect(second.mediaRetention.approved).toBeGreaterThanOrEqual(1);
+      expect(await status([maraApproved, kept, fresh])).toEqual(["deleted", "ready", "ready"]);
+      expect(await fx.character(mara.id)).toMatchObject({ approved_asset_id: null });
+      for (let i = 0; i < 10 && (await fx.tombstonedPaths([maraApproved.path])).length > 0; i++) {
+        await createMaintenanceDeps().drainMediaTombstones();
+      }
+      expect(await fx.download(maraApproved.path)).toBeNull();
+      // The new keyframe (fresh) stays; the succeeded job still names it.
+      expect(await fx.asset(job.jobId)).toMatchObject({ status: "ready" });
+      expect(await fx.job(job.jobId)).toMatchObject({ status: "succeeded", output_asset_id: job.jobId, credits_refunded: false });
+      expect(await fx.ledgerOf(user.id)).toEqual(afterJob);
+      expect(await fx.balanceOf(user.id)).toBe(balance);
+
+      // Idempotent: nothing of this user's is left to mark.
+      await sweep();
+      expect(await status([kept, fresh, { id: job.jobId }])).toEqual(["ready", "ready", "ready"]);
+    });
+
+    it("a subject whose files were deleted can be generated again: the regeneration limit counts running jobs and kept files, not every success (P1.4 review)", async () => {
+      const user = await fx.createUser("media-retention-limit");
+      const r = rig(user);
+      const { storyId } = await fx.seedStory(user);
+      const character = await fx.seedCharacter(user, storyId, "Mara Quinn");
+      const jobs: string[] = [];
+      for (let i = 0; i < MEDIA_LIMITS.regenerationsPerSubject; i++) {
+        const started = await startRef(r, user, character.id);
+        expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "succeeded", output_asset_id: started.jobId });
+        jobs.push(started.jobId);
+      }
+      const ownerCookie = await sessionCookieFor(user);
+      const used = async () => (await withSession(ownerCookie, () => listStoryCharacterMedia(storyId)))[0].generationsUsed;
+      expect(await used()).toBe(MEDIA_LIMITS.regenerationsPerSubject);
+      const balance = await fx.balanceOf(user.id);
+      await expectMediaError(startRef(r, user, character.id), "REGENERATION_LIMIT");
+      expect(await fx.balanceOf(user.id)).toBe(balance);
+
+      // What media_retention_sweep does to an expired file (the job stays succeeded and keeps naming it).
+      const expire = async (assetId: string) =>
+        expect((await admin.from("media_assets").update({ status: "deleted" }).eq("id", assetId)).error).toBeNull();
+      await expire(jobs[0]);
+      expect(await fx.job(jobs[0])).toMatchObject({ status: "succeeded", output_asset_id: jobs[0] });
+      // The server and the page (RLS reads) agree: one generation is free again.
+      expect(await r.repo.countSubjectJobs("character_reference", character.id, MEDIA_LIMITS.regenerationsPerSubject)).toBe(
+        MEDIA_LIMITS.regenerationsPerSubject - 1,
+      );
+      expect(await used()).toBe(MEDIA_LIMITS.regenerationsPerSubject - 1);
+      const again = await startRef(r, user, character.id);
+      expect(again).toMatchObject({ status: "queued", replayed: false });
+      expect(await fx.ledgerFor(user.id, again.jobId)).toEqual([{ type: "generation", amount: -IMAGE_COST }]);
+      // While it runs it counts (with the four kept files): the limit is reached again.
+      await expectMediaError(startRef(r, user, character.id), "REGENERATION_LIMIT");
+      expect(await r.untilSettled(again.jobId)).toMatchObject({ status: "succeeded" });
+      await expectMediaError(startRef(r, user, character.id), "REGENERATION_LIMIT");
+      expect(await used()).toBe(MEDIA_LIMITS.regenerationsPerSubject);
     });
   });
 });

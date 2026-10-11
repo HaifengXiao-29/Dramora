@@ -198,6 +198,53 @@ describe("the media repository's claims, spend and assets", () => {
     await expect(repo.reserveSpend(JOB, USER, 9, caps)).rejects.toThrow(/reserveSpend failed/);
   });
 
+  it("counts a subject's generations as its unfinished jobs plus the ready files jobs produced (each job once; P1.4 review)", async () => {
+    const { db, repo } = setup();
+    const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    db.respond(
+      // Unfinished jobs, then ready files: the active job's file is being stored (the same id) → counted once.
+      { data: [{ id: A }], error: null },
+      { data: [{ job_id: A }, { job_id: B }], error: null },
+    );
+    await expect(repo.countSubjectJobs("keyframe", NEW_JOB.characterId as string, MEDIA_LIMITS.regenerationsPerSubject)).resolves.toBe(2);
+    const [jobs, assets] = db.queries.slice(-2);
+    expect(jobs.table).toBe("media_jobs");
+    expect(has(jobs.calls, "eq", "kind", "keyframe")).toBe(true);
+    expect(has(jobs.calls, "eq", "shot_id", NEW_JOB.characterId)).toBe(true);
+    expect(has(jobs.calls, "in", "status", ["claimed", "queued", "running", "provider_processing", "reconciling"])).toBe(true);
+    expect(has(jobs.calls, "limit", MEDIA_LIMITS.regenerationsPerSubject)).toBe(true);
+    // Succeeded jobs aren't counted by status: only their files that are still ready (retention frees the limit).
+    expect(jobs.calls.some((call) => call.method === "in" && JSON.stringify(call.args).includes("succeeded"))).toBe(false);
+    expect(assets.table).toBe("media_assets");
+    expect(has(assets.calls, "eq", "kind", "keyframe")).toBe(true);
+    expect(has(assets.calls, "eq", "shot_id", NEW_JOB.characterId)).toBe(true);
+    expect(has(assets.calls, "eq", "status", "ready")).toBe(true);
+    expect(has(assets.calls, "not", "job_id", "is", null)).toBe(true);
+    for (const query of [jobs, assets]) expect(query.calls.some((call) => call.method === "abortSignal")).toBe(true);
+
+    // A character reference counts by character; the count never exceeds the cap; an error throws.
+    db.respond({ data: [], error: null }, { data: [A, B, JOB].map((id) => ({ job_id: id })), error: null });
+    await expect(repo.countSubjectJobs("character_reference", A, 2)).resolves.toBe(2);
+    expect(has(db.last("media_assets"), "eq", "character_id", A)).toBe(true);
+    db.respond({ data: [], error: null }, { data: null, error: { code: "57014", message: "timeout" } });
+    await expect(repo.countSubjectJobs("video_clip", A, 5)).rejects.toThrow(/countSubjectJobs failed/);
+  });
+
+  it("extends a reservation before an image retry fail-closed: only an explicit true allows the call; errors throw", async () => {
+    const { db, repo } = setup();
+    const caps = { userDayMicros: 1, userMonthMicros: 2, globalDayMicros: 3, globalMonthMicros: 4 };
+    db.respond({ data: true, error: null }, { data: false, error: null }, { data: null, error: null }, { data: null, error: { code: "22023", message: "bad" } });
+    await expect(repo.extendSpend(JOB, USER, 18, caps)).resolves.toBe(true);
+    expect(db.rpcs[0]).toEqual({
+      name: "media_extend_spend",
+      args: { p_job_id: JOB, p_user_id: USER, p_total_micros: 18, p_user_day_cap: 1, p_user_month_cap: 2, p_global_day_cap: 3, p_global_month_cap: 4 },
+    });
+    await expect(repo.extendSpend(JOB, USER, 18, caps)).resolves.toBe(false);
+    await expect(repo.extendSpend(JOB, USER, 18, caps)).resolves.toBe(false);
+    await expect(repo.extendSpend(JOB, USER, 18, caps)).rejects.toThrow(/extendSpend failed/);
+  });
+
   it("finalizes spend with a cost, or releases with none", async () => {
     const { db, repo } = setup();
     await repo.finalizeSpend(JOB, null, true);

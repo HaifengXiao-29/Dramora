@@ -7,6 +7,8 @@ import { AnalysisHistory } from "@/components/analyzer/analysis-history";
 import { ActionCard } from "@/components/dashboard/action-card";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { PageHeader } from "@/components/dashboard/page-header";
+import { ProjectMedia } from "@/components/media/project-media";
+import { projectMediaMode, showProjectMediaTab, type ProjectMediaMode } from "@/components/media/project-media-labels";
 import { projectFormDefaults } from "@/components/projects/project-card";
 import { DeleteProjectDialog } from "@/components/projects/delete-project-dialog";
 import { EditProjectDialog } from "@/components/projects/edit-project-dialog";
@@ -20,14 +22,16 @@ import { requireUser } from "@/lib/auth/session";
 import { CREDIT_COSTS, formatCredits } from "@/lib/config/credits";
 import { listAnalyses, type AnalysisPage } from "@/lib/db/analyses";
 import { listEpisodesForStories, type EpisodeSummary } from "@/lib/db/episodes";
+import { listProjectMedia, type ProjectMediaOverview } from "@/lib/db/media";
 import { getProject, type Project } from "@/lib/db/projects";
 import { listStories, type StoryPage, type StorySummary } from "@/lib/db/stories";
 import { formatDateTime, formatRelativeDate } from "@/lib/format";
 import { logger } from "@/lib/logger";
+import { getMediaService, type MediaAvailability } from "@/lib/media/service";
 import { deleteProjectAction, updateProjectAction } from "@/lib/projects/actions";
 import { genreLabel, statusLabel } from "@/lib/projects/constants";
 
-const TABS = ["overview", "analyses", "stories", "episodes"] as const;
+const TABS = ["overview", "analyses", "stories", "episodes", "media"] as const;
 type Tab = (typeof TABS)[number];
 
 /** Earlier tab names that old links may still use. */
@@ -81,6 +85,37 @@ async function loadProjectEpisodes(stories: StoryPage | null): Promise<StoryEpis
   }));
 }
 
+/** The Media tab's content, or null when the tab is hidden. */
+type MediaTab = { overview: ProjectMediaOverview | null; mode: ProjectMediaMode };
+
+/**
+ * Whether media is available to this user (invite-only, media enabled, an
+ * image provider; never throws — anything unexpected is "unavailable") and
+ * the project's media through RLS (null when unreadable). The Media tab is
+ * shown when media is available, or when the user already has media in the
+ * project (then read-only: owners keep sight of what they paid for after
+ * access is withdrawn or media is turned off); otherwise it is hidden
+ * entirely — no tab, no teaser.
+ */
+async function loadProjectMediaTab(userId: string, projectId: string): Promise<MediaTab | null> {
+  const [availability, overview] = await Promise.all([
+    (async (): Promise<MediaAvailability> => {
+      try {
+        return await getMediaService().getAvailability(userId);
+      } catch (error) {
+        logger.error("media.project_availability_failed", { userId, error });
+        return { available: false, reason: "disabled" };
+      }
+    })(),
+    listProjectMedia(projectId).catch((error: unknown) => {
+      logger.warn("media.project_overview_failed", { projectId, error });
+      return null;
+    }),
+  ]);
+  if (!showProjectMediaTab(availability, overview)) return null;
+  return { overview, mode: projectMediaMode(availability) };
+}
+
 /** This project's newest analyses (one bounded page), or null if they can't be loaded. */
 async function loadProjectAnalyses(projectId: string): Promise<AnalysisPage | null> {
   try {
@@ -100,7 +135,7 @@ export async function generateMetadata(
 }
 
 export default async function ProjectPage(props: PageProps<"/dashboard/projects/[id]">) {
-  await requireUser();
+  const { user } = await requireUser();
   const [{ id }, { tab }] = await Promise.all([props.params, props.searchParams]);
   // Memoized: generateMetadata above shares this query.
   const project = await getProject(id);
@@ -110,12 +145,17 @@ export default async function ProjectPage(props: PageProps<"/dashboard/projects/
   }
 
   // Only after the project is known to be the user's (and the id valid).
-  const [analyses, stories] = await Promise.all([loadProjectAnalyses(project.id), loadProjectStories(project.id)]);
+  const [analyses, stories, media] = await Promise.all([
+    loadProjectAnalyses(project.id),
+    loadProjectStories(project.id),
+    loadProjectMediaTab(user.id, project.id),
+  ]);
   const episodes = await loadProjectEpisodes(stories);
   const genre = genreLabel(project.genre);
-  // ?tab=analyses, ?tab=stories or ?tab=episodes opens a tab directly (e.g. links back from an analysis, a story or an episode).
+  // ?tab=analyses, ?tab=stories, ?tab=episodes or ?tab=media opens a tab directly (e.g. links back from an analysis, a story
+  // or an episode). The Media tab only while it's shown.
   const requestedTab = typeof tab === "string" ? (TAB_ALIASES[tab] ?? tab) : undefined;
-  const initialTab: Tab = TABS.find((value) => value === requestedTab) ?? "overview";
+  const initialTab: Tab = TABS.find((value) => value === requestedTab && (value !== "media" || media !== null)) ?? "overview";
 
   return (
     <div className="space-y-8">
@@ -147,11 +187,13 @@ export default async function ProjectPage(props: PageProps<"/dashboard/projects/
       />
 
       <Tabs defaultValue={initialTab}>
-        <TabsList>
+        {/* Five tabs can be wider than a phone: the strip scrolls instead of the page. */}
+        <TabsList className="max-w-full overflow-x-auto">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="analyses">Analyses</TabsTrigger>
           <TabsTrigger value="stories">Stories</TabsTrigger>
           <TabsTrigger value="episodes">Episodes</TabsTrigger>
+          {media ? <TabsTrigger value="media">Media</TabsTrigger> : null}
         </TabsList>
 
         <TabsContent value="overview" className="mt-6">
@@ -166,6 +208,11 @@ export default async function ProjectPage(props: PageProps<"/dashboard/projects/
         <TabsContent value="episodes" className="mt-6">
           <ProjectEpisodes project={project} stories={stories} storyEpisodes={episodes} />
         </TabsContent>
+        {media ? (
+          <TabsContent value="media" className="mt-6">
+            <ProjectMedia overview={media.overview} mode={media.mode} />
+          </TabsContent>
+        ) : null}
       </Tabs>
     </div>
   );

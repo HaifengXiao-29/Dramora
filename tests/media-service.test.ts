@@ -358,6 +358,52 @@ describe("starting a media job", () => {
     expect(h.ledger.deductCalls).toHaveLength(MEDIA_LIMITS.regenerationsPerSubject);
   });
 
+  it("frees the limit when a generation's file is deleted (retention): a subject whose files expired isn't a dead end (P1.4 review)", async () => {
+    const h = createMediaHarness();
+    const character = h.seedCharacter();
+    const jobs: string[] = [];
+    for (let i = 0; i < MEDIA_LIMITS.regenerationsPerSubject; i++) {
+      jobs.push((await h.start({ kind: "character_reference", subjectId: character.id })).jobId);
+      await h.tick();
+    }
+    expect(jobs.every((id) => h.repo.job(id).status === "succeeded")).toBe(true);
+    await expectMediaError(h.start({ kind: "character_reference", subjectId: character.id }), "REGENERATION_LIMIT");
+
+    // Retention marks the oldest file deleted (the job stays succeeded and keeps pointing at it): one generation is free again.
+    const oldest = h.repo.assets.get(jobs[0]);
+    if (!oldest) throw new Error("no asset");
+    oldest.status = "deleted";
+    expect(h.repo.job(jobs[0])).toMatchObject({ status: "succeeded", output_asset_id: jobs[0] });
+    const again = await h.start({ kind: "character_reference", subjectId: character.id });
+    expect(h.chargesOf(again.jobId)).toBe(1);
+    await h.tick();
+    expect(h.repo.job(again.jobId).status).toBe("succeeded");
+    await expectMediaError(h.start({ kind: "character_reference", subjectId: character.id }), "REGENERATION_LIMIT");
+
+    // Every file gone: the subject can be generated the full number of times again. A job still running counts.
+    for (const id of [...jobs, again.jobId]) {
+      const asset = h.repo.assets.get(id);
+      if (asset) asset.status = "deleted";
+    }
+    const running = await h.start({ kind: "character_reference", subjectId: character.id });
+    expect(h.repo.job(running.jobId).status).toBe("queued");
+    expect(await h.repo.countSubjectJobs("character_reference", character.id, MEDIA_LIMITS.regenerationsPerSubject)).toBe(1);
+  });
+
+  it("counts a keyframe or clip per shot by its active jobs and kept files, each job once", async () => {
+    const h = createMediaHarness();
+    const shot = await h.seedShot({ keyframe: true });
+    const clip = await h.start({ kind: "video_clip", subjectId: shot.id });
+    expect(await h.repo.countSubjectJobs("video_clip", shot.id, 5)).toBe(1);
+    // The seeded keyframe has no job: it doesn't count; a ready file of the active clip job (being stored) counts once.
+    expect(await h.repo.countSubjectJobs("keyframe", shot.id, 5)).toBe(0);
+    h.repo.seedAsset({ userId: USER, storyId: shot.story_id, kind: "video_clip", shotId: shot.id });
+    const being = [...h.repo.assets.values()].find((asset) => asset.kind === "video_clip");
+    if (!being) throw new Error("no asset");
+    being.job_id = clip.jobId;
+    expect(await h.repo.countSubjectJobs("video_clip", shot.id, 5)).toBe(1);
+  });
+
   it("refuses over the per-user media limits before anything is written (and replays a twin)", async () => {
     const h = createMediaHarness();
     const story = h.seedStory();

@@ -15,6 +15,9 @@
 #   4. Storing a result and settling its job at the same time never leave a
 #      refunded job with a ready result, whichever commits first (the asset
 #      insert locks the job row FOR SHARE; the settlement drops the result).
+#   5. 8 image retries at once never take a user past the daily cap
+#      (media_extend_spend serializes on media_reserve_spend's advisory lock,
+#      20261011162753_media_spend_extend.sql).
 #
 # Deterministic: a gate session holds a SHARE lock on the table the racers
 # write while they all start, so every racer has read (and, for the lease,
@@ -233,3 +236,36 @@ wait "$first"
 [[ "$(q "select count(*) from public.media_storage_tombstones where path = 'race/$JOB_B.png'")" == "1" ]] \
   || fail "the dropped result's file has no tombstone"
 echo "  PASS storing a result while its job is settled: never a ready result for a refunded job, whichever commits first"
+
+# --- 5. Eight image retries of one user at once: the daily cap holds -----------
+# Eight queued image jobs of a fresh user, each with a live reservation of 100
+# (800 today); each worker raises its job's to 200 before its next call. A 1100
+# daily cap leaves room for exactly 3 of the 8.
+U3=$(new_user media-extend)
+STORY3=$(q "insert into public.stories (user_id, request_id, title, premise, episode_count, episode_length_seconds)
+            values ('$U3', gen_random_uuid(), 'Extend', repeat('x', 20), 5, 90) returning id" | head -1)
+q "with c as (
+     insert into public.media_characters (user_id, story_id, display_name)
+     select '$U3', '$STORY3', 'Extend ' || g from generate_series(1, 8) g returning id
+   )
+   insert into public.media_jobs
+     (user_id, request_id, kind, character_id, credits_charged, estimate_usd_micros, provider, model, price_version, input)
+   select '$U3', gen_random_uuid(), 'character_reference', c.id, 10, 100, 'extendrace', 'm', 'v1', '{}' from c" >/dev/null
+while read -r JOB; do
+  [[ "$(q "select public.media_reserve_spend('$JOB', '$U3', 100, $BIG, $BIG, $BIG, $BIG)")" == "t" ]] || fail "fixture: reserved"
+done < <(q "select id from public.media_jobs where provider = 'extendrace' order by id")
+q "update public.media_jobs set status = 'queued' where provider = 'extendrace'" >/dev/null
+
+statements=()
+while read -r JOB; do
+  statements+=("select public.media_extend_spend('$JOB', '$U3', 200, 1100, $BIG, $BIG, $BIG);")
+done < <(q "select id from public.media_jobs where provider = 'extendrace' order by id")
+[[ "${#statements[@]}" == "8" ]] || fail "fixture: 8 queued jobs with a reservation"
+race media_spend_reservations extend "${statements[@]}"
+only_lines extend '^[tf]$'
+
+[[ "$(cat "$OUT"/extend-* | grep -c '^t$')" == "3" ]] || fail "exactly 3 of 8 retries of 100 more fit under an 1100 daily cap"
+[[ "$(q "select sum(coalesce(actual_micros, estimate_micros)) || '/' || count(*) filter (where actual_micros = 200)
+         from public.media_spend_reservations where user_id = '$U3'")" == "1100/3" ]] \
+  || fail "1100 micro-dollars counted, 3 reservations raised"
+echo "  PASS 8 simultaneous image retries of 100 more under an 1100 daily cap: 3 allowed (1100, never more)"

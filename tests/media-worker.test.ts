@@ -5,8 +5,10 @@ vi.mock("@/lib/logger", () => ({
 }));
 
 import { MEDIA_LIMITS } from "@/lib/config/media";
+import { RATE_LIMITS } from "@/lib/config/rate-limits";
 import { logger } from "@/lib/logger";
-import { MEDIA_TIMINGS } from "@/lib/media/config";
+import { GEMINI_IMAGE_CONFIG, MEDIA_TIMINGS } from "@/lib/media/config";
+import { GEMINI_IMAGE_MODEL, createGeminiImageProvider } from "@/lib/media/providers/gemini";
 import { createSimulatedVideoProvider } from "@/lib/media/providers/simulated-video";
 import { MediaProviderError, SIMULATED_RESULT_SCHEME, type VideoTaskStatus } from "@/lib/media/providers/types";
 import type { MediaJobRow } from "@/lib/media/repository";
@@ -27,7 +29,7 @@ import {
   FakeVideoProvider,
   mp4Bytes,
 } from "@/tests/support/fake-media";
-import { ROOMY_CAPS, USER, createMediaHarness, type MediaHarness } from "@/tests/support/media-harness";
+import { OTHER_USER, ROOMY_CAPS, USER, createMediaHarness, type MediaHarness } from "@/tests/support/media-harness";
 
 const LEASE_MS = MEDIA_TIMINGS.leaseSeconds * 1000;
 
@@ -316,6 +318,58 @@ describe("image jobs", () => {
     expect(h.storage.uploads).toHaveLength(0);
     expect(h.repo.assets.size).toBe(0);
     await expectRefundedOnce(h, jobId, "INTERRUPTED");
+  });
+});
+
+describe("a Gemini answer without an image (a soft refusal the user's own text can provoke; P1.4 review)", () => {
+  /** HTTP 200, status completed, the model answered with text only (no blocked code). */
+  const textOnly = () =>
+    new Response(
+      JSON.stringify({
+        id: "v1_soft",
+        model: GEMINI_IMAGE_MODEL,
+        object: "interaction",
+        status: "completed",
+        steps: [{ type: "model_output", content: [{ type: "text", text: "I can't create that image." }] }],
+        usage: { total_input_tokens: 400, total_output_tokens: 20, total_thought_tokens: 900 },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+
+  it("is one call per job, REFUSED (counted, refunded once), never retried: the failure budget stops the next start", async () => {
+    const h = createMediaHarness({ balance: 1_000 });
+    let calls = 0;
+    // The real adapter over a fake fetch (dummy key; nothing leaves the process).
+    const gemini = createGeminiImageProvider({
+      ...GEMINI_IMAGE_CONFIG,
+      apiKey: "test-gemini-key-not-real-0123456789",
+      fetch: (async () => {
+        calls++;
+        return textOnly();
+      }) as typeof fetch,
+    });
+    h.config.current = { ...h.config.current, providers: { ...h.config.current.providers, image: gemini } };
+    const character = h.seedCharacter();
+
+    const budget = RATE_LIMITS.mediaFailures.limit;
+    // More jobs than the per-subject regeneration limit: failures never count toward it, the failure budget bounds them.
+    expect(budget).toBeGreaterThan(MEDIA_LIMITS.regenerationsPerSubject);
+    for (let i = 1; i <= budget; i++) {
+      const { jobId } = await h.start({ kind: "character_reference", subjectId: character.id });
+      await h.tickUntil(() => settled(h, jobId), { stepMs: 5 * 60_000 });
+      expect(h.repo.job(jobId)).toMatchObject({ status: "failed", error_code: "REFUSED", attempts: 1, credits_refunded: true });
+      expect(calls, `job ${i}`).toBe(i);
+      expect(h.refundsOf(jobId)).toBe(1);
+      expect(h.counters.used("mediaFailures", USER)).toBe(i);
+      // One call, counted once at its estimate (never re-reserved for retries).
+      expect(h.repo.reservations.get(jobId)).toMatchObject({ released_at: null });
+    }
+
+    const claims = h.repo.callsOf("claimJob").length;
+    await expect(h.start({ kind: "character_reference", subjectId: character.id })).rejects.toMatchObject({ code: "FAILURE_LIMIT" });
+    expect(h.repo.callsOf("claimJob")).toHaveLength(claims);
+    expect(calls).toBe(budget);
+    expect(h.ledger.balance(USER)).toBe(1_000);
   });
 });
 
@@ -1039,6 +1093,89 @@ describe("spend and stored results of settled jobs", () => {
     const other = h.seedCharacter(USER, h.seedStory(), "Elias Venn");
     await expect(h.start({ kind: "character_reference", subjectId: other.id })).rejects.toMatchObject({ code: "SPEND_LIMIT" });
     expect(h.ledger.deductCalls).toHaveLength(1);
+  });
+
+  describe("each later image call is checked against the caps before it is made (P1.4 review)", () => {
+    const E = FAKE_IMAGE_PRICES["1K"];
+    /** What every live reservation counts (the caps' sums). */
+    const counted = (h: MediaHarness) =>
+      [...h.repo.reservations.values()].filter((row) => row.released_at === null).reduce((sum, row) => sum + (row.actual_micros ?? row.estimate_micros), 0);
+
+    it("a global cap of one estimate: after a transient failure there is no second call — refunded, the cap never exceeded", async () => {
+      const h = createMediaHarness({ caps: { ...ROOMY_CAPS, globalDayMicros: E } });
+      h.image.failTransiently(1);
+      const { jobId } = await startReference(h);
+      await h.tick();
+      expect(h.repo.job(jobId)).toMatchObject({ status: "queued", attempts: 1 });
+
+      await h.tickUntil(() => settled(h, jobId), { stepMs: 5 * 60_000 });
+      expect(h.image.calls).toBe(1);
+      expect(h.repo.callsOf("extendSpend")).toEqual([[jobId, USER, 2 * E, expect.objectContaining({ globalDayMicros: E })]]);
+      await expectRefundedOnce(h, jobId, "PROVIDER_UNAVAILABLE");
+      // The one call keeps counting at its estimate (it may have been billed); nothing more was added.
+      expect(h.repo.reservations.get(jobId)).toMatchObject({ estimate_micros: E, actual_micros: null, released_at: null });
+      expect(counted(h)).toBe(E);
+      expect(h.counters.used("mediaFailures", USER)).toBe(0);
+      expect(vi.mocked(logger.warn)).toHaveBeenCalledWith("media.retry_spend_refused", expect.objectContaining({ jobId, caps: true }));
+    });
+
+    it("two users fill the global cap and every call is ambiguous: one call each, never past the cap (the review's probe)", async () => {
+      const h = createMediaHarness({ caps: { ...ROOMY_CAPS, globalDayMicros: 2 * E } });
+      for (let i = 0; i < 2 * MEDIA_TIMINGS.submitMaxAttempts; i++) h.image.failWith("AMBIGUOUS");
+      const a = await h.start({ kind: "character_reference", subjectId: h.seedCharacter(USER).id }, USER);
+      const b = await h.start({ kind: "character_reference", subjectId: h.seedCharacter(OTHER_USER).id }, OTHER_USER);
+      const third = h.seedCharacter(USER, h.seedStory(USER), "Elias Venn");
+      await expect(h.start({ kind: "character_reference", subjectId: third.id }, USER)).rejects.toMatchObject({ code: "SPEND_LIMIT" });
+
+      await h.tickUntil(() => settled(h, a.jobId) && settled(h, b.jobId), { stepMs: 5 * 60_000 });
+      expect(h.image.calls).toBe(2);
+      expect(counted(h)).toBeLessThanOrEqual(2 * E);
+      for (const job of [a, b]) expect(h.repo.job(job.jobId)).toMatchObject({ status: "failed", error_code: "PROVIDER_UNAVAILABLE", credits_refunded: true });
+    });
+
+    it("room for exactly one more call: the second call is made, the third isn't", async () => {
+      const h = createMediaHarness({ caps: { ...ROOMY_CAPS, userDayMicros: 2 * E } });
+      h.image.failTransiently(MEDIA_TIMINGS.submitMaxAttempts);
+      const { jobId } = await startReference(h);
+      await h.tickUntil(() => settled(h, jobId), { stepMs: 5 * 60_000 });
+      expect(h.image.calls).toBe(2);
+      expect(h.repo.callsOf("extendSpend").map(([, , total]) => total)).toEqual([2 * E, 3 * E]);
+      await expectRefundedOnce(h, jobId, "PROVIDER_UNAVAILABLE");
+      expect(h.repo.reservations.get(jobId)).toMatchObject({ actual_micros: 2 * E, released_at: null });
+    });
+
+    it("fails closed: the cap check failing, or no caps configured any more, settles the job without another call", async () => {
+      const failing = createMediaHarness();
+      failing.image.failTransiently(2);
+      const one = await startReference(failing);
+      await failing.tick();
+      failing.repo.failNext("extendSpend");
+      await failing.tickUntil(() => settled(failing, one.jobId), { stepMs: 5 * 60_000 });
+      expect(failing.image.calls).toBe(1);
+      await expectRefundedOnce(failing, one.jobId, "PROVIDER_UNAVAILABLE");
+      expect(vi.mocked(logger.error)).toHaveBeenCalledWith("media.retry_spend_failed", expect.objectContaining({ jobId: one.jobId }));
+
+      const uncapped = createMediaHarness();
+      uncapped.image.failTransiently(2);
+      const two = await startReference(uncapped);
+      await uncapped.tick();
+      uncapped.config.current = { ...uncapped.config.current, spendCaps: null };
+      await uncapped.tickUntil(() => settled(uncapped, two.jobId), { stepMs: 5 * 60_000 });
+      expect(uncapped.image.calls).toBe(1);
+      expect(uncapped.repo.callsOf("extendSpend")).toHaveLength(0);
+      await expectRefundedOnce(uncapped, two.jobId, "PROVIDER_UNAVAILABLE");
+    });
+
+    it("a first call needs no extension (its start reserved it); clips are never extended", async () => {
+      const h = createMediaHarness();
+      const { jobId } = await startReference(h);
+      await h.tick();
+      expect(h.repo.job(jobId).status).toBe("succeeded");
+      const clip = await startClip(h);
+      await h.tickUntil(() => settled(h, clip.jobId));
+      expect(h.repo.job(clip.jobId).status).toBe("succeeded");
+      expect(h.repo.callsOf("extendSpend")).toHaveLength(0);
+    });
   });
 
   it("counts the earlier calls at the estimate plus the reported cost when an image job succeeds after failed calls; the job keeps the reported cost", async () => {

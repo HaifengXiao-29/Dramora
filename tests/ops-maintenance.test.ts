@@ -12,6 +12,8 @@ const prod = vi.hoisted(() => ({
   drainMediaTombstones: vi.fn(),
   mediaRepository: { sentinel: "media repository" },
   mediaStorage: { sentinel: "media storage" },
+  /** The service-role client createMediaRetentionStore was built over (the sweep's own). */
+  retentionClients: [] as unknown[],
 }));
 
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -22,7 +24,17 @@ vi.mock("@/lib/episodes/service", () => ({ getEpisodeService: () => ({ settleUnf
 vi.mock("@/lib/media/service", () => ({ getMediaService: () => ({ settleUnfinished: prod.settleMedia }) }));
 vi.mock("@/lib/rate-limit", () => ({ pruneRateLimits: prod.pruneRateLimits }));
 vi.mock("@/lib/media/tombstones", () => ({ drainMediaTombstones: prod.drainMediaTombstones }));
-vi.mock("@/lib/media/repository", () => ({ getMediaRepository: () => prod.mediaRepository }));
+vi.mock("@/lib/media/repository", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/media/repository")>();
+  return {
+    getMediaRepository: () => prod.mediaRepository,
+    // The real store over the faked service-role client: retention's RPC is checked by name and arguments.
+    createMediaRetentionStore: (db: Parameters<typeof actual.createMediaRetentionStore>[0]) => {
+      prod.retentionClients.push(db);
+      return actual.createMediaRetentionStore(db);
+    },
+  };
+});
 vi.mock("@/lib/media/storage", () => ({ createSupabaseMediaStorage: () => prod.mediaStorage }));
 
 import { ANALYSIS_STALE_AFTER_MS } from "@/lib/config/analyzer";
@@ -30,6 +42,7 @@ import { EPISODE_GENERATION_STALE_AFTER_MS } from "@/lib/config/episodes";
 import { STORY_GENERATION_STALE_AFTER_MS } from "@/lib/config/stories";
 import { logger } from "@/lib/logger";
 import { MEDIA_TIMINGS } from "@/lib/media/config";
+import { MEDIA_RETENTION_BATCH, MEDIA_RETENTION_CUTOFF_MARGIN_MS, type MediaRetentionRun } from "@/lib/media/retention";
 import {
   MAINTENANCE_LIMITS,
   SWEEP_STALE_AFTER_MS,
@@ -43,6 +56,16 @@ import {
 } from "@/lib/ops/maintenance";
 
 const NOW = new Date("2026-10-03T12:00:00.000Z");
+
+/** Retention with no rule configured (the default): nothing read or written. */
+const RETENTION_SKIPPED: MediaRetentionRun = {
+  status: "skipped",
+  unapprovedDays: null,
+  approvedDays: null,
+  unapproved: null,
+  approved: null,
+  more: false,
+};
 
 function userId(n: number): string {
   return `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -106,6 +129,7 @@ function makeDeps(store: ReturnType<typeof fakeStore>, overrides: Partial<Mainte
       media: settleWith("media"),
     },
     pruneRateLimits: vi.fn(async () => 7),
+    applyMediaRetention: vi.fn(async () => RETENTION_SKIPPED),
     drainMediaTombstones: vi.fn(async () => ({ removed: 0, failed: false })),
     now: () => NOW,
     ...overrides,
@@ -167,8 +191,10 @@ describe("runMaintenance", () => {
         stalled: false,
       },
       rateLimits: { pruned: 7, failed: false },
+      mediaRetention: RETENTION_SKIPPED,
       mediaTombstones: { removed: 0, failed: false },
     });
+    expect(deps.applyMediaRetention).toHaveBeenCalledTimes(1);
     expect(deps.drainMediaTombstones).toHaveBeenCalledTimes(1);
     expect(logger.info).toHaveBeenCalledWith("ops.maintenance", summary);
   });
@@ -588,6 +614,71 @@ describe("runMaintenance", () => {
     expect(logger.error).toHaveBeenCalledWith("ops.media_tombstones_failed", expect.anything());
   });
 
+  it("applies media retention every run, after pruning and before the tombstone drain (its files go in the same run)", async () => {
+    const order: string[] = [];
+    const marked: MediaRetentionRun = {
+      status: "ran",
+      unapprovedDays: 30,
+      approvedDays: null,
+      unapproved: 4,
+      approved: 0,
+      more: false,
+    };
+    const store = fakeStore([user(1, { analyses: 1 })]);
+    const { deps } = makeDeps(store, {
+      pruneRateLimits: vi.fn(async () => {
+        order.push("prune");
+        return 0;
+      }),
+      applyMediaRetention: vi.fn(async () => {
+        order.push("retention");
+        return marked;
+      }),
+      drainMediaTombstones: vi.fn(async () => {
+        order.push("tombstones");
+        return { removed: 4, failed: false };
+      }),
+    });
+    deps.settle.analyzer = vi.fn(async (id: string) => {
+      order.push("settle");
+      store.settled(id);
+    });
+
+    const summary = await runMaintenance(deps, SMALL);
+    expect(order).toEqual(["prune", "retention", "tombstones", "settle"]);
+    expect(summary.ok).toBe(true);
+    expect(summary.mediaRetention).toEqual(marked);
+
+    // Off (the default) is a normal, successful run that reports "skipped".
+    const idle = makeDeps(fakeStore([]));
+    const idleSummary = await runMaintenance(idle.deps, SMALL);
+    expect(idle.deps.applyMediaRetention).toHaveBeenCalledTimes(1);
+    expect(idleSummary.ok).toBe(true);
+    expect(idleSummary.mediaRetention).toEqual(RETENTION_SKIPPED);
+  });
+
+  it("still drains and settles when retention fails, and fails the run", async () => {
+    const failed: MediaRetentionRun = { ...RETENTION_SKIPPED, status: "failed", unapprovedDays: 30 };
+    for (const applyMediaRetention of [
+      vi.fn(async () => failed),
+      // runMediaRetention never throws; the sweep has a backstop anyway.
+      vi.fn(async () => Promise.reject(new Error("rpc crashed"))),
+    ]) {
+      vi.mocked(logger.error).mockClear();
+      const store = fakeStore([user(1, { analyses: 1 })]);
+      const { deps } = makeDeps(store, { applyMediaRetention });
+
+      const summary = await runMaintenance(deps, SMALL);
+
+      expect(deps.drainMediaTombstones).toHaveBeenCalledTimes(1);
+      expect(deps.settle.analyzer).toHaveBeenCalledTimes(1);
+      expect(summary.ok).toBe(false);
+      expect(summary.mediaRetention.status).toBe("failed");
+      expect(logger.error).toHaveBeenCalledWith("ops.maintenance", summary);
+    }
+    expect(logger.error).toHaveBeenCalledWith("ops.media_retention_failed", expect.anything());
+  });
+
   it("puts counts only in its summary and logs, never user ids", async () => {
     const store = fakeStore([user(1, { analyses: 1 }), user(2, { stories: 1 })]);
     const { deps } = makeDeps(store);
@@ -674,6 +765,64 @@ describe("createMaintenanceDeps", () => {
     const deps = createMaintenanceDeps();
     await expect(deps.drainMediaTombstones()).resolves.toEqual({ removed: 4, failed: false });
     expect(prod.drainMediaTombstones).toHaveBeenCalledWith({ repo: prod.mediaRepository, storage: prod.mediaStorage });
+  });
+
+  it("wires retention off by default: no database call, reported as skipped", async () => {
+    vi.stubEnv("MEDIA_RETENTION_UNAPPROVED_DAYS", "");
+    vi.stubEnv("MEDIA_RETENTION_APPROVED_DAYS", "");
+    try {
+      const deps = createMaintenanceDeps();
+      await expect(deps.applyMediaRetention()).resolves.toEqual(RETENTION_SKIPPED);
+      expect(prod.rpc).not.toHaveBeenCalled();
+
+      // An invalid value is off too (never a deletion on a bad setting).
+      vi.stubEnv("MEDIA_RETENTION_UNAPPROVED_DAYS", "3");
+      vi.stubEnv("MEDIA_RETENTION_APPROVED_DAYS", "forever");
+      await expect(deps.applyMediaRetention()).resolves.toEqual(RETENTION_SKIPPED);
+      expect(prod.rpc).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("wires retention to media_retention_sweep over the sweep's service-role client when days are set (read each run)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    vi.stubEnv("MEDIA_RETENTION_UNAPPROVED_DAYS", "30");
+    vi.stubEnv("MEDIA_RETENTION_APPROVED_DAYS", "");
+    try {
+      prod.retentionClients.length = 0;
+      prod.rpc.mockResolvedValueOnce({ data: [{ unapproved: 2, approved: 0 }], error: null });
+      const deps = createMaintenanceDeps();
+      await expect(deps.applyMediaRetention()).resolves.toEqual({
+        status: "ran",
+        unapprovedDays: 30,
+        approvedDays: null,
+        unapproved: 2,
+        approved: 0,
+        more: false,
+      });
+      expect(prod.rpc).toHaveBeenCalledWith("media_retention_sweep", {
+        p_unapproved_before: new Date(NOW.getTime() - 30 * 86_400_000 - MEDIA_RETENTION_CUTOFF_MARGIN_MS).toISOString(),
+        p_approved_before: null,
+        p_limit: MEDIA_RETENTION_BATCH,
+      });
+      expect(prod.retentionClients).toEqual([expect.objectContaining({ rpc: prod.rpc })]);
+
+      // Settings are read on every run: switching the rule off stops it without a restart.
+      vi.stubEnv("MEDIA_RETENTION_UNAPPROVED_DAYS", "");
+      prod.rpc.mockClear();
+      await expect(deps.applyMediaRetention()).resolves.toEqual(RETENTION_SKIPPED);
+      expect(prod.rpc).not.toHaveBeenCalled();
+
+      // A database error is reported, never thrown.
+      vi.stubEnv("MEDIA_RETENTION_APPROVED_DAYS", "90");
+      prod.rpc.mockResolvedValueOnce({ data: null, error: { code: "22023", message: "bad cutoff" } });
+      await expect(deps.applyMediaRetention()).resolves.toMatchObject({ status: "failed", approvedDays: 90 });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+    }
   });
 
   it("reads ops_unsettled_users by name, including the media count", async () => {

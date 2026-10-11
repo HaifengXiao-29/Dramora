@@ -18,6 +18,7 @@ import { logger } from "@/lib/logger";
 import {
   getMediaConfig,
   getMediaImageProviderKind,
+  getMediaRetention,
   getMediaVideoProviderKind,
   isKlingTermsConfirmed,
   type MediaImageProviderKind,
@@ -93,9 +94,11 @@ export type ConfigStatus = {
    * image provider ("gemini" with GEMINI_API_KEY, "simulated" — the local
    * development simulator, which wins over a key — or "none"), which video
    * provider ("kling" with KLING_API_KEY and KLING_RESULT_HOSTS, "simulated"
-   * or "none"), and whether Kling's commercial terms are confirmed
+   * or "none"), whether Kling's commercial terms are confirmed
    * (KLING_COMMERCIAL_TERMS_CONFIRMED exactly "true"; until then Kling clips
-   * are for video testers only).
+   * are for video testers only), and the retention rules
+   * (MEDIA_RETENTION_UNAPPROVED_DAYS / MEDIA_RETENTION_APPROVED_DAYS: on or
+   * off and the days — nothing is deleted while both are off, the default).
    */
   media: {
     enabled: boolean;
@@ -105,6 +108,7 @@ export type ConfigStatus = {
     imageProvider: MediaImageProviderKind;
     videoProvider: MediaVideoProviderKind;
     klingTermsConfirmed: boolean;
+    retention: { enabled: boolean; unapprovedDays: number | null; approvedDays: number | null };
   };
 };
 
@@ -136,7 +140,13 @@ function mediaStatus(): ConfigStatus["media"] {
     imageProvider: getMediaImageProviderKind(),
     videoProvider: getMediaVideoProviderKind(),
     klingTermsConfirmed: isKlingTermsConfirmed(),
+    retention: retentionStatus(),
   };
+}
+
+function retentionStatus(): ConfigStatus["media"]["retention"] {
+  const { unapprovedDays, approvedDays } = getMediaRetention();
+  return { enabled: unapprovedDays !== null || approvedDays !== null, unapprovedDays, approvedDays };
 }
 
 export function getConfigStatus(): ConfigStatus {
@@ -169,6 +179,7 @@ export function getConfigStatus(): ConfigStatus {
       imageProvider: "none",
       videoProvider: "none",
       klingTermsConfirmed: false,
+      retention: probe(retentionStatus, { enabled: false, unapprovedDays: null, approvedDays: null }),
     }),
   };
 }

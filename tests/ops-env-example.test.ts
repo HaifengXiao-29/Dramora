@@ -88,6 +88,8 @@ describe(".env.example", () => {
       "KLING_RESULT_HOSTS",
       "KLING_CONCURRENCY",
       "KLING_COMMERCIAL_TERMS_CONFIRMED",
+      "MEDIA_RETENTION_UNAPPROVED_DAYS",
+      "MEDIA_RETENTION_APPROVED_DAYS",
     ]) {
       expect(assigned.has(name), name).toBe(true);
     }
@@ -151,6 +153,14 @@ describe(".env.example", () => {
       "MEDIA_SPEND_GLOBAL_MONTHLY_USD",
     ]) {
       expect(assigned.get(name), name).toBe("");
+    }
+  });
+
+  it("leaves media retention off: both rules empty, documented as the Product Owner's decision", () => {
+    for (const name of ["MEDIA_RETENTION_UNAPPROVED_DAYS", "MEDIA_RETENTION_APPROVED_DAYS"]) expect(assigned.get(name), name).toBe("");
+    const docs = example.slice(example.indexOf("MEDIA_RETENTION_UNAPPROVED_DAYS=") - 900, example.indexOf("MEDIA_RETENTION_UNAPPROVED_DAYS="));
+    for (const words of ["Product Owner", "OFF by default", "7–3650", "can't be undone", "invalid_retention_days"]) {
+      expect(docs, words).toContain(words);
     }
   });
 });

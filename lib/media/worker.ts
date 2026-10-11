@@ -54,8 +54,10 @@ import { isMediaValidationError, readCapped, validateImage, validateVideo } from
  *     submitMaxAttempts, then PROVIDER_UNAVAILABLE). A running image job
  *     whose worker died mid-call → INTERRUPTED + refund: never called again.
  *     Every call may have been billed: the spend reservation counts each one
- *     (the last at its reported cost, the earlier ones at the estimate), and
- *     an image job that was called once can't be cancelled.
+ *     (the last at its reported cost, the earlier ones at the estimate), each
+ *     later call is made only if the caps still allow one more estimate
+ *     (media_extend_spend; else PROVIDER_UNAVAILABLE, refunded, not called),
+ *     and an image job that was called once can't be cancelled.
  *
  *   video_clip (asynchronous; our job id is the provider's external task id):
  *     queued → running → submit → provider_processing (task id, deadline,
@@ -586,6 +588,27 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
     return "deferred";
   }
 
+  /**
+   * Whether the spending caps still allow an image job's next call: its
+   * reservation is raised to `calls` estimates (every call it may have been
+   * billed for, this one included) only within the caps (media_extend_spend).
+   * The job's start checked one estimate; each later call is checked before
+   * it is made, never only recorded after it (D-5, fail closed; P1.4 review).
+   * No caps configured, refused or unclear → false.
+   */
+  async function spendAllows(job: MediaJobRow, calls: number): Promise<boolean> {
+    const caps = config.spendCaps;
+    let allowed = false;
+    try {
+      allowed = caps !== null && (await repo.extendSpend(job.id, job.user_id, job.estimate_usd_micros * calls, caps));
+    } catch (error) {
+      logger.error("media.retry_spend_failed", { jobId: job.id, error });
+      return false;
+    }
+    if (!allowed) logger.warn("media.retry_spend_refused", { jobId: job.id, attempts: job.attempts, caps: caps !== null });
+    return allowed;
+  }
+
   async function runImage(job: MediaJobRow): Promise<Outcome> {
     const provider: ImageProvider | null = sameProvider(config.providers.image, job);
     // Earlier attempts: each may have reached the provider (and been billed).
@@ -599,6 +622,8 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
     }
     const input: ImageJobInput = parsed.data;
     const attempt = prior + 1;
+    // A later call: only if the caps still allow it — otherwise settled now (refunded) without calling.
+    if (prior > 0 && !(await spendAllows(job, attempt))) return fail(job, "PROVIDER_UNAVAILABLE", untouched);
     // The lease covers the reference reads (≤ storageCallTimeoutMs, within the lease's own margin), the call and the save after it.
     const started = await update(job, ["queued"], {
       status: "running",

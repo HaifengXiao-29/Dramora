@@ -25,8 +25,14 @@ vi.mock("@/lib/logger", () => ({ logger: mocks.logger }));
 import {
   ENDED_JOBS_SCAN,
   MAX_STORY_PROFILES,
+  PROJECT_MEDIA_CHARACTERS,
+  PROJECT_MEDIA_JOB_SCAN,
+  PROJECT_MEDIA_SHOTS,
+  PROJECT_MEDIA_STORIES,
+  PROJECT_MEDIA_STORY_SCAN,
   SHOT_ENDED_JOBS_SCAN,
   hasActiveMediaJob,
+  listProjectMedia,
   listStoryCharacterMedia,
   listVersionShots,
 } from "@/lib/db/media";
@@ -49,6 +55,8 @@ type Query = {
   limit: number | null;
   signal: boolean;
   terminal: "await" | "maybeSingle";
+  /** select(columns, { count: "exact", head: true }): a count, no rows. */
+  head: boolean;
 };
 
 /** Hidden columns of each table (never granted to authenticated). */
@@ -75,15 +83,23 @@ const HIDDEN: Record<string, string[]> = {
   media_shot_characters: [],
 };
 
-/** The media migrations that grant columns to authenticated (the shots' revision came with video, P1.3). */
-const GRANTING_MIGRATIONS = ["supabase/migrations/20261010134700_media.sql", "supabase/migrations/20261011120806_media_video.sql"];
+/**
+ * The migrations that grant columns to authenticated: media (the shots' revision came with video, P1.3), and the
+ * stories and episodes the project overview reads (P1.4).
+ */
+const GRANTING_MIGRATIONS = [
+  "supabase/migrations/20261010134700_media.sql",
+  "supabase/migrations/20261011120806_media_video.sql",
+  "supabase/migrations/20261006120000_stories.sql",
+  "supabase/migrations/20261007120000_episodes.sql",
+];
 
 /** The columns granted to authenticated per table, read from the migrations themselves. */
 function grantedColumns(): Record<string, Set<string>> {
   const grants: Record<string, Set<string>> = {};
   for (const file of GRANTING_MIGRATIONS) {
     const sql = readFileSync(file, "utf8");
-    for (const match of sql.matchAll(/grant select \(([^)]*)\) on public\.(\w+) to authenticated;/g)) {
+    for (const match of sql.matchAll(/grant select \(([^)]*)\)\s+on public\.(\w+)\s+to authenticated;/g)) {
       const columns = grants[match[2]] ?? new Set<string>();
       for (const column of match[1].split(",")) columns.add(column.trim());
       grants[match[2]] = columns;
@@ -118,7 +134,7 @@ function signIn(tables: Record<string, Row[]>, fail: (query: Query) => boolean =
   const queries: Query[] = [];
   const run = (query: Query) => {
     queries.push(query);
-    if (fail(query)) return { data: null, error: { code: "42501", message: "permission denied for column secret_path" } };
+    if (fail(query)) return { data: null, count: null, error: { code: "42501", message: "permission denied for column secret_path" } };
     let rows = (tables[query.table] ?? []).filter(
       (row) =>
         query.eq.every(([column, value]) => row[column] === value) &&
@@ -131,6 +147,7 @@ function signIn(tables: Record<string, Row[]>, fail: (query: Query) => boolean =
         return x === y ? 0 : (x < y ? -1 : 1) * (ascending ? 1 : -1);
       });
     }
+    if (query.head) return { data: null, count: rows.length, error: null };
     if (query.limit !== null) rows = rows.slice(0, query.limit);
     const columns = query.columns.split(",").map((column) => column.trim());
     const picked = rows.map((row) => Object.fromEntries(columns.map((column) => [column, row[column]])));
@@ -138,10 +155,11 @@ function signIn(tables: Record<string, Row[]>, fail: (query: Query) => boolean =
   };
 
   const from = (table: string) => {
-    const query: Query = { table, columns: "", eq: [], in: [], order: [], limit: null, signal: false, terminal: "await" };
+    const query: Query = { table, columns: "", eq: [], in: [], order: [], limit: null, signal: false, terminal: "await", head: false };
     const builder = {
-      select(columns: string) {
+      select(columns: string, options?: { count?: string; head?: boolean }) {
         query.columns = columns;
+        query.head = options?.head === true && options.count === "exact";
         return builder;
       },
       eq(column: string, value: unknown) {
@@ -324,25 +342,32 @@ describe("listStoryCharacterMedia", () => {
   });
 
   it("maps each profile with its ready images (newest first), newest job and counted generations", async () => {
+    const first = job(MARA, "succeeded", 1);
+    const third = job(MARA, "succeeded", 3);
+    const cancelled = job(MARA, "cancelled", 4);
+    // Succeeded, but retention deleted its file: no longer counted (P1.4 review).
+    const expired = job(MARA, "succeeded", 0);
     signIn({
       media_characters: [
         profile(JONAH, "Jonah", { created_at: at(5), profile_revision: 1, appearance: "" }),
         profile(MARA, "Mara", { approved_asset_id: "00000000-0000-4000-8000-a00000000099", profile_revision: 7 }),
       ],
       media_jobs: [
-        job(MARA, "succeeded", 1),
+        first,
         job(MARA, "failed", 2),
-        job(MARA, "succeeded", 3),
-        job(MARA, "cancelled", 4),
+        third,
+        cancelled,
         job(MARA, "running", 6),
         job(JONAH, "failed", 7),
         job(MARA, "queued", 8, { kind: "keyframe", character_id: null, shot_id: "s" }),
+        expired,
       ],
       media_assets: [
-        asset(MARA, 1, { id: "00000000-0000-4000-8000-a00000000001" }),
-        asset(MARA, 3, { id: "00000000-0000-4000-8000-a00000000003", mime: "image/png" }),
-        asset(MARA, 4, { id: "00000000-0000-4000-8000-a00000000004", status: "deleted" }),
+        asset(MARA, 1, { id: "00000000-0000-4000-8000-a00000000001", job_id: first.id }),
+        asset(MARA, 3, { id: "00000000-0000-4000-8000-a00000000003", mime: "image/png", job_id: third.id }),
+        asset(MARA, 4, { id: "00000000-0000-4000-8000-a00000000004", status: "deleted", job_id: cancelled.id }),
         asset(MARA, 5, { id: "00000000-0000-4000-8000-a00000000005", story_id: OTHER_STORY }),
+        asset(MARA, 0, { id: "00000000-0000-4000-8000-a00000000000", status: "deleted", job_id: expired.id }),
       ],
     });
     const media = await listStoryCharacterMedia(STORY);
@@ -371,13 +396,14 @@ describe("listStoryCharacterMedia", () => {
     expect(mara.references[0]).toEqual({
       id: "00000000-0000-4000-8000-a00000000003",
       characterId: MARA,
-      jobId: null,
+      jobId: third.id,
       mime: "image/png",
       width: 768,
       height: 1376,
       createdAt: at(3),
     });
-    // The running job is the newest; succeeded + running count, failed and cancelled don't.
+    // The running job is the newest; running and succeeded with a ready file count — failed, cancelled and a
+    // succeeded job whose file was deleted don't.
     expect(mara.latestJob).toMatchObject({ characterId: MARA, status: "running", createdAt: at(6) });
     expect(mara.generationsUsed).toBe(3);
     expect(JSON.stringify(mara.latestJob)).not.toMatch(/secret prompt|gemini|request/);
@@ -389,9 +415,11 @@ describe("listStoryCharacterMedia", () => {
 
   it("finds a character's newest failed job even when other characters' failures fill the scan", async () => {
     const floods = Array.from({ length: ENDED_JOBS_SCAN }, (_, index) => job(MARA, "failed", 30 + (index % 20)));
+    const succeeded = job(JONAH, "succeeded", 1);
     const queries = signIn({
       media_characters: [profile(MARA, "Mara"), profile(JONAH, "Jonah")],
-      media_jobs: [...floods, job(JONAH, "succeeded", 1), job(JONAH, "failed", 2)],
+      media_jobs: [...floods, succeeded, job(JONAH, "failed", 2)],
+      media_assets: [asset(JONAH, 1, { job_id: succeeded.id })],
     });
     const media = await listStoryCharacterMedia(STORY);
 
@@ -556,6 +584,11 @@ describe("listVersionShots", () => {
   });
 
   it("maps each shot with its characters, keyframes, takes, newest job per kind and counted generations", async () => {
+    const keyframe1 = shotJob(SHOT_B, "keyframe", "succeeded", 1);
+    const keyframe3 = shotJob(SHOT_B, "keyframe", "succeeded", 3);
+    const clip4 = shotJob(SHOT_B, "video_clip", "succeeded", 4);
+    // Succeeded, but retention deleted its file: no longer counted (P1.4 review).
+    const expiredClip = shotJob(SHOT_B, "video_clip", "succeeded", 0);
     signIn({
       media_shots: [
         shot(SHOT_C, 2, 0),
@@ -567,19 +600,21 @@ describe("listVersionShots", () => {
         { shot_id: SHOT_B, character_id: MARA, user_id: USER },
       ],
       media_jobs: [
-        shotJob(SHOT_B, "keyframe", "succeeded", 1),
+        keyframe1,
         shotJob(SHOT_B, "keyframe", "failed", 2),
-        shotJob(SHOT_B, "keyframe", "succeeded", 3),
-        shotJob(SHOT_B, "video_clip", "succeeded", 4),
+        keyframe3,
+        clip4,
         shotJob(SHOT_B, "video_clip", "provider_processing", 6, { submitted_at: at(6) }),
         shotJob(SHOT_C, "keyframe", "cancelled", 5),
         job(MARA, "running", 7),
+        expiredClip,
       ],
       media_assets: [
-        shotAsset(SHOT_B, "keyframe", 1, { id: "00000000-0000-4000-8000-a00000000k01" }),
-        shotAsset(SHOT_B, "keyframe", 3, { id: "00000000-0000-4000-8000-a00000000k03", mime: "image/png" }),
+        shotAsset(SHOT_B, "keyframe", 1, { id: "00000000-0000-4000-8000-a00000000k01", job_id: keyframe1.id }),
+        shotAsset(SHOT_B, "keyframe", 3, { id: "00000000-0000-4000-8000-a00000000k03", mime: "image/png", job_id: keyframe3.id }),
         shotAsset(SHOT_B, "keyframe", 4, { id: "00000000-0000-4000-8000-a00000000k04", status: "deleted" }),
-        shotAsset(SHOT_B, "video_clip", 4, { id: "00000000-0000-4000-8000-a00000000v04", has_audio: false }),
+        shotAsset(SHOT_B, "video_clip", 4, { id: "00000000-0000-4000-8000-a00000000v04", has_audio: false, job_id: clip4.id }),
+        shotAsset(SHOT_B, "video_clip", 0, { id: "00000000-0000-4000-8000-a00000000v00", status: "deleted", job_id: expiredClip.id }),
         shotAsset(SHOT_B, "video_clip", 5, { id: "00000000-0000-4000-8000-a00000000v05", mime: "image/png" }),
         shotAsset(SHOT_B, "keyframe", 6, { id: "00000000-0000-4000-8000-a00000000k06", mime: "video/mp4" }),
         asset(MARA, 2),
@@ -615,7 +650,7 @@ describe("listVersionShots", () => {
     expect(b.keyframes[0]).toEqual({
       id: "00000000-0000-4000-8000-a00000000k03",
       shotId: SHOT_B,
-      jobId: null,
+      jobId: keyframe3.id,
       mime: "image/png",
       width: 768,
       height: 1376,
@@ -625,7 +660,7 @@ describe("listVersionShots", () => {
       {
         id: "00000000-0000-4000-8000-a00000000v04",
         shotId: SHOT_B,
-        jobId: null,
+        jobId: clip4.id,
         mime: "video/mp4",
         width: 720,
         height: 1280,
@@ -637,7 +672,8 @@ describe("listVersionShots", () => {
     ]);
     expect(b.keyframeJob).toMatchObject({ kind: "keyframe", status: "succeeded", createdAt: at(3), shotId: SHOT_B });
     expect(b.clipJob).toMatchObject({ kind: "video_clip", status: "provider_processing", submittedAt: at(6) });
-    // Succeeded and active count; failed and cancelled don't.
+    // Active jobs and succeeded ones with a ready file count; failed, cancelled and a succeeded job whose file was
+    // deleted don't.
     expect(b.keyframesUsed).toBe(2);
     expect(b.clipsUsed).toBe(2);
     expect(b.hasJobs).toBe(true);
@@ -650,17 +686,13 @@ describe("listVersionShots", () => {
 
   it("finds a shot's newest failed job even when other shots' failures fill the scan, looking up only what it missed", async () => {
     const floods = Array.from({ length: SHOT_ENDED_JOBS_SCAN }, (_, index) => shotJob(SHOT_A, "keyframe", "failed", 30 + (index % 20)));
+    const keyframe = shotJob(SHOT_B, "keyframe", "succeeded", 1);
+    const clip = shotJob(SHOT_B, "video_clip", "succeeded", 1);
     const queries = signIn({
       media_shots: [shot(SHOT_A, 1, 0), shot(SHOT_B, 1, 1), shot(SHOT_C, 2, 0)],
       media_shot_characters: [],
-      media_jobs: [
-        ...floods,
-        shotJob(SHOT_B, "keyframe", "succeeded", 1),
-        shotJob(SHOT_B, "video_clip", "succeeded", 1),
-        shotJob(SHOT_B, "video_clip", "failed", 2),
-        shotJob(SHOT_C, "keyframe", "queued", 3),
-      ],
-      media_assets: [],
+      media_jobs: [...floods, keyframe, clip, shotJob(SHOT_B, "video_clip", "failed", 2), shotJob(SHOT_C, "keyframe", "queued", 3)],
+      media_assets: [shotAsset(SHOT_B, "keyframe", 1, { job_id: keyframe.id }), shotAsset(SHOT_B, "video_clip", 1, { job_id: clip.id })],
     });
     const media = await listVersionShots(VERSION);
 
@@ -744,5 +776,337 @@ describe("hasActiveMediaJob", () => {
     signIn({ media_jobs: [] }, () => true);
     await expect(hasActiveMediaJob()).rejects.toBeInstanceOf(AppError);
     expect(mocks.logger.error).toHaveBeenCalledWith("media.active_jobs_failed", expect.objectContaining({ userId: USER }));
+  });
+});
+
+// ---------------------------------------------------------------- project overview (P1.4)
+
+const PROJECT = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+const OTHER_PROJECT = "2a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+const STORY_2 = "7c3a1b2d-7e8f-4a9b-8c1d-2e3f4a5b6c7d";
+/** A story of another project of the user's, with media of its own. */
+const ELSEWHERE_STORY = "8c3a1b2d-7e8f-4a9b-8c1d-2e3f4a5b6c7d";
+const ELSEWHERE_CHARACTER = "00000000-0000-4000-8000-0000000000cf";
+const EPISODE_1 = "00000000-0000-4000-8000-0000000000e1";
+const EPISODE_2 = "00000000-0000-4000-8000-0000000000e2";
+
+function storyRow(id: string, minute: number, extra: Row = {}): Row {
+  return {
+    id,
+    user_id: USER,
+    project_id: PROJECT,
+    title: `Story ${id.slice(0, 4)}`,
+    premise: "secret premise",
+    request_id: "11111111-1111-4111-8111-111111111111",
+    created_at: at(minute),
+    ...extra,
+  };
+}
+
+function episodeRow(id: string, storyId: string, number: number, currentVersionId: string | null): Row {
+  return { id, user_id: USER, story_id: storyId, episode_number: number, current_version_id: currentVersionId };
+}
+
+function versionRow(id: string, episodeId: string, number: number): Row {
+  return { id, user_id: USER, episode_id: episodeId, version_number: number, kind: "episode", content: { secret: true }, script_text: "secret script" };
+}
+
+/** Tables of a project with two stories with media (newest first: STORY_2, STORY) and one without. */
+function projectTables(): Record<string, Row[]> {
+  const approved = asset(MARA, 3, { id: "00000000-0000-4000-8000-a000000000a1" });
+  const keyframe = shotAsset(SHOT_A, "keyframe", 4, { id: "00000000-0000-4000-8000-a000000000b1" });
+  const take = shotAsset(SHOT_A, "video_clip", 6, { id: "00000000-0000-4000-8000-a000000000c1", duration_ms: 5_040 });
+  return {
+    stories: [
+      storyRow(STORY, 0),
+      storyRow(STORY_2, 5, { title: "The Second Story" }),
+      storyRow(OTHER_STORY, 9, { title: "No media here" }),
+      storyRow(ELSEWHERE_STORY, 9, { project_id: OTHER_PROJECT }),
+    ],
+    media_characters: [
+      profile(MARA, "Mara", { approved_asset_id: approved.id }),
+      profile(JONAH, "Jonah", { created_at: at(1) }),
+      profile("00000000-0000-4000-8000-0000000000c9", "Wynn", { story_id: STORY_2 }),
+      profile(ELSEWHERE_CHARACTER, "Elsewhere", { story_id: ELSEWHERE_STORY }),
+    ],
+    media_shots: [
+      shot(SHOT_B, 2, 0, { created_at: at(1), episode_id: EPISODE_1, keyframe_asset_id: null }),
+      shot(SHOT_A, 1, 0, { episode_id: EPISODE_1, keyframe_asset_id: keyframe.id, selected_take_asset_id: take.id }),
+      shot(SHOT_C, 1, 0, { episode_id: EPISODE_2, episode_version_id: OTHER_VERSION }),
+    ],
+    episodes: [episodeRow(EPISODE_1, STORY, 1, VERSION), episodeRow(EPISODE_2, STORY, 2, "9a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d")],
+    episode_versions: [versionRow(VERSION, EPISODE_1, 3), versionRow(OTHER_VERSION, EPISODE_2, 1)],
+    media_assets: [
+      approved,
+      asset(MARA, 2),
+      asset(JONAH, 2, { status: "deleted" }),
+      keyframe,
+      take,
+      shotAsset(SHOT_A, "video_clip", 5),
+      shotAsset(SHOT_B, "keyframe", 5),
+    ],
+    media_jobs: [
+      job(MARA, "succeeded", 2),
+      job(MARA, "failed", 1),
+      job(JONAH, "queued", 7),
+      job(JONAH, "failed", 3, { credits_refunded: false }),
+      shotJob(SHOT_A, "keyframe", "succeeded", 4),
+      shotJob(SHOT_A, "video_clip", "failed", 8, { error_code: "PROVIDER_FAILED", error_retryable: false }),
+      shotJob(SHOT_A, "video_clip", "succeeded", 6),
+      shotJob(SHOT_B, "keyframe", "running", 9),
+      shotJob(SHOT_C, "video_clip", "cancelled", 2),
+      // Another project's: never counted here.
+      job(ELSEWHERE_CHARACTER, "failed", 1),
+      job(ELSEWHERE_CHARACTER, "queued", 2),
+    ],
+  };
+}
+
+describe("listProjectMedia", () => {
+  it("returns an empty overview for an invalid project id, without a query", async () => {
+    const overview = await listProjectMedia("not-a-uuid");
+    expect(overview.stories).toEqual([]);
+    expect(overview.limited).toEqual({ stories: false, characters: false, shots: false, details: false });
+    expect(mocks.requireUser).not.toHaveBeenCalled();
+  });
+
+  it("stops after the stories when the project has none", async () => {
+    const queries = signIn({ stories: [storyRow(STORY, 0, { project_id: OTHER_PROJECT })] });
+    expect((await listProjectMedia(PROJECT)).stories).toEqual([]);
+    expect(queries.map((query) => query.table)).toEqual(["stories"]);
+  });
+
+  it("stops after the profiles and shots when none of the project's stories has media", async () => {
+    const queries = signIn({ stories: [storyRow(STORY, 0)], media_characters: [profile(MARA, "Mara", { story_id: OTHER_STORY })], media_shots: [] });
+    const overview = await listProjectMedia(PROJECT);
+    expect(overview.stories).toEqual([]);
+    expect(overview.totals.characters).toBe(0);
+    expect(queries.map((query) => query.table)).toEqual(["stories", "media_characters", "media_shots"]);
+  });
+
+  it("selects only columns granted to authenticated — never storage paths, checksums, providers, costs, inputs, task ids or scripts", async () => {
+    const queries = signIn(projectTables());
+    const overview = await listProjectMedia(PROJECT);
+
+    expect(new Set(queries.map((query) => query.table))).toEqual(
+      new Set(["stories", "media_characters", "media_shots", "media_assets", "media_jobs", "episodes", "episode_versions"]),
+    );
+    expectGrantedOnly(queries);
+    for (const query of queries) {
+      expect(query.columns, query.table).not.toMatch(/\b(content|script_text|premise|brief|request_id|input)\b/);
+    }
+    expect(JSON.stringify(overview)).not.toMatch(/secret|u\/s\/|kling|gemini|11111111-1111/);
+  });
+
+  it("scopes every query to the session's user and the project's stories, bounds it and never serves a memoized read", async () => {
+    const queries = signIn(projectTables());
+    await listProjectMedia(PROJECT);
+
+    for (const query of queries) {
+      expect(query.eq, query.table).toContainEqual(["user_id", USER]);
+      expect(query.signal, query.table).toBe(true);
+      // A count reads no rows; every row read is bounded.
+      if (!query.head) expect(query.limit, query.table).not.toBeNull();
+      expect(query.limit ?? 0, query.table).toBeLessThanOrEqual(1000);
+      // In-lists stay short (request URLs).
+      for (const [, values] of query.in) expect(values.length, query.table).toBeLessThanOrEqual(100);
+    }
+    const stories = queries.find((query) => query.table === "stories");
+    expect(stories?.eq).toContainEqual(["project_id", PROJECT]);
+    expect(stories?.limit).toBe(PROJECT_MEDIA_STORY_SCAN + 1);
+    expect(stories?.order[0]).toEqual(["created_at", false]);
+    const scanned = [OTHER_STORY, STORY_2, STORY];
+    for (const table of ["media_characters", "media_shots"]) {
+      const query = queries.find((candidate) => candidate.table === table);
+      expect(query?.in, table).toContainEqual(["story_id", scanned]);
+    }
+    expect(queries.find((query) => query.table === "media_characters")?.limit).toBe(PROJECT_MEDIA_CHARACTERS + 1);
+    expect(queries.find((query) => query.table === "media_shots")?.limit).toBe(PROJECT_MEDIA_SHOTS + 1);
+    const characterIds = [MARA, JONAH, "00000000-0000-4000-8000-0000000000c9"];
+    const shotIds = [SHOT_A, SHOT_B, SHOT_C];
+    for (const query of queries.filter((candidate) => candidate.table === "media_jobs" || candidate.table === "media_assets")) {
+      const subject = query.in.find(([column]) => column === "character_id" || column === "shot_id");
+      expect(subject, query.table).toBeDefined();
+      expect([...(subject?.[1] ?? [])].sort(), query.table).toEqual([...(subject?.[0] === "character_id" ? characterIds : shotIds)].sort());
+    }
+    for (const query of queries.filter((candidate) => candidate.table === "media_assets")) {
+      expect(query.eq, "assets").toContainEqual(["status", "ready"]);
+    }
+    expect(queries.find((query) => query.table === "episodes")?.in).toContainEqual(["id", [EPISODE_1, EPISODE_2]]);
+    expect(queries.find((query) => query.table === "episode_versions")?.in).toContainEqual(["id", [VERSION, OTHER_VERSION]]);
+    // Only the overview's own characters' and shots' jobs are counted.
+    const counts = queries.filter((query) => query.head);
+    expect(counts).toHaveLength(4);
+    for (const query of counts) expect(query.table).toBe("media_jobs");
+  });
+
+  it("lists the stories with media newest first, with characters and shots grouped by episode and pinned version", async () => {
+    signIn(projectTables());
+    const overview = await listProjectMedia(PROJECT);
+
+    // The story without media isn't listed; another project's never is (not even its media).
+    expect(overview.stories.map((story) => [story.id, story.title])).toEqual([
+      [STORY_2, "The Second Story"],
+      [STORY, `Story ${STORY.slice(0, 4)}`],
+    ]);
+    const [second, first] = overview.stories;
+    expect(second.characters.map((character) => character.displayName)).toEqual(["Wynn"]);
+    expect(second.shotGroups).toEqual([]);
+
+    // Characters oldest first: the approved reference (a ready image of its own), candidates, newest job.
+    const [mara, jonah] = first.characters;
+    expect(mara).toMatchObject({ id: MARA, displayName: "Mara", referenceCount: 2 });
+    expect(mara.approvedReference?.id).toBe("00000000-0000-4000-8000-a000000000a1");
+    expect(mara.latestJob?.status).toBe("succeeded");
+    // A deleted image is no candidate; the active job is the newest.
+    expect(jonah).toMatchObject({ id: JONAH, approvedReference: null, referenceCount: 0 });
+    expect(jonah.latestJob?.status).toBe("queued");
+
+    // Shots by episode then version, each group's shots by scene then position.
+    expect(first.shotGroups.map((group) => [group.episodeNumber, group.versionNumber, group.current])).toEqual([
+      [1, 3, true],
+      [2, 1, false],
+    ]);
+    const [episodeOne, episodeTwo] = first.shotGroups;
+    expect(episodeOne.episodeVersionId).toBe(VERSION);
+    expect(episodeOne.shots.map((entry) => entry.shot.id)).toEqual([SHOT_A, SHOT_B]);
+    const [a, b] = episodeOne.shots;
+    expect(a.approvedKeyframe?.id).toBe("00000000-0000-4000-8000-a000000000b1");
+    expect(a.selectedTake).toMatchObject({ id: "00000000-0000-4000-8000-a000000000c1", durationMs: 5_040, mime: "video/mp4" });
+    expect(a.takeCount).toBe(2);
+    expect(a.keyframeJob?.status).toBe("succeeded");
+    // The newest clip job (failed after a success), with its refund state.
+    expect(a.clipJob).toMatchObject({ status: "failed", errorCode: "PROVIDER_FAILED", creditsRefunded: true });
+    expect(b).toMatchObject({ approvedKeyframe: null, selectedTake: null, takeCount: 0, clipJob: null });
+    expect(b.keyframeJob?.status).toBe("running");
+    expect(episodeTwo.shots[0].clipJob?.status).toBe("cancelled");
+  });
+
+  it("counts what it shows: approved references, shots, ready clips, running jobs, and every failed and refunded job", async () => {
+    signIn(projectTables());
+    const { totals, limited } = await listProjectMedia(PROJECT);
+    expect(totals).toEqual({
+      characters: 3,
+      referencesApproved: 1,
+      shots: 3,
+      clipsReady: 2,
+      // Jonah's queued reference, shot B's running keyframe.
+      jobsRunning: 2,
+      // Mara's and Jonah's failed references and shot A's failed clip — not only the newest per subject.
+      jobsFailed: 3,
+      // Mara's failed reference, shot A's failed clip, shot C's cancelled clip (Jonah's failure isn't refunded yet).
+      jobsRefunded: 3,
+    });
+    expect(limited).toEqual({ stories: false, characters: false, shots: false, details: false });
+  });
+
+  it("never shows a pointer as approved unless it is a ready image of that character or shot", async () => {
+    const tables = projectTables();
+    const elsewhere = asset(JONAH, 4, { id: "00000000-0000-4000-8000-a000000000d1" });
+    tables.media_assets.push(elsewhere, shotAsset(SHOT_C, "keyframe", 5, { id: "00000000-0000-4000-8000-a000000000d2", status: "deleted" }));
+    // Mara → Jonah's image; shot B → shot A's keyframe and take; shot C → its own deleted keyframe.
+    tables.media_characters[0].approved_asset_id = elsewhere.id;
+    tables.media_shots[0].keyframe_asset_id = "00000000-0000-4000-8000-a000000000b1";
+    tables.media_shots[0].selected_take_asset_id = "00000000-0000-4000-8000-a000000000c1";
+    tables.media_shots[2].keyframe_asset_id = "00000000-0000-4000-8000-a000000000d2";
+    signIn(tables);
+    const [, first] = (await listProjectMedia(PROJECT)).stories;
+    expect(first.characters[0].approvedReference).toBeNull();
+    const shotB = first.shotGroups[0].shots.find((entry) => entry.shot.id === SHOT_B);
+    expect(shotB?.approvedKeyframe).toBeNull();
+    expect(shotB?.selectedTake).toBeNull();
+    expect(first.shotGroups[1].shots[0].approvedKeyframe).toBeNull();
+    // Shot A keeps its own.
+    expect(first.shotGroups[0].shots[0].approvedKeyframe?.id).toBe("00000000-0000-4000-8000-a000000000b1");
+  });
+
+  it("shows at most PROJECT_MEDIA_STORIES stories with media and says so; more stories than it checks are said too", async () => {
+    const many = Array.from({ length: PROJECT_MEDIA_STORIES + 2 }, (_, index) =>
+      storyRow(`5c3a1b2d-7e8f-4a9b-8c1d-${String(index).padStart(12, "0")}`, index),
+    );
+    const profiles = many.map((story, index) =>
+      profile(`00000000-0000-4000-8000-1${String(index).padStart(11, "0")}`, `Name ${index}`, { story_id: story.id }),
+    );
+    signIn({ stories: many, media_characters: profiles, media_shots: [] });
+    const overview = await listProjectMedia(PROJECT);
+    expect(overview.stories).toHaveLength(PROJECT_MEDIA_STORIES);
+    // Newest first.
+    expect(overview.stories[0].id).toBe(many[many.length - 1].id);
+    expect(overview.limited.stories).toBe(true);
+    expect(overview.totals.characters).toBe(PROJECT_MEDIA_STORIES);
+    expect(overview.bounds).toEqual({ storyScan: PROJECT_MEDIA_STORY_SCAN, stories: PROJECT_MEDIA_STORIES, characters: PROJECT_MEDIA_CHARACTERS, shots: PROJECT_MEDIA_SHOTS });
+
+    const scan = Array.from({ length: PROJECT_MEDIA_STORY_SCAN + 1 }, (_, index) =>
+      storyRow(`6c3a1b2d-7e8f-4a9b-8c1d-${String(index).padStart(12, "0")}`, index),
+    );
+    const queries = signIn({ stories: scan, media_characters: [profile(MARA, "Mara", { story_id: scan[PROJECT_MEDIA_STORY_SCAN].id })], media_shots: [] });
+    const scanned = await listProjectMedia(PROJECT);
+    expect(scanned.limited.stories).toBe(true);
+    expect(scanned.stories).toHaveLength(1);
+    expect(queries.find((query) => query.table === "media_characters")?.in[0][1]).toHaveLength(PROJECT_MEDIA_STORY_SCAN);
+  });
+
+  it("reads the newest PROJECT_MEDIA_CHARACTERS characters and PROJECT_MEDIA_SHOTS shots and says so", async () => {
+    const characterId = (index: number) => `00000000-0000-4000-8000-1${String(index).padStart(11, "0")}`;
+    const shotId = (index: number) => `00000000-0000-4000-8000-2${String(index).padStart(11, "0")}`;
+    const profiles = Array.from({ length: PROJECT_MEDIA_CHARACTERS + 1 }, (_, index) =>
+      profile(characterId(index), `Name ${index}`, { created_at: at(index) }),
+    );
+    const shots = Array.from({ length: PROJECT_MEDIA_SHOTS + 1 }, (_, index) =>
+      shot(shotId(index), 1, index, { episode_id: EPISODE_1, created_at: at(index) }),
+    );
+    const queries = signIn({
+      stories: [storyRow(STORY, 0)],
+      media_characters: profiles,
+      media_shots: shots,
+      episodes: [episodeRow(EPISODE_1, STORY, 1, VERSION)],
+      episode_versions: [versionRow(VERSION, EPISODE_1, 1)],
+    });
+    const overview = await listProjectMedia(PROJECT);
+    expect(overview.limited).toMatchObject({ characters: true, shots: true });
+    expect(overview.totals.characters).toBe(PROJECT_MEDIA_CHARACTERS);
+    expect(overview.totals.shots).toBe(PROJECT_MEDIA_SHOTS);
+    // The oldest is left out; the rest are listed oldest first (characters) and by scene and position (shots).
+    const [story] = overview.stories;
+    expect(story.characters.map((character) => character.id)).toEqual(Array.from({ length: PROJECT_MEDIA_CHARACTERS }, (_, index) => characterId(index + 1)));
+    expect(story.shotGroups[0].shots.map((entry) => entry.shot.id)).toEqual(Array.from({ length: PROJECT_MEDIA_SHOTS }, (_, index) => shotId(index + 1)));
+    for (const table of ["media_characters", "media_shots"]) {
+      expect(queries.find((query) => query.table === table)?.order[0], table).toEqual(["created_at", false]);
+    }
+    for (const query of queries.filter((candidate) => candidate.table === "media_jobs" || candidate.table === "media_assets")) {
+      for (const [, values] of query.in) expect(values.length).toBeLessThanOrEqual(100);
+    }
+  });
+
+  it("flags a subject whose newest job the full scan of finished jobs may have missed — but an active job is always the newest", async () => {
+    const tables = projectTables();
+    const floods = Array.from({ length: PROJECT_MEDIA_JOB_SCAN }, (_, index) => job(MARA, "failed", 30 + (index % 29)));
+    tables.media_jobs = [...floods, job(JONAH, "queued", 1)];
+    signIn(tables);
+    const overview = await listProjectMedia(PROJECT);
+    const [second, first] = overview.stories;
+    expect(first.characters[1].latestJob?.status).toBe("queued");
+    // Wynn has no job in the full scan: maybe an older one.
+    expect(second.characters[0].latestJob).toBeNull();
+    expect(overview.limited.details).toBe(true);
+
+    // The same scan not full: nothing missed.
+    tables.media_jobs = [job(MARA, "failed", 3), job(JONAH, "queued", 1)];
+    signIn(tables);
+    expect((await listProjectMedia(PROJECT)).limited.details).toBe(false);
+  });
+
+  it("throws the generic database error when a read fails, and logs the operation", async () => {
+    signIn(projectTables(), (query) => query.table === "stories");
+    await expect(listProjectMedia(PROJECT)).rejects.toBeInstanceOf(AppError);
+    expect(mocks.logger.error).toHaveBeenCalledWith("media.project_stories_failed", expect.objectContaining({ userId: USER, projectId: PROJECT }));
+
+    for (const failing of ["media_shots", "episode_versions"]) {
+      signIn(projectTables(), (query) => query.table === failing);
+      await expect(listProjectMedia(PROJECT), failing).rejects.toBeInstanceOf(AppError);
+    }
+    signIn(projectTables(), (query) => query.head);
+    await expect(listProjectMedia(PROJECT)).rejects.toBeInstanceOf(AppError);
+    expect(mocks.logger.error).toHaveBeenCalledWith("media.project_job_counts_failed", expect.objectContaining({ projectId: PROJECT }));
   });
 });

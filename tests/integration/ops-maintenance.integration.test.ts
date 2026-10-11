@@ -7,7 +7,12 @@
  * whose refund didn't go through; one sweep fails and refunds each exactly
  * once, and a second sweep changes nothing. Media jobs (M11) are settled the
  * same way, database-only: claims a start request left behind and refunds
- * that didn't go through — never a job the media worker holds.
+ * that didn't go through — never a job the media worker holds — and the
+ * per-job cost view (ops_media_job_costs) shows each job's charge and refund
+ * as the ledger has them. Media retention (P1.4) is off unless the Product
+ * Owner sets days: the sweep reports it "skipped" and leaves even old files
+ * alone (the retention rules themselves are tested in the media suite,
+ * tests/integration/media.integration.test.ts, and scripts/db/media-test.sql).
  *
  * The sweep is limited to this test's users (the lookup is filtered), so it
  * never settles other rows of the local database.
@@ -17,7 +22,7 @@
 import { randomUUID } from "node:crypto";
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AI_OPERATIONS } from "@/lib/ai/operations";
 import { deductCredits, getBalance, initializeCredits } from "@/lib/credits/service";
@@ -50,6 +55,16 @@ describe.skipIf(!runnable)("maintenance sweep integration (local Supabase)", () 
 
   beforeAll(() => {
     admin = createClient<Database>(url!, serviceKey!, { auth: { persistSession: false, autoRefreshToken: false } });
+  });
+
+  // Retention stays off here whatever .env.local says: with days set it would act on the whole local database.
+  beforeEach(() => {
+    vi.stubEnv("MEDIA_RETENTION_UNAPPROVED_DAYS", "");
+    vi.stubEnv("MEDIA_RETENTION_APPROVED_DAYS", "");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   afterAll(async () => {
@@ -366,6 +381,23 @@ describe.skipIf(!runnable)("maintenance sweep integration (local Supabase)", () 
     expect(await ledgerFor(userId, `media_job:${queued}`)).toEqual([{ type: "generation", amount: -COST }]);
     expect((await getBalance(userId))?.balance).toBe(startBalance! - 2 * COST);
 
+    // The per-job reconciliation view shows what the ledger has for each job (not the job's flag alone).
+    const { data: costs, error: costsError } = await admin
+      .from("ops_media_job_costs")
+      .select("job_id, status, price_credits, credits_charged, credits_refunded, refund_recorded, estimate_usd_micros")
+      .eq("user_id", userId);
+    expect(costsError).toBeNull();
+    const costOf = new Map((costs ?? []).map((row) => [row.job_id, row]));
+    expect(costOf.size).toBe(6);
+    for (const jobId of [chargedClaim, failed, cancelled]) {
+      expect(costOf.get(jobId), jobId).toMatchObject({ price_credits: COST, credits_charged: COST, credits_refunded: COST, refund_recorded: true });
+    }
+    expect(costOf.get(unchargedClaim)).toMatchObject({ credits_charged: 0, credits_refunded: 0, refund_recorded: true });
+    for (const jobId of [recentClaim, queued]) {
+      expect(costOf.get(jobId), jobId).toMatchObject({ credits_charged: COST, credits_refunded: 0, refund_recorded: false });
+    }
+    expect(costOf.get(queued)).toMatchObject({ status: "queued", estimate_usd_micros: 33_600 });
+
     // ----------------------------------------------------------- second sweep
     const second = await runMaintenance(sweepDeps(), LIMITS);
 
@@ -373,5 +405,70 @@ describe.skipIf(!runnable)("maintenance sweep integration (local Supabase)", () 
     expect(second.settlement).toMatchObject({ users: 0, remainingUsers: 0 });
     for (const jobId of [chargedClaim, failed, cancelled]) expect(await ledgerFor(userId, `media_job:${jobId}`)).toHaveLength(2);
     expect((await getBalance(userId))?.balance).toBe(startBalance! - 2 * COST);
+  });
+
+  it("leaves media files alone while retention is off (the default) and reports the step skipped", async () => {
+    const userId = await createUser();
+    const story = await single(
+      admin
+        .from("stories")
+        .insert({
+          user_id: userId,
+          request_id: randomUUID(),
+          title: "Ops sweep retention",
+          premise: "A courier finds a letter that rewrites her past.",
+          episode_count: 5,
+          episode_length_seconds: 60,
+        })
+        .select("id")
+        .single(),
+    );
+    const character = await single(
+      admin.from("media_characters").insert({ user_id: userId, story_id: story.id, display_name: "Mara Quinn" }).select("id").single(),
+    );
+    // Years old, but younger than the longest rule (3650 days): a parallel retention test with that rule never takes it.
+    const createdAt = new Date(Date.now() - 3_000 * 86_400_000).toISOString();
+    const asset = await single(
+      admin
+        .from("media_assets")
+        .insert({
+          user_id: userId,
+          story_id: story.id,
+          kind: "character_reference",
+          character_id: character.id,
+          bucket: "media",
+          path: `ops-itest/${randomUUID()}.png`,
+          mime: "image/png",
+          byte_size: 100,
+          width: 768,
+          height: 1376,
+          sha256: "a".repeat(64),
+          created_at: createdAt,
+        })
+        .select("id, path")
+        .single(),
+    );
+    const ledger = async () =>
+      (await admin.from("credit_transactions").select("type, amount, reference_id").eq("user_id", userId).order("seq")).data;
+    const ledgerBefore = await ledger();
+    expect(ledgerBefore?.length).toBeGreaterThan(0); // the signup grant
+
+    const summary = await runMaintenance(sweepDeps(), LIMITS);
+
+    expect(summary.ok).toBe(true);
+    expect(summary.mediaRetention).toEqual({
+      status: "skipped",
+      unapprovedDays: null,
+      approvedDays: null,
+      unapproved: null,
+      approved: null,
+      more: false,
+    });
+    expect(await single(admin.from("media_assets").select("status, created_at").eq("id", asset.id).single())).toMatchObject({
+      status: "ready",
+    });
+    const { data: tombstones } = await admin.from("media_storage_tombstones").select("path").eq("path", asset.path);
+    expect(tombstones).toEqual([]);
+    expect(await ledger()).toEqual(ledgerBefore);
   });
 });

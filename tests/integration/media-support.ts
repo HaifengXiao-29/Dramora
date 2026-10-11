@@ -1,5 +1,5 @@
 /**
- * Shared set-up for the media integration tests (M11 P1.1–P1.3): throwaway
+ * Shared set-up for the media integration tests (M11 P1.1–P1.4): throwaway
  * users with credits (and, unless a test says otherwise, a media_access
  * invitation as a video tester), stories and completed script versions
  * written as the text tools would, and a "rig" that wires the REAL media
@@ -284,12 +284,15 @@ export function createFixtures(admin: SupabaseClient<Database>) {
   /**
    * A ready asset with its file in the bucket, written as an approval flow
    * would find it (no producing job). Returns the row and the stored bytes.
+   * `createdAt` backdates the row (retention tests, P1.4: the service role
+   * may set it on insert; the guard keeps it fixed afterwards).
    */
   async function seedAsset(
     user: TestUser,
     subject:
       | { kind: "character_reference"; storyId: string; characterId: string }
       | { kind: "keyframe" | "video_clip"; storyId: string; shotId: string },
+    options: { createdAt?: Date } = {},
   ): Promise<{ asset: MediaAssetRow; bytes: Uint8Array }> {
     const video = subject.kind === "video_clip";
     const bytes = video ? mp4Bytes({ durationMs: 5_000 }) : pngBytes();
@@ -317,6 +320,7 @@ export function createFixtures(admin: SupabaseClient<Database>) {
           video_codec: video ? "avc1" : null,
           has_audio: video ? true : null,
           sha256: sha256(bytes),
+          ...(options.createdAt ? { created_at: options.createdAt.toISOString() } : {}),
         })
         .select("*")
         .single(),
@@ -358,6 +362,27 @@ export function createFixtures(admin: SupabaseClient<Database>) {
       .order("window_start");
     if (error) throw error;
     return data.map((row) => row.count);
+  }
+
+  /** The asset's row as the service role sees it (any status), or null when it is gone. */
+  async function asset(assetId: string): Promise<MediaAssetRow | null> {
+    const { data, error } = await admin.from("media_assets").select("*").eq("id", assetId).maybeSingle();
+    if (error) throw error;
+    return data as MediaAssetRow | null;
+  }
+
+  /** Which of these paths have a storage tombstone (sorted). */
+  async function tombstonedPaths(paths: string[]): Promise<string[]> {
+    const { data, error } = await admin.from("media_storage_tombstones").select("path").eq("bucket", MEDIA_BUCKET).in("path", paths);
+    if (error) throw error;
+    return data.map((row) => row.path).sort();
+  }
+
+  /** Every ledger row of the user (all types), oldest first: retention must never add one. */
+  async function ledgerOf(userId: string): Promise<LedgerRow[]> {
+    const { data, error } = await admin.from("credit_transactions").select("type, amount").eq("user_id", userId).order("seq");
+    if (error) throw error;
+    return data;
   }
 
   /** The character's profile row as the service role sees it. */
@@ -491,6 +516,9 @@ export function createFixtures(admin: SupabaseClient<Database>) {
     shot,
     shotCharactersOf,
     rateLimitUses,
+    asset,
+    tombstonedPaths,
+    ledgerOf,
     character,
     charactersOf,
     mediaLedgerOf,

@@ -474,6 +474,7 @@ begin
   foreach f in array array[
     'public.media_claim_jobs(text, integer, integer, jsonb)',
     'public.media_reserve_spend(uuid, uuid, bigint, bigint, bigint, bigint, bigint)',
+    'public.media_extend_spend(uuid, uuid, bigint, bigint, bigint, bigint, bigint)',
     'public.media_finalize_spend(uuid, bigint, boolean)'
   ] loop
     assert (select prosecdef and proconfig @> array['search_path=""'] from pg_proc where oid = f::regprocedure),
@@ -497,9 +498,14 @@ begin
       raise exception 'FAIL: % finalized media spend', r;
     exception when insufficient_privilege then null;
     end;
+    begin
+      perform public.media_extend_spend(gen_random_uuid(), gen_random_uuid(), 1, 1, 1, 1, 1);
+      raise exception 'FAIL: % extended media spend', r;
+    exception when insufficient_privilege then null;
+    end;
     reset role;
   end loop;
-  raise notice 'PASS API roles cannot call the media RPCs (lease, reserve, finalize)';
+  raise notice 'PASS API roles cannot call the media RPCs (lease, reserve, extend, finalize)';
 end $$;
 
 -- Credit writes still work for the server after the revoke (under

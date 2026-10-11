@@ -44,6 +44,9 @@ import type { ImageProvider, MediaProviders, VideoProvider } from "@/lib/media/p
  *                                   simulators instead, but only on a developer
  *                                   machine (see below); set where they can't run
  *                                   → no provider at all
+ *   MEDIA_RETENTION_UNAPPROVED_DAYS / MEDIA_RETENTION_APPROVED_DAYS
+ *                                   retention (getMediaRetention): off unless set
+ *                                   (7–3650 days; a Product Owner decision)
  *
  * Media is available only when it is enabled, all four caps are valid and a
  * provider is wired in. getMediaProviders() builds the providers from these
@@ -457,6 +460,57 @@ export function isKlingTermsConfirmed(): boolean {
   return false;
 }
 
+/**
+ * Media retention (P1.4; decision record D-18). OFF unless the Product Owner
+ * sets a number of days — no retention policy is approved yet, so nothing is
+ * ever deleted by default:
+ *
+ *   MEDIA_RETENTION_UNAPPROVED_DAYS  files nothing points at (not an approved
+ *                                    reference, keyframe or selected take),
+ *                                    older than this many days
+ *   MEDIA_RETENTION_APPROVED_DAYS    approved references, keyframes and
+ *                                    selected takes older than this many days
+ *
+ * Each an integer MEDIA_RETENTION_MIN_DAYS–MEDIA_RETENTION_MAX_DAYS (plain
+ * digits, trimmed); unset or empty → that rule is off; anything else → off,
+ * logged once (media.config_invalid "invalid_retention_days", names only).
+ * Read by the maintenance sweep's retention step (lib/media/retention.ts);
+ * the database refuses cutoffs younger than 7 days as well.
+ */
+export const MEDIA_RETENTION_MIN_DAYS = 7;
+export const MEDIA_RETENTION_MAX_DAYS = 3_650;
+
+export type MediaRetentionConfig = {
+  /** Days after which unapproved files are deleted; null = the rule is off. */
+  unapprovedDays: number | null;
+  /** Days after which approved files are deleted; null = the rule is off. */
+  approvedDays: number | null;
+};
+
+/** A retention day count: digits only, MEDIA_RETENTION_MIN_DAYS–MAX; null when unset or empty; "invalid" otherwise. */
+export function parseRetentionDays(value: string | null | undefined): number | null | "invalid" {
+  const trimmed = value?.trim() ?? "";
+  if (trimmed === "") return null;
+  if (!/^\d{1,4}$/.test(trimmed)) return "invalid";
+  const days = Number(trimmed);
+  return days >= MEDIA_RETENTION_MIN_DAYS && days <= MEDIA_RETENTION_MAX_DAYS ? days : "invalid";
+}
+
+/** The retention rules (both off unless configured). Never throws. */
+export function getMediaRetention(): MediaRetentionConfig {
+  const unapproved = parseRetentionDays(process.env.MEDIA_RETENTION_UNAPPROVED_DAYS);
+  const approved = parseRetentionDays(process.env.MEDIA_RETENTION_APPROVED_DAYS);
+  const invalid = [
+    ...(unapproved === "invalid" ? ["MEDIA_RETENTION_UNAPPROVED_DAYS"] : []),
+    ...(approved === "invalid" ? ["MEDIA_RETENTION_APPROVED_DAYS"] : []),
+  ];
+  if (invalid.length > 0) warnOnce("invalid_retention_days", invalid);
+  return {
+    unapprovedDays: unapproved === "invalid" ? null : unapproved,
+    approvedDays: approved === "invalid" ? null : approved,
+  };
+}
+
 /** "true" / "false" (case-insensitive), null when unset, "invalid" for anything else (media stays off). */
 export function parseMediaEnabled(value: string | null): boolean | null | "invalid" {
   if (value === null) return null;
@@ -532,7 +586,8 @@ type ConfigWarning =
   | "invalid_kling_webhook_secret"
   | "kling_callback_url_not_public"
   | "invalid_kling_concurrency"
-  | "invalid_kling_terms_flag";
+  | "invalid_kling_terms_flag"
+  | "invalid_retention_days";
 function warnOnce(reason: ConfigWarning, variables: string[]) {
   if (warned.has(reason)) return;
   warned.add(reason);

@@ -530,8 +530,10 @@ describe("HTTP errors (spec §4.2)", () => {
     [501, interactions("unimplemented"), "INVALID_REQUEST", false],
     [503, interactions("service_unavailable"), "UNAVAILABLE", false],
     [504, interactions("deadline_exceeded"), "TIMEOUT", false],
+    // No image: a content outcome the user's text can provoke (one call, counted, never retried).
+    [500, interactions("no_image"), "CONTENT_REJECTED", false],
+    [400, interactions("no_image"), "CONTENT_REJECTED", false],
     // Generation errors that aren't the user's content: bounded automatic retry.
-    [500, interactions("no_image"), "UNAVAILABLE", false],
     [400, interactions("malformed_function_call"), "UNAVAILABLE", false],
     [400, interactions("malformed_tool_call"), "UNAVAILABLE", false],
     [400, interactions("unexpected_tool_call"), "UNAVAILABLE", false],
@@ -641,11 +643,13 @@ describe("refusals in both delivery forms (spec §8.2)", () => {
     expect(logged()).not.toContain("PROMPT-ECHO");
   });
 
-  it("HTTP 200 completed without an image block → UNAVAILABLE (no_image), or CONTENT_REJECTED with a blocked code", async () => {
+  it("HTTP 200 completed without an image block → CONTENT_REJECTED (a soft refusal the user can provoke), never a retried outage", async () => {
     const noImage = completed({ steps: [{ type: "model_output", content: [{ type: "text", text: SECRET_TEXT }] }] });
     const error = await providerError(provider(fakeFetch(() => json(200, noImage)).fetch).generate(request(), signal()));
-    expect(error.code).toBe("UNAVAILABLE");
+    expect(error.code).toBe("CONTENT_REJECTED");
+    expect(error.retryable).toBe(false);
     expect(logger.warn).toHaveBeenCalledWith("media.provider_no_image", expect.objectContaining({ provider: "gemini" }));
+    expect(logger.warn).toHaveBeenCalledWith("media.provider_call", expect.objectContaining({ outcome: "CONTENT_REJECTED", httpStatus: 200 }));
 
     const blocked = completed({ steps: [], errors: [{ code: "image_other" }] });
     expect((await providerError(provider(fakeFetch(() => json(200, blocked)).fetch).generate(request(), signal()))).code).toBe(
@@ -654,8 +658,24 @@ describe("refusals in both delivery forms (spec §8.2)", () => {
     // Only thought images: still no image.
     const thoughtOnly = completed({ steps: [{ type: "thought", summary: [{ type: "image", data: base64(IMAGE) }] }] });
     expect((await providerError(provider(fakeFetch(() => json(200, thoughtOnly)).fetch).generate(request(), signal()))).code).toBe(
-      "UNAVAILABLE",
+      "CONTENT_REJECTED",
     );
+    // No steps at all.
+    expect((await providerError(provider(fakeFetch(() => json(200, completed({ steps: [] }))).fetch).generate(request(), signal()))).code).toBe(
+      "CONTENT_REJECTED",
+    );
+    expect(logged()).not.toContain("PROMPT-ECHO");
+  });
+
+  it("HTTP 200 not completed with a no_image errors[] code → CONTENT_REJECTED; other codes stay UNAVAILABLE", async () => {
+    for (const status of ["failed", "incomplete"]) {
+      const body = { id: "v1_noimg", status, errors: [{ code: "no_image", message: SECRET_TEXT }] };
+      const error = await providerError(provider(fakeFetch(() => json(200, body)).fetch).generate(request(), signal()));
+      expect(error.code, status).toBe("CONTENT_REJECTED");
+      expect(error.providerRequestId).toBe("v1_noimg");
+    }
+    const other = { id: "v1_other", status: "failed", errors: [{ code: "malformed_function_call" }] };
+    expect((await providerError(provider(fakeFetch(() => json(200, other)).fetch).generate(request(), signal()))).code).toBe("UNAVAILABLE");
     expect(logged()).not.toContain("PROMPT-ECHO");
   });
 

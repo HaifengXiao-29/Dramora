@@ -74,9 +74,11 @@ export type CharacterMedia = {
   /** The newest reference job (an active one, when there is one, is always the newest). */
   latestJob: CharacterMediaJob | null;
   /**
-   * Reference jobs that count toward MEDIA_LIMITS.regenerationsPerSubject
-   * (active or succeeded — failed and cancelled ones are refunded and don't
-   * count), as the server counts them before a start.
+   * Generations that count toward MEDIA_LIMITS.regenerationsPerSubject, as
+   * the server counts them before a start (lib/media/repository.ts
+   * countSubjectJobs): active jobs plus the ready files jobs produced, each
+   * job once — failed and cancelled jobs are refunded and don't count, and a
+   * file retention deleted no longer does.
    */
   generationsUsed: number;
 };
@@ -97,7 +99,11 @@ export const ENDED_JOBS_SCAN = 100;
 
 /** Not finished: holds the character's one active slot (lib/media/repository.ts ACTIVE_JOB_STATUSES). */
 const ACTIVE_STATUSES = ["claimed", "queued", "running", "provider_processing", "reconciling"] as const;
-/** What the regeneration limit counts (lib/media/repository.ts countSubjectJobs). */
+/**
+ * Jobs read for the newest job and the regeneration limit: an active one
+ * counts; a succeeded one only through its ready file (lib/media/repository.ts
+ * countSubjectJobs).
+ */
 const COUNTED_STATUSES = [...ACTIVE_STATUSES, "succeeded"] as const;
 const ENDED_STATUSES = ["failed", "cancelled"] as const;
 const IMAGE_MIMES: ReadonlySet<string> = new Set(["image/png", "image/jpeg"]);
@@ -281,8 +287,13 @@ export async function listStoryCharacterMedia(storyId: string): Promise<Characte
     }
   }
 
+  // The regeneration limit, as the server counts it: active jobs and the ready files jobs produced (a job once).
+  const limitJobs = new Map<string, Set<string>>();
+  const count = (characterId: string, jobId: string) => limitJobs.set(characterId, (limitJobs.get(characterId) ?? new Set()).add(jobId));
+
   const references = new Map<string, CharacterReferenceImage[]>();
   for (const row of assets.data as AssetRow[]) {
+    if (row.character_id && row.job_id) count(row.character_id, row.job_id);
     if (!row.character_id || !IMAGE_MIMES.has(row.mime)) continue;
     const list = references.get(row.character_id) ?? [];
     list.push({
@@ -298,20 +309,17 @@ export async function listStoryCharacterMedia(storyId: string): Promise<Characte
   }
 
   const latest = new Map<string, CharacterMediaJob>();
-  const used = new Map<string, number>();
   for (const job of jobs) {
     const current = latest.get(job.characterId);
     if (!current || newer(job, current)) latest.set(job.characterId, job);
-    if ((COUNTED_STATUSES as readonly string[]).includes(job.status)) {
-      used.set(job.characterId, (used.get(job.characterId) ?? 0) + 1);
-    }
+    if ((ACTIVE_STATUSES as readonly string[]).includes(job.status)) count(job.characterId, job.id);
   }
 
   return profiles.map((profile) => ({
     profile,
     references: references.get(profile.id) ?? [],
     latestJob: latest.get(profile.id) ?? null,
-    generationsUsed: used.get(profile.id) ?? 0,
+    generationsUsed: Math.min(MEDIA_LIMITS.regenerationsPerSubject, limitJobs.get(profile.id)?.size ?? 0),
   }));
 }
 
@@ -394,7 +402,11 @@ export type ShotMedia = {
   /** The newest job of each kind (an active one, when there is one, is always the newest). */
   keyframeJob: ShotJob | null;
   clipJob: ShotJob | null;
-  /** Jobs of each kind the regeneration limit counts (active or succeeded), as the server counts them before a start. */
+  /**
+   * Generations of each kind the regeneration limit counts, as the server
+   * counts them before a start: active jobs plus the ready files jobs
+   * produced (a job once; a file retention deleted no longer counts).
+   */
   keyframesUsed: number;
   clipsUsed: number;
   /** Something was ever started for the shot (any job, in any state): it can't be removed any more. */
@@ -636,9 +648,17 @@ export async function listVersionShots(episodeVersionId: string): Promise<ShotMe
 
   for (const row of characters.data as ShotCharacterRow[]) entries.get(row.shot_id)?.characterIds.push(row.character_id);
 
+  // The regeneration limit per shot and kind, as the server counts it: active jobs and the ready files jobs produced (a job once).
+  const limitJobs = new Map<string, Set<string>>();
+  const count = (shotId: string, kind: ShotJobKind, jobId: string) => {
+    const key = pair(shotId, kind);
+    limitJobs.set(key, (limitJobs.get(key) ?? new Set()).add(jobId));
+  };
+
   for (const row of assets.data as ShotAssetRow[]) {
     const entry = row.shot_id ? entries.get(row.shot_id) : undefined;
     if (!entry || !row.shot_id) continue;
+    if (row.job_id && (SHOT_JOB_KINDS as readonly string[]).includes(row.kind)) count(row.shot_id, row.kind as ShotJobKind, row.job_id);
     if (row.kind === "keyframe" && IMAGE_MIMES.has(row.mime)) {
       entry.keyframes.push({
         id: row.id,
@@ -672,13 +692,497 @@ export async function listVersionShots(episodeVersionId: string): Promise<ShotMe
     const latestKey = job.kind === "keyframe" ? "keyframeJob" : "clipJob";
     const current = entry[latestKey];
     if (!current || newer(job, current)) entry[latestKey] = job;
-    if ((COUNTED_STATUSES as readonly string[]).includes(job.status)) {
-      if (job.kind === "keyframe") entry.keyframesUsed += 1;
-      else entry.clipsUsed += 1;
-    }
+    if ((ACTIVE_STATUSES as readonly string[]).includes(job.status)) count(job.shotId, job.kind, job.id);
+  }
+  for (const [id, entry] of entries) {
+    const used = (kind: ShotJobKind) => Math.min(MEDIA_LIMITS.regenerationsPerSubject, limitJobs.get(pair(id, kind))?.size ?? 0);
+    entry.keyframesUsed = used("keyframe");
+    entry.clipsUsed = used("video_clip");
   }
 
   return rows.map((row) => entries.get(row.id) as ShotMedia);
+}
+
+// ---------------------------------------------------------------- project overview (P1.4)
+
+/** A character of the project overview: its name, approved reference, candidate count and newest reference job. */
+export type ProjectMediaCharacter = {
+  id: string;
+  storyId: string;
+  displayName: string;
+  /** The approved reference (a ready image of this character), or null. */
+  approvedReference: CharacterReferenceImage | null;
+  /** Ready reference images (candidates; the approved one among them). */
+  referenceCount: number;
+  /** The newest reference job, or null (none yet, or only older ones than the overview reads: `limited.details`). */
+  latestJob: CharacterMediaJob | null;
+};
+
+/** A shot of the project overview: its direction, approved keyframe, selected take and newest job of each kind. */
+export type ProjectMediaShot = {
+  shot: VersionShot;
+  /** The approved keyframe (a ready image of this shot), or null. */
+  approvedKeyframe: ShotKeyframe | null;
+  /** The selected take (a ready clip of this shot), or null. */
+  selectedTake: ShotClip | null;
+  /** Ready clips of the shot. */
+  takeCount: number;
+  keyframeJob: ShotJob | null;
+  clipJob: ShotJob | null;
+};
+
+/** The shots of one script version (the version they are pinned to), by scene then position. */
+export type ProjectMediaShotGroup = {
+  episodeId: string;
+  episodeNumber: number;
+  episodeVersionId: string;
+  versionNumber: number | null;
+  /** The episode's current version (its page shows it without ?version=). */
+  current: boolean;
+  shots: ProjectMediaShot[];
+};
+
+export type ProjectMediaStory = {
+  id: string;
+  title: string;
+  /** Visual profiles, oldest first (as the story page reads them). */
+  characters: ProjectMediaCharacter[];
+  /** By episode number, then version number. */
+  shotGroups: ProjectMediaShotGroup[];
+};
+
+/** Counts over what the overview shows (the tab says so when anything was left out). */
+export type ProjectMediaTotals = {
+  characters: number;
+  referencesApproved: number;
+  shots: number;
+  clipsReady: number;
+  /** Jobs not finished yet (claimed, queued, running, at the provider or reconciling). */
+  jobsRunning: number;
+  /** Jobs that failed (every one, not only the newest). */
+  jobsFailed: number;
+  /** Jobs whose credits were refunded (failed or cancelled). */
+  jobsRefunded: number;
+};
+
+export type ProjectMediaOverview = {
+  /** The project's stories with media rows (visual profiles or shots), newest first. */
+  stories: ProjectMediaStory[];
+  totals: ProjectMediaTotals;
+  /** What the bounded reads left out — the tab says "showing the first N". */
+  limited: {
+    /** More stories with media than shown, or more stories than the overview checks. */
+    stories: boolean;
+    /** More characters than PROJECT_MEDIA_CHARACTERS (the newest are read). */
+    characters: boolean;
+    /** More shots than PROJECT_MEDIA_SHOTS (the newest are read). */
+    shots: boolean;
+    /** Some older job statuses or files weren't read (very busy characters or shots). */
+    details: boolean;
+  };
+  /** The bounds the reads use (PROJECT_MEDIA_*), for the "showing the first N" copy. */
+  bounds: { storyScan: number; stories: number; characters: number; shots: number };
+};
+
+/** The project's newest stories checked for media (an in-list stays short). */
+export const PROJECT_MEDIA_STORY_SCAN = 100;
+/** Stories with media the overview shows. */
+export const PROJECT_MEDIA_STORIES = 10;
+/** Characters (visual profiles) the overview reads, all its stories together (the newest). */
+export const PROJECT_MEDIA_CHARACTERS = 100;
+/** Shots the overview reads, all its stories together (the newest). */
+export const PROJECT_MEDIA_SHOTS = 100;
+/** Finished jobs (succeeded, failed, cancelled) read per subject type to find each subject's newest one. */
+export const PROJECT_MEDIA_JOB_SCAN = 300;
+
+const projectIdSchema = z.guid();
+
+// Granted to authenticated (stories: *_stories.sql; episodes and versions: *_episodes.sql; media: *_media*.sql).
+const OVERVIEW_STORY_COLUMNS = "id, title, created_at" as const;
+const OVERVIEW_CHARACTER_COLUMNS = "id, story_id, display_name, approved_asset_id, created_at" as const;
+const OVERVIEW_EPISODE_COLUMNS = "id, story_id, episode_number, current_version_id" as const;
+const OVERVIEW_VERSION_COLUMNS = "id, episode_id, version_number" as const;
+const FINISHED_STATUSES = ["succeeded", "failed", "cancelled"] as const;
+
+type OverviewStoryRow = { id: string; title: string; created_at: string };
+type OverviewCharacterRow = { id: string; story_id: string; display_name: string; approved_asset_id: string | null; created_at: string };
+type OverviewEpisodeRow = { id: string; story_id: string; episode_number: number; current_version_id: string | null };
+type OverviewVersionRow = { id: string; episode_id: string; version_number: number | null };
+
+const EMPTY_TOTALS: ProjectMediaTotals = {
+  characters: 0,
+  referencesApproved: 0,
+  shots: 0,
+  clipsReady: 0,
+  jobsRunning: 0,
+  jobsFailed: 0,
+  jobsRefunded: 0,
+};
+
+/** Oldest first: by creation time, then id (the order the shots read uses for equal scene and position). */
+function byCreation(a: { created_at: string; id: string }, b: { created_at: string; id: string }): number {
+  const at = Date.parse(a.created_at);
+  const bt = Date.parse(b.created_at);
+  return at !== bt ? at - bt : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/**
+ * The newest job of each subject from its active job (at most one per kind
+ * and subject: media_jobs_one_active_idx — and always the newest, since
+ * nothing else starts while it runs) and a newest-first scan of finished
+ * jobs. A subject the scan missed while it was full may have an older
+ * finished job: reported as `missed`.
+ */
+function newestJobs<J extends { id: string; createdAt: string }>(
+  keys: readonly string[],
+  keyOf: (job: J) => string,
+  active: readonly J[],
+  finished: readonly J[],
+  scanFull: boolean,
+): { latest: Map<string, J>; missed: boolean } {
+  const latest = new Map<string, J>();
+  for (const job of [...active, ...finished]) {
+    const key = keyOf(job);
+    const current = latest.get(key);
+    if (!current || newer(job, current)) latest.set(key, job);
+  }
+  return { latest, missed: scanFull && keys.some((key) => !latest.has(key)) };
+}
+
+/**
+ * The project's media for its overview tab, through the user's RLS client
+ * (granted columns only — never storage paths, provider, cost or input):
+ * the project's stories that have media rows (visual profiles or shots) —
+ * among its PROJECT_MEDIA_STORY_SCAN newest, at most PROJECT_MEDIA_STORIES of
+ * them, newest first — with their characters (approved reference, candidate
+ * count, newest reference job) and their shots grouped by episode and
+ * pinned script version (approved keyframe, selected take, take count,
+ * newest keyframe and clip job), and totals over what is shown. Every read
+ * is bounded (`limited` says what was left out) and none is memoized. Empty
+ * for an invalid id or a project that isn't the user's. Throws
+ * AppError("DATABASE") on a failed read.
+ */
+export async function listProjectMedia(projectId: string): Promise<ProjectMediaOverview> {
+  const empty = (): ProjectMediaOverview => ({
+    stories: [],
+    totals: { ...EMPTY_TOTALS },
+    limited: { stories: false, characters: false, shots: false, details: false },
+    bounds: { storyScan: PROJECT_MEDIA_STORY_SCAN, stories: PROJECT_MEDIA_STORIES, characters: PROJECT_MEDIA_CHARACTERS, shots: PROJECT_MEDIA_SHOTS },
+  });
+  if (!projectIdSchema.safeParse(projectId).success) return empty();
+  const { supabase, user } = await requireUser();
+  const context = { userId: user.id, projectId };
+
+  const scan = await supabase
+    .from("stories")
+    .select(OVERVIEW_STORY_COLUMNS)
+    .eq("user_id", user.id)
+    .eq("project_id", projectId)
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(PROJECT_MEDIA_STORY_SCAN + 1)
+    .abortSignal(fresh());
+  if (scan.error) throw databaseError("project_stories", scan.error, context);
+  const scanned = (scan.data as OverviewStoryRow[]).slice(0, PROJECT_MEDIA_STORY_SCAN);
+  const overview = empty();
+  overview.limited.stories = (scan.data as OverviewStoryRow[]).length > PROJECT_MEDIA_STORY_SCAN;
+  if (scanned.length === 0) return overview;
+  const scannedIds = scanned.map((story) => story.id);
+
+  // Which stories have media: their visual profiles and shots (bounded: the newest ones, as the stories are shown).
+  const [characterRead, shotRead] = await Promise.all([
+    supabase
+      .from("media_characters")
+      .select(OVERVIEW_CHARACTER_COLUMNS)
+      .eq("user_id", user.id)
+      .in("story_id", scannedIds)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(PROJECT_MEDIA_CHARACTERS + 1)
+      .abortSignal(fresh()),
+    supabase
+      .from("media_shots")
+      .select(SHOT_COLUMNS)
+      .eq("user_id", user.id)
+      .in("story_id", scannedIds)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(PROJECT_MEDIA_SHOTS + 1)
+      .abortSignal(fresh()),
+  ]);
+  if (characterRead.error) throw databaseError("project_characters", characterRead.error, context);
+  if (shotRead.error) throw databaseError("project_shots", shotRead.error, context);
+  const characterRows = characterRead.data as OverviewCharacterRow[];
+  const shotRows = shotRead.data as ShotRow[];
+  overview.limited.characters = characterRows.length > PROJECT_MEDIA_CHARACTERS;
+  overview.limited.shots = shotRows.length > PROJECT_MEDIA_SHOTS;
+
+  // Shown oldest first within a story, as the story page lists them.
+  const readCharacters = characterRows.slice(0, PROJECT_MEDIA_CHARACTERS).sort(byCreation);
+  const readShots = shotRows.slice(0, PROJECT_MEDIA_SHOTS);
+  const withMedia = new Set([...readCharacters, ...readShots].map((row) => row.story_id));
+  const storiesWithMedia = scanned.filter((story) => withMedia.has(story.id));
+  if (storiesWithMedia.length > PROJECT_MEDIA_STORIES) overview.limited.stories = true;
+  const shownStories = storiesWithMedia.slice(0, PROJECT_MEDIA_STORIES);
+  if (shownStories.length === 0) return overview;
+  const shown = new Set(shownStories.map((story) => story.id));
+  const characters = readCharacters.filter((row) => shown.has(row.story_id));
+  const shots = readShots.filter((row) => shown.has(row.story_id));
+  const characterIds = characters.map((row) => row.id);
+  const shotIds = shots.map((row) => row.id);
+  const episodeIds = [...new Set(shots.map((row) => row.episode_id))];
+  const versionIds = [...new Set(shots.map((row) => row.episode_version_id))];
+
+  const none = Promise.resolve({ data: [] as unknown[], error: null, count: 0 });
+  const characterJobsOf = () => supabase.from("media_jobs").select(JOB_COLUMNS).eq("user_id", user.id).eq("kind", "character_reference");
+  const shotJobsOf = () => supabase.from("media_jobs").select(SHOT_JOB_COLUMNS).eq("user_id", user.id).in("kind", [...SHOT_JOB_KINDS]);
+  const countJobs = (column: "character_id" | "shot_id", ids: string[], filter: "failed" | "refunded") => {
+    if (ids.length === 0) return none;
+    const query = supabase.from("media_jobs").select("id", { count: "exact", head: true }).eq("user_id", user.id).in(column, ids);
+    return (filter === "failed" ? query.eq("status", "failed") : query.eq("credits_refunded", true)).abortSignal(fresh());
+  };
+  const characterAssetLimit = characterIds.length * ROWS_PER_CHARACTER;
+  const shotAssetLimit = shotIds.length * SHOT_JOB_KINDS.length * ROWS_PER_SHOT_KIND;
+
+  const [
+    characterAssets,
+    characterActive,
+    characterFinished,
+    shotAssets,
+    shotActive,
+    shotFinished,
+    episodes,
+    versions,
+    characterFailed,
+    characterRefunded,
+    shotFailed,
+    shotRefunded,
+  ] = await Promise.all([
+    characterIds.length === 0
+      ? none
+      : supabase
+          .from("media_assets")
+          .select(ASSET_COLUMNS)
+          .eq("user_id", user.id)
+          .eq("kind", "character_reference")
+          .eq("status", "ready")
+          .in("character_id", characterIds)
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .limit(characterAssetLimit + 1)
+          .abortSignal(fresh()),
+    characterIds.length === 0
+      ? none
+      : characterJobsOf()
+          .in("character_id", characterIds)
+          .in("status", [...ACTIVE_STATUSES])
+          .limit(characterIds.length)
+          .abortSignal(fresh()),
+    characterIds.length === 0
+      ? none
+      : characterJobsOf()
+          .in("character_id", characterIds)
+          .in("status", [...FINISHED_STATUSES])
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .limit(PROJECT_MEDIA_JOB_SCAN)
+          .abortSignal(fresh()),
+    shotIds.length === 0
+      ? none
+      : supabase
+          .from("media_assets")
+          .select(SHOT_ASSET_COLUMNS)
+          .eq("user_id", user.id)
+          .in("kind", [...SHOT_JOB_KINDS])
+          .eq("status", "ready")
+          .in("shot_id", shotIds)
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .limit(shotAssetLimit + 1)
+          .abortSignal(fresh()),
+    shotIds.length === 0
+      ? none
+      : shotJobsOf()
+          .in("shot_id", shotIds)
+          .in("status", [...ACTIVE_STATUSES])
+          .limit(shotIds.length * SHOT_JOB_KINDS.length)
+          .abortSignal(fresh()),
+    shotIds.length === 0
+      ? none
+      : shotJobsOf()
+          .in("shot_id", shotIds)
+          .in("status", [...FINISHED_STATUSES])
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .limit(PROJECT_MEDIA_JOB_SCAN)
+          .abortSignal(fresh()),
+    episodeIds.length === 0
+      ? none
+      : supabase
+          .from("episodes")
+          .select(OVERVIEW_EPISODE_COLUMNS)
+          .eq("user_id", user.id)
+          .in("id", episodeIds)
+          .limit(episodeIds.length)
+          .abortSignal(fresh()),
+    versionIds.length === 0
+      ? none
+      : supabase
+          .from("episode_versions")
+          .select(OVERVIEW_VERSION_COLUMNS)
+          .eq("user_id", user.id)
+          .in("id", versionIds)
+          .limit(versionIds.length)
+          .abortSignal(fresh()),
+    countJobs("character_id", characterIds, "failed"),
+    countJobs("character_id", characterIds, "refunded"),
+    countJobs("shot_id", shotIds, "failed"),
+    countJobs("shot_id", shotIds, "refunded"),
+  ]);
+  const reads: [string, { error: unknown }][] = [
+    ["project_references", characterAssets],
+    ["project_jobs", characterActive],
+    ["project_jobs", characterFinished],
+    ["project_shot_assets", shotAssets],
+    ["project_shot_jobs", shotActive],
+    ["project_shot_jobs", shotFinished],
+    ["project_episodes", episodes],
+    ["project_versions", versions],
+    ["project_job_counts", characterFailed],
+    ["project_job_counts", characterRefunded],
+    ["project_job_counts", shotFailed],
+    ["project_job_counts", shotRefunded],
+  ];
+  for (const [operation, read] of reads) {
+    if (read.error) throw databaseError(operation, read.error, context);
+  }
+
+  // Characters: ready reference images and the newest reference job.
+  const referenceRows = (characterAssets.data as AssetRow[]) ?? [];
+  if (referenceRows.length > characterAssetLimit) overview.limited.details = true;
+  const references = new Map<string, CharacterReferenceImage[]>();
+  for (const row of referenceRows.slice(0, characterAssetLimit)) {
+    if (!row.character_id || !IMAGE_MIMES.has(row.mime)) continue;
+    const list = references.get(row.character_id) ?? [];
+    list.push({ id: row.id, characterId: row.character_id, jobId: row.job_id, mime: row.mime, width: row.width, height: row.height, createdAt: row.created_at });
+    references.set(row.character_id, list);
+  }
+  const characterJobs = (rows: unknown[]) => (rows as JobRow[]).map(toJob).filter((job): job is CharacterMediaJob => job !== null);
+  const characterLatest = newestJobs(
+    characterIds,
+    (job) => job.characterId,
+    characterJobs(characterActive.data ?? []),
+    characterJobs(characterFinished.data ?? []),
+    (characterFinished.data ?? []).length >= PROJECT_MEDIA_JOB_SCAN,
+  );
+  if (characterLatest.missed) overview.limited.details = true;
+
+  // Shots: keyframes, takes and the newest job of each kind.
+  const shotAssetRows = (shotAssets.data as ShotAssetRow[]) ?? [];
+  if (shotAssetRows.length > shotAssetLimit) overview.limited.details = true;
+  const keyframes = new Map<string, ShotKeyframe>();
+  const takes = new Map<string, ShotClip[]>();
+  for (const row of shotAssetRows.slice(0, shotAssetLimit)) {
+    if (!row.shot_id) continue;
+    if (row.kind === "keyframe" && IMAGE_MIMES.has(row.mime)) {
+      keyframes.set(row.id, { id: row.id, shotId: row.shot_id, jobId: row.job_id, mime: row.mime, width: row.width, height: row.height, createdAt: row.created_at });
+    } else if (row.kind === "video_clip" && row.mime === "video/mp4") {
+      const list = takes.get(row.shot_id) ?? [];
+      list.push({
+        id: row.id,
+        shotId: row.shot_id,
+        jobId: row.job_id,
+        mime: row.mime,
+        width: row.width,
+        height: row.height,
+        durationMs: row.duration_ms,
+        hasAudio: row.has_audio,
+        byteSize: row.byte_size,
+        createdAt: row.created_at,
+      });
+      takes.set(row.shot_id, list);
+    }
+  }
+  const shotJobs = (rows: unknown[]) => (rows as ShotJobRow[]).map(toShotJob).filter((job): job is ShotJob => job !== null);
+  const pair = (shotId: string, kind: ShotJobKind) => `${shotId}|${kind}`;
+  const shotLatest = newestJobs(
+    shotIds.flatMap((id) => SHOT_JOB_KINDS.map((kind) => pair(id, kind))),
+    (job) => pair(job.shotId, job.kind),
+    shotJobs(shotActive.data ?? []),
+    shotJobs(shotFinished.data ?? []),
+    (shotFinished.data ?? []).length >= PROJECT_MEDIA_JOB_SCAN,
+  );
+  if (shotLatest.missed) overview.limited.details = true;
+
+  const episodeById = new Map(((episodes.data as OverviewEpisodeRow[]) ?? []).map((row) => [row.id, row]));
+  const versionById = new Map(((versions.data as OverviewVersionRow[]) ?? []).map((row) => [row.id, row]));
+
+  for (const story of shownStories) {
+    const storyCharacters: ProjectMediaCharacter[] = characters
+      .filter((row) => row.story_id === story.id)
+      .map((row) => {
+        const ready = references.get(row.id) ?? [];
+        return {
+          id: row.id,
+          storyId: row.story_id,
+          displayName: row.display_name,
+          approvedReference: ready.find((image) => image.id === row.approved_asset_id) ?? null,
+          referenceCount: ready.length,
+          latestJob: characterLatest.latest.get(row.id) ?? null,
+        };
+      });
+
+    const groups = new Map<string, ProjectMediaShotGroup>();
+    const storyShots = shots
+      .filter((row) => row.story_id === story.id)
+      .sort((a, b) => a.scene_number - b.scene_number || a.position - b.position || byCreation(a, b));
+    for (const row of storyShots) {
+      const episode = episodeById.get(row.episode_id);
+      if (!episode || episode.story_id !== story.id) {
+        // Not readable (it would cascade away with its shots): left out.
+        overview.limited.details = true;
+        continue;
+      }
+      const version = versionById.get(row.episode_version_id);
+      const group = groups.get(row.episode_version_id) ?? {
+        episodeId: episode.id,
+        episodeNumber: episode.episode_number,
+        episodeVersionId: row.episode_version_id,
+        versionNumber: version?.episode_id === episode.id ? version.version_number : null,
+        current: episode.current_version_id === row.episode_version_id,
+        shots: [],
+      };
+      const shotTakes = takes.get(row.id) ?? [];
+      const keyframe = row.keyframe_asset_id ? keyframes.get(row.keyframe_asset_id) : undefined;
+      group.shots.push({
+        shot: toShot(row),
+        approvedKeyframe: keyframe && keyframe.shotId === row.id ? keyframe : null,
+        selectedTake: shotTakes.find((take) => take.id === row.selected_take_asset_id) ?? null,
+        takeCount: shotTakes.length,
+        keyframeJob: shotLatest.latest.get(pair(row.id, "keyframe")) ?? null,
+        clipJob: shotLatest.latest.get(pair(row.id, "video_clip")) ?? null,
+      });
+      groups.set(row.episode_version_id, group);
+    }
+    const shotGroups = [...groups.values()].sort(
+      (a, b) => a.episodeNumber - b.episodeNumber || (a.versionNumber ?? Number.MAX_SAFE_INTEGER) - (b.versionNumber ?? Number.MAX_SAFE_INTEGER),
+    );
+    overview.stories.push({ id: story.id, title: story.title, characters: storyCharacters, shotGroups });
+  }
+
+  const shownShots = overview.stories.flatMap((story) => story.shotGroups.flatMap((group) => group.shots));
+  const shownCharacters = overview.stories.flatMap((story) => story.characters);
+  const activeCount = (jobs: readonly { status: string }[]) => jobs.filter((job) => (ACTIVE_STATUSES as readonly string[]).includes(job.status)).length;
+  overview.totals = {
+    characters: shownCharacters.length,
+    referencesApproved: shownCharacters.filter((character) => character.approvedReference !== null).length,
+    shots: shownShots.length,
+    clipsReady: shownShots.reduce((sum, entry) => sum + entry.takeCount, 0),
+    jobsRunning: activeCount(characterJobs(characterActive.data ?? [])) + activeCount(shotJobs(shotActive.data ?? [])),
+    jobsFailed: (characterFailed.count ?? 0) + (shotFailed.count ?? 0),
+    jobsRefunded: (characterRefunded.count ?? 0) + (shotRefunded.count ?? 0),
+  };
+  return overview;
 }
 
 /**

@@ -8,7 +8,9 @@ import { EPISODE_GENERATION_STALE_AFTER_MS } from "@/lib/config/episodes";
 import { STORY_GENERATION_STALE_AFTER_MS } from "@/lib/config/stories";
 import { getEpisodeService } from "@/lib/episodes/service";
 import { logger } from "@/lib/logger";
-import { getMediaRepository } from "@/lib/media/repository";
+import { getMediaRetention } from "@/lib/media/config";
+import { createMediaRetentionStore, getMediaRepository } from "@/lib/media/repository";
+import { runMediaRetention, type MediaRetentionRun } from "@/lib/media/retention";
 import { getMediaService } from "@/lib/media/service";
 import { createSupabaseMediaStorage } from "@/lib/media/storage";
 import { drainMediaTombstones, type TombstoneDrain } from "@/lib/media/tombstones";
@@ -35,11 +37,15 @@ import { createAdminClient } from "@/lib/supabase/admin";
  * submits and never touches a job a worker has (lib/media/worker.ts runs
  * those). The text tools' stale threshold below doesn't apply to media.
  *
- * It also prunes expired rate-limit windows, and deletes the Storage files of
- * deleted media assets (drainMediaTombstones, one batch per run: Storage and
- * the tombstone table only, never a provider). The media worker drains them
- * too, but it doesn't run while media is switched off, and deleted files —
- * a deleted account's included — must not wait for the kill switch.
+ * It also prunes expired rate-limit windows, applies media retention — OFF
+ * unless the Product Owner set days (MEDIA_RETENTION_*_DAYS; runMediaRetention,
+ * lib/media/retention.ts: one bounded database call that marks old files
+ * deleted, never a job or the ledger; "skipped" when no rule is set) — and
+ * deletes the Storage files of deleted media assets (drainMediaTombstones, one
+ * batch per run, right after retention: Storage and the tombstone table only,
+ * never a provider). The media worker drains them too, but it doesn't run
+ * while media is switched off, and deleted files — a deleted account's
+ * included — must not wait for the kill switch.
  * Bounded per run: up to
  * `scanLimit` users are read (keyset-paged), and up to `maxUsers` of them are
  * settled, a few at a time, within a time budget below the route's
@@ -119,6 +125,8 @@ export type MaintenanceDeps = {
   settle: Record<Tool, (userId: string) => Promise<void>>;
   /** Deletes expired rate-limit windows; returns how many rows went. */
   pruneRateLimits(): Promise<number>;
+  /** Media retention (off unless configured: "skipped"); one bounded batch; never throws. */
+  applyMediaRetention(): Promise<MediaRetentionRun>;
   /** Removes the Storage files of deleted media assets (one batch); never throws. */
   drainMediaTombstones(): Promise<TombstoneDrain>;
   now(): Date;
@@ -150,6 +158,8 @@ export type MaintenanceSummary = {
     stalled: boolean;
   };
   rateLimits: { pruned: number | null; failed: boolean };
+  /** Media retention: "skipped" without a configured rule (the default), else what this run marked deleted. */
+  mediaRetention: MediaRetentionRun;
   /** Deleted media files removed from Storage this run (null if the drain threw). */
   mediaTombstones: { removed: number | null; failed: boolean };
 };
@@ -252,6 +262,17 @@ export async function runMaintenance(
     logger.error("ops.rate_limit_prune_failed", { error });
   }
 
+  // Then media retention (off unless configured): one database call at most, before the drain, so the files it
+  // marks deleted are removed from Storage in the same run (one drain batch allowing).
+  let mediaRetention: MediaRetentionRun;
+  try {
+    mediaRetention = await deps.applyMediaRetention();
+  } catch (error) {
+    // runMediaRetention never throws; this is a backstop.
+    mediaRetention = { status: "failed", unapprovedDays: null, approvedDays: null, unapproved: null, approved: null, more: false };
+    logger.error("ops.media_retention_failed", { error });
+  }
+
   // Then deleted media files: one Storage call at most, before the long settlement too.
   const mediaTombstones: MaintenanceSummary["mediaTombstones"] = { removed: null, failed: false };
   try {
@@ -337,6 +358,7 @@ export async function runMaintenance(
   const summary: MaintenanceSummary = {
     ok:
       !rateLimits.failed &&
+      mediaRetention.status !== "failed" &&
       !mediaTombstones.failed &&
       !settlement.lookupFailed &&
       settlement.failedCalls === 0 &&
@@ -344,6 +366,7 @@ export async function runMaintenance(
     durationMs: elapsed(),
     settlement,
     rateLimits,
+    mediaRetention,
     mediaTombstones,
   };
 
@@ -385,6 +408,9 @@ export function createMaintenanceDeps(): MaintenanceDeps {
       media: (userId) => getMediaService().settleUnfinished(userId),
     },
     pruneRateLimits,
+    // Database only (service role), off unless MEDIA_RETENTION_*_DAYS is set; read on every run.
+    applyMediaRetention: () =>
+      runMediaRetention({ store: createMediaRetentionStore(admin), retention: getMediaRetention(), now: () => new Date() }),
     // Storage and the tombstone table only (service role); never a provider, whatever the media configuration.
     drainMediaTombstones: () => drainMediaTombstones({ repo: getMediaRepository(), storage: createSupabaseMediaStorage() }),
     now: () => new Date(),
