@@ -1,9 +1,13 @@
 # M11 Phase 1 — Technical Decision Record
 
-Status: accepted for P1.1 (2026-10-10). Scope: `docs/milestones/M11-media-phase-1.md`.
+Status: accepted for P1.1 (2026-10-10); amended for P1.2 (2026-10-11): D-1
+(local image simulator), new D-11 (Gemini image adapter), D-12 (invite-only
+access) and D-13 (character profiles and approval). Scope:
+`docs/milestones/M11-media-phase-1.md`.
 Every provider fact below is **unverified until confirmed by documentation or a
-controlled test** (safeguard 2); the facts table records the source, the date it
-was read, and its status.
+controlled test** (safeguard 2); the facts tables record the source, the date it
+was read, and its status. No real provider call has been made: every Gemini
+fact is documented only, until the separately approved paid test.
 
 ## 1. Context
 
@@ -34,8 +38,30 @@ was read, and its status.
   §8.2.3, restrict selling or incorporating the Services; paid §6.4 says
   commercial use "is not restricted").
 - Fake providers exist only in `tests/support/fake-media.ts`; no environment
-  variable can select them in the app. P1.1 ships no real adapter, so media is
-  unavailable in the app until P1.2/P1.3.
+  variable can select them in the app. P1.1 shipped no real adapter; P1.2 adds
+  the Gemini image adapter (D-11), tested only with a fake `fetch` and dummy
+  keys — it has never called Google. No video adapter until P1.3.
+- **Amendment (PO, 2026-10-11): local-only image simulator.** A simulated
+  image provider (`lib/media/providers/simulated-image.ts`, name
+  `simulated-image`) may be wired in by `getMediaProviders()` only when ALL
+  hold: `MEDIA_DEV_SIMULATED` is exactly `true` (trimmed, case-insensitive),
+  `NODE_ENV` is `development` (every `next build` bundle has `production`),
+  `VERCEL_ENV` is unset or empty, and `NEXT_PUBLIC_SUPABASE_URL` is a loopback
+  URL (127.0.0.1, localhost, [::1]). Otherwise it stays off and logs
+  `media.config_invalid` (`simulated_outside_dev`) once. A flag set where the
+  simulator can't run (or to anything but `true` / `false`) wires **no image
+  provider at all**, `GEMINI_API_KEY` included: asking for the simulator never
+  falls through to paid calls (e.g. `next start` locally runs with
+  `NODE_ENV=production`) — fail closed, decided in the P1.2 review
+  (2026-10-11) as the reading of "otherwise it stays off" that can't cause
+  unexpected paid use; the log is an error. It makes no network
+  request of its own (no provider is called) and costs nothing (estimate 1 micro-dollar, actual 0; credits are still
+  charged and refunded in the local ledger); its images are real 9:16 PNGs
+  marked SIMULATED, and the page shows a "Simulated images — local development
+  only; no provider is called" banner. With both the flag (valid) and
+  `GEMINI_API_KEY` set, the simulator wins (`config.status`
+  `media.imageProvider: "simulated"`). It is not a test fake: tests keep using
+  `tests/support/fake-media.ts`.
 
 ### D-2 Job lifecycle (database-backed queue + worker)
 - One `media_jobs` row per provider call: **one job = one provider task = one
@@ -158,6 +184,86 @@ was read, and its status.
 - Logs carry ids, codes and counts only; the logger also redacts signed-URL
   tokens and URL signatures.
 
+### D-11 Gemini image adapter (P1.2; provider facts read 2026-10-11)
+- **API: the Interactions API**, `POST
+  https://generativelanguage.googleapis.com/v1beta/interactions`, one
+  synchronous, non-streaming call per job. Google calls it generally
+  available and recommended for new projects, and its image guide's primary
+  path for this model; `generateContent` is "legacy" and its image settings
+  contradict each other across official pages (§3a). The v1 reference doesn't
+  list the model yet, so the base URL stays server configuration
+  (`GEMINI_IMAGE_CONFIG`, `lib/media/config.ts`).
+- **`store: false` on every request** (the Interactions API stores
+  interactions by default: 55 days on the paid tier). Google's 55-day abuse
+  monitoring log applies either way. The body is built by one function and a
+  unit test pins it exactly; nothing else is sent (no tools/grounding, safety
+  settings, previous interaction, background, streaming, token limit,
+  sampling parameters, service tier or system instruction).
+- The key is sent only in the `x-goog-api-key` header (never `?key=`), read
+  only in `lib/media/config.ts` (a value with whitespace inside or under
+  20 characters is ignored); the logger redacts `AIza…` keys.
+- Request: the prompt as the first input block, then up to 3 reference images
+  (PNG/JPEG, ≤ 7 MB each — a design limit; ≤ 20 MB per request);
+  `response_format {type: "image", mime_type: "image/jpeg", aspect_ratio:
+  "9:16", image_size}`; `generation_config {thinking_level}`.
+- Response: the last image block of the `model_output` steps (thought images
+  ignored), strict base64, the body read with a byte cap; the worker validates
+  the file (signature, type, exact 9:16 size). Blocked content is recognised
+  both as an HTTP error code and as a 200 with `status: "failed"` and a blocked
+  `errors[]` code (→ REFUSED); account problems (key, billing, quota, model
+  access) → a bounded retry plus a `media.provider_alert` log. No retries in
+  the adapter; network failures before sending → UNAVAILABLE, after sending →
+  AMBIGUOUS (an image call may be billed, so its spend still counts). Response
+  text never reaches an error, a log or the database.
+- Cost from `usage` in integer micro-dollars: input $1.50, image output $30,
+  text and thinking output $7.50 per 1M tokens (all output at the image rate
+  when the modality breakdown is missing). Estimate before a start:
+  `1.5 × (text allowance + 1,120 per reference) + 30 × image tokens + 7.5 ×
+  thought allowance` → **66,600 µ$ (about $0.067) for a 1K reference** with the
+  defaults.
+- **Defaults (chosen by the lead, provisional until staging measures them):**
+  image size **1K** (768×1376) for references; `thinking_level` **"minimal"**
+  (the cheapest; thinking can't be turned off); estimate allowances 2,000 text
+  and 4,000 thinking tokens per call.
+
+### D-12 Invite-only access (P1.2)
+- A server-only table `media_access (user_id primary key → auth.users on
+  delete cascade, granted_at, granted_by ≤ 80 characters)`: RLS on with no
+  policies, nothing granted to `anon` / `authenticated`, explicit
+  `service_role` grants (migration `20261011004206_media_access.sql`).
+  Operators grant and revoke with SQL; users can't read or write it, not even
+  their own row.
+- Fail closed: no row, or a failed lookup, means no access. The media service
+  checks it in every method that creates, changes or starts anything
+  (profiles, approvals, shots, jobs) — after the configuration check — but
+  never in cancelling, settling or reading one's own files. A start whose
+  request id already has a job is answered with that job before the check:
+  replays are never refused, so a retry of a charged start is never told it
+  wasn't charged (P1.2 review).
+- The story page shows the "Character references" section only when media is
+  available to the user (`getAvailability()`); otherwise it shows nothing
+  about media (no teaser, no disabled button). So a user without access — or
+  everyone while media is off — has no media UI: no images, status or
+  Cancel. Refunds still happen (worker, sweep), files stay reachable by
+  direct URL, a revoked user's jobs keep running, and with media off queued
+  (charged) jobs wait until it is back on; operators can cancel never-sent
+  jobs with SQL for the sweep to refund (`docs/PRODUCTION_CHECKLIST.md`).
+  Showing such users a read-only list with Cancel would be a PO decision.
+
+### D-13 Character profiles and approval (P1.2)
+- Saving a profile from the page is a compare-and-swap on `profile_revision`
+  (the revision the page showed; 0 = no profile yet): a stale page is refused
+  (`PROFILE_CHANGED`) instead of overwriting another tab's save.
+- Generating a reference takes the shown revision and requires a non-empty
+  appearance (`APPEARANCE_REQUIRED`): both are checked before anything is
+  claimed or charged, and again right after the claim (the claim is undone).
+- Editing a profile does **not** clear the approved reference.
+- Approval takes only a ready `character_reference` image of that character
+  owned by the user (`REFERENCE_NOT_APPROVABLE`); the database trigger
+  enforces the same. Approving and clearing are free. Approving the image
+  that already is the reference writes nothing and isn't recorded in
+  analytics (a replay).
+
 ## 3. Provider facts (read 2026-10-10)
 
 Status: **documented** = stated on the official page; **not documented** = the
@@ -183,6 +289,27 @@ paid tests need separate PO approval).
 | Kling Lip Sync (M12) | identify-face 0.05 u + 0.5 u per 5 s; one face; audio 2–60 s, ≤5 MB | kling.ai/document-api/api/video/lip-sync | documented |
 | Veo 3.1 Fast | $0.10/s at 720p with audio; 9:16; 4/6/8 s (8 with reference images); Preview; Chinese "not evaluated"; no supplied audio | ai.google.dev/gemini-api/docs/veo (2026-10-08) | documented |
 
+### 3a. Gemini image facts for the adapter (read 2026-10-11)
+
+Official Google pages only (page dates in brackets). Nothing here is
+test-verified: no real Gemini call has been made.
+
+| Fact | Value | Source | Status |
+|---|---|---|---|
+| Which API | Interactions API "Generally Available and recommended for all new projects"; new models launch there; `generateContent` "legacy … remains fully supported" | ai.google.dev/gemini-api/docs/interactions-overview (2026-10-09) | documented |
+| Endpoint, auth | `POST https://generativelanguage.googleapis.com/v1beta/interactions`, header `x-goog-api-key`; the v1beta reference lists `gemini-nano-banana-2.1`, the v1 reference doesn't yet | …/docs/image-generation (2026-10-09); ai.google.dev/api/interactions-api (2026-10-09); …/interactions-api-v1 (2026-10-02) | documented |
+| Storage | stored by default (paid 55 days, free 1 day); top-level `store: false` opts out, incompatible with `background` and `previous_interaction_id` | interactions-overview (2026-10-09); …/docs/get-started (2026-10-05) | documented |
+| Abuse monitoring | prompts and outputs kept 55 days for Prohibited Use Policy enforcement; whether `store` changes this | …/docs/usage-policies (2026-06-09) | documented; effect of `store` not documented |
+| Image request | `response_format {type:"image", mime_type:"image/jpeg", aspect_ratio:"9:16", image_size:"1K"\|"2K"}` (uppercase K; 512 not supported for this model); 9:16 = 768×1376 (1K), 1536×2752 (2K) | image-generation (2026-10-09); interactions-api (2026-10-09) | documented |
+| Thinking | `thinking_level` minimal / medium (default) / high; "cannot be disabled"; thinking tokens billed; interim thought images not charged; thinking tokens per image | image-generation (2026-10-09); …/docs/thinking (2026-10-09) | documented; tokens per image not documented |
+| Reference images | up to 14; up to 4 characters kept consistent; ≤ 20 MB per inline request; 1,120 input tokens per image | image-generation (2026-10-09); …/docs/image-understanding (2026-09-23); Google Cloud model page (2026-10-10) | documented (per-image limit not documented for this API) |
+| Response | image as base64 `data` in the last `image` block of a `model_output` step; blocked-content error codes (`safety`, `image_safety`, `prohibited_content`, …); whether a block arrives as an HTTP error or as `status:"failed"` + `errors[]` | interactions-api (2026-10-09); …/docs/api-errors (2026-09-20) | documented; delivery form not documented |
+| Price | no free tier; input $1.50, text and thinking output $7.50, image output $30 per 1M tokens; 1K image = 1,120 tokens ($0.0336), 2K = 1,680 ($0.0504); paid data not used to improve products | …/docs/pricing (2026-10-09) | documented |
+| Rate limits | per project (RPM, TPM, RPD, images per minute); spend limits per 10 minutes (Tier 1 $10); this model's RPM / IPM / RPD | …/docs/rate-limits (2026-10-09) | documented; per-model numbers not documented |
+| Errors and retries | `{"error":{"code","message"}}`; retry 429, 408, 5xx with backoff, never 400/402/403 | api-errors (2026-09-20); …/docs/troubleshooting (2026-10-01) | documented |
+| Terms | users 18+ and apps not directed at minors; only from available regions (the caller's location counts; EEA, Switzerland and UK only with paid services); SynthID watermark on every image | ai.google.dev/gemini-api/terms (effective 2026-03-23; page 2026-04-28); …/docs/available-regions (2026-04-28); image-generation (2026-10-09) | documented |
+| Conflicts | `safety_settings` in the v1beta reference vs "not supported" in the overview (we never send it); `generateContent` image settings differ between guide and reference (not used); 4K token count (not used) | as above | conflict |
+
 ## 4. Open assumptions and decisions needing PO approval
 
 1. Credit amounts (D-4) and spending caps (D-5) — provisional defaults.
@@ -200,3 +327,17 @@ paid tests need separate PO approval).
    verify both; otherwise an absent task fails and is refunded instead.
 7. The paid spike itself ($50 ceiling, two Kling trial packs) — separate approval.
 8. Vercel Pro (per-minute cron) and Supabase Pro (Storage in production).
+10. **18+ position:** Gemini's terms require users to be 18 or older and the
+    app not to be directed at minors — the app needs a position (sign-up
+    attestation, terms) before real users get media.
+11. **Region restriction:** Google's services may be used only from
+    available regions (the server's location counts; EEA, Switzerland and UK
+    users only with paid services) — where functions run and whether end
+    users must be restricted is a PO / legal decision.
+12. **Paid Gemini key:** a key of a billing-enabled project (the model has no
+    free tier), set in the Production scope only after the PO approves paid
+    use, with a spend cap in Google's console; the first real calls are the
+    separately approved paid acceptance test (none has been made).
+13. Gemini defaults (D-11: 1K references, "minimal" thinking, the estimate
+    allowances) are provisional until that test measures size, thinking
+    tokens and cost.

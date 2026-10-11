@@ -5,10 +5,12 @@ import { SUBSCRIPTION_STATUSES } from "@/lib/billing/types";
 import { SOURCE_KINDS } from "@/lib/config/analyzer";
 import { CREDIT_LIMITS } from "@/lib/config/credits";
 import { EPISODE_OPERATIONS, type EpisodeOperation } from "@/lib/config/episodes";
+import { MEDIA_JOB_KINDS } from "@/lib/config/media";
 import { PAID_PLAN_IDS } from "@/lib/config/plans";
 import { STORY_OPERATIONS, type StoryOperation } from "@/lib/config/stories";
 import { DEDUCTION_TYPES } from "@/lib/credits/types";
 import { EPISODE_ERROR_MESSAGES, type EpisodeErrorCode } from "@/lib/episodes/errors";
+import { MEDIA_ERROR_MESSAGES, type MediaErrorCode } from "@/lib/media/errors";
 import { STORY_ERROR_MESSAGES, type StoryErrorCode } from "@/lib/stories/errors";
 
 /**
@@ -40,9 +42,11 @@ function codes<T extends string>(messages: Record<T, string>): [T, ...T[]] {
 const analyzerFailureReason = z.enum([...codes<AnalyzerErrorCode>(ANALYZER_ERROR_MESSAGES), "INTERNAL"]);
 const storyFailureReason = z.enum([...codes<StoryErrorCode>(STORY_ERROR_MESSAGES), "INTERNAL"]);
 const episodeFailureReason = z.enum([...codes<EpisodeErrorCode>(EPISODE_ERROR_MESSAGES), "INTERNAL"]);
+const mediaStartFailureReason = z.enum([...codes<MediaErrorCode>(MEDIA_ERROR_MESSAGES), "INTERNAL"]);
 
 const storyOperation = z.enum(STORY_OPERATIONS as [StoryOperation, ...StoryOperation[]]);
 const episodeOperation = z.enum(EPISODE_OPERATIONS as [EpisodeOperation, ...EpisodeOperation[]]);
+const mediaJobKind = z.enum(MEDIA_JOB_KINDS);
 const sourceKind = z.enum(SOURCE_KINDS.map((kind) => kind.value) as [string, ...string[]]);
 const paidPlan = z.enum(PAID_PLAN_IDS);
 const creditAmount = z.int().positive().max(CREDIT_LIMITS.maxOperationAmount);
@@ -117,6 +121,23 @@ export const ANALYTICS_EVENTS = {
   episode_edited: {
     scope: "user",
     description: "The user saved an edit of an episode script as a new version.",
+    properties: z.strictObject({}),
+  },
+  media_job_started: {
+    scope: "user",
+    description:
+      "A new (not replayed) paid media job (a character reference image, keyframe or clip) was charged and queued.",
+    properties: z.strictObject({ kind: mediaJobKind }),
+  },
+  media_job_start_failed: {
+    scope: "user",
+    description:
+      "Starting a paid media job failed (nothing stays charged). Refusals that started nothing (no access, media unavailable, missing or changed character, busy, limits, spending caps) aren't recorded; insufficient credits is.",
+    properties: z.strictObject({ kind: mediaJobKind, reason: mediaStartFailureReason }),
+  },
+  media_reference_approved: {
+    scope: "user",
+    description: "The user approved one of a character's reference images as its visual reference.",
     properties: z.strictObject({}),
   },
   credits_used: {

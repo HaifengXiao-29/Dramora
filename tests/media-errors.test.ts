@@ -48,6 +48,21 @@ describe("MEDIA_ERROR_MESSAGES", () => {
     }
   });
 
+  it("has the invite-only, stale-profile, appearance and approval refusals (P1.2)", () => {
+    const expected = {
+      NO_MEDIA_ACCESS: "Media generation is invite-only for now.",
+      PROFILE_CHANGED: "This character's description changed (another tab?). Reload to see the latest, then try again.",
+      APPEARANCE_REQUIRED: "Describe how the character looks before generating a reference.",
+      REFERENCE_NOT_APPROVABLE: "That image can't be used as this character's reference.",
+    } as const;
+    for (const [code, message] of Object.entries(expected) as [keyof typeof expected, string][]) {
+      expect(MEDIA_ERROR_MESSAGES[code], code).toBe(message);
+      const error = new MediaError(code);
+      expect(error.code).toBe(code);
+      expect(error.message).toBe(message);
+    }
+  });
+
   it("reveals no internals (no provider, model, storage or database names)", () => {
     for (const message of Object.values(MEDIA_ERROR_MESSAGES)) {
       expect(message).not.toMatch(/kling|gemini|veo|supabase|postgres|bucket|stripe|anthropic|sql|\bnull\b|undefined/i);

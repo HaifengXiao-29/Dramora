@@ -2,7 +2,8 @@
  * The media service and worker wired to fakes (no network, no database, no
  * keys): the in-memory repository with the database's rules, the credit
  * ledger, fake providers and storage, the real media quota over in-memory
- * counters, and a controllable clock shared by all of them.
+ * counters, and a controllable clock shared by all of them. USER and
+ * OTHER_USER are invited (media_access) unless `access` says otherwise.
  */
 import { randomUUID } from "node:crypto";
 
@@ -65,10 +66,18 @@ export class FakeMediaCounters implements MediaQuotaCounters {
 export type MediaHarness = ReturnType<typeof createMediaHarness>;
 
 export function createMediaHarness(
-  options: { balance?: number; caps?: MediaSpendCaps | null; slots?: number; timings?: Partial<MediaTimings> } = {},
+  options: {
+    balance?: number;
+    caps?: MediaSpendCaps | null;
+    slots?: number;
+    timings?: Partial<MediaTimings>;
+    /** The invited users (media_access); default USER and OTHER_USER. */
+    access?: string[];
+  } = {},
 ) {
   const clock = new FakeClock();
   const repo = new FakeMediaRepository(clock.now);
+  repo.grantAccess(...(options.access ?? [USER, OTHER_USER]));
   const ledger = new FakeLedger(options.balance ?? 1_000);
   const image = new FakeImageProvider();
   const video = new FakeVideoProvider();
@@ -161,11 +170,17 @@ export function createMediaHarness(
     return repo.seedCharacter({ userId, storyId: story.id, name, appearance: "Short dark hair, green raincoat." });
   }
 
-  /** An approved reference image (stored file + ready asset) of a character. */
-  async function approvedReference(character: MediaCharacterRow): Promise<MediaAssetRow> {
+  /** A ready reference image (stored file + asset) of a character, not approved. */
+  async function referenceImage(character: MediaCharacterRow): Promise<MediaAssetRow> {
     const asset = repo.seedAsset({ userId: character.user_id, storyId: character.story_id, kind: "character_reference", characterId: character.id });
     await storage.upload(asset.path, pngBytes(), "image/png");
-    repo.approveReference(character.id, asset.id);
+    return asset;
+  }
+
+  /** An approved reference image (stored file + ready asset) of a character (approved under the database's pointer rule). */
+  async function approvedReference(character: MediaCharacterRow): Promise<MediaAssetRow> {
+    const asset = await referenceImage(character);
+    if (!(await repo.approveReference(character.user_id, character.id, asset.id))) throw new Error("no character");
     return asset;
   }
 
@@ -190,8 +205,19 @@ export function createMediaHarness(
     return shot;
   }
 
-  const start = (request: Omit<StartMediaJobRequest, "requestId"> & { requestId?: string }, userId = USER) =>
-    service.startJob(userId, { requestId: randomUUID(), ...request });
+  /**
+   * Starts a job with a fresh request id. A character reference passes the
+   * character's current profile revision unless `shownRevision` is given
+   * (the page showed the latest profile).
+   */
+  const start = (request: Omit<StartMediaJobRequest, "requestId"> & { requestId?: string }, userId = USER) => {
+    const current = request.kind === "character_reference" ? repo.characters.get(request.subjectId) : undefined;
+    return service.startJob(userId, {
+      requestId: randomUUID(),
+      ...(current ? { shownRevision: current.profile_revision } : {}),
+      ...request,
+    });
+  };
 
   /** Applied refunds of a job (the ledger allows at most one). */
   const refundsOf = (jobId: string) => ledger.refundsOf(mediaCreditReference(jobId));
@@ -216,6 +242,7 @@ export function createMediaHarness(
     tickUntil,
     seedStory,
     seedCharacter,
+    referenceImage,
     approvedReference,
     seedShot,
     start,

@@ -18,15 +18,17 @@ import { RATE_LIMITS } from "@/lib/config/rate-limits";
 import { logger } from "@/lib/logger";
 import {
   DEFAULT_VIDEO_PROVIDER_SLOTS,
+  GEMINI_IMAGE_CONFIG,
   MAX_SPEND_CAP_USD,
   MEDIA_TIMINGS,
   NO_MEDIA_PROVIDERS,
   getMediaConfig,
+  getMediaImageProviderKind,
   getMediaProviders,
   parseMediaEnabled,
   parseUsdMicros,
 } from "@/lib/media/config";
-import { FakeImageProvider, FakeVideoProvider, fakeMediaProviders } from "@/tests/support/fake-media";
+import { FakeImageProvider, FakeVideoProvider, fakeMediaProviders, jpegBytes } from "@/tests/support/fake-media";
 
 const CAPS = {
   MEDIA_SPEND_USER_DAILY_USD: "8",
@@ -34,7 +36,9 @@ const CAPS = {
   MEDIA_SPEND_GLOBAL_DAILY_USD: "20",
   MEDIA_SPEND_GLOBAL_MONTHLY_USD: "200",
 };
-const NAMES = ["MEDIA_ENABLED", ...Object.keys(CAPS)];
+/** A dummy Gemini key (never a real one; no test calls the network). */
+const DUMMY_KEY = "test-gemini-key-not-real-0123456789";
+const NAMES = ["MEDIA_ENABLED", ...Object.keys(CAPS), "GEMINI_API_KEY", "MEDIA_DEV_SIMULATED"];
 
 function setEnv(values: Record<string, string>) {
   for (const name of NAMES) vi.stubEnv(name, values[name] ?? "");
@@ -44,7 +48,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   setEnv({});
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
 describe("lib/config/media.ts", () => {
   it("names the job and asset kinds, durations and audio modes the database accepts", () => {
@@ -178,8 +185,9 @@ describe("getMediaConfig", () => {
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
-  it("ships no providers in P1.1: off with no_provider even when enabled with valid caps", () => {
+  it("has no provider without GEMINI_API_KEY or the local simulator: off with no_provider even when enabled with valid caps", () => {
     setEnv({ MEDIA_ENABLED: "true", ...CAPS });
+    expect(getMediaImageProviderKind()).toBe("none");
     expect(getMediaProviders()).toBe(NO_MEDIA_PROVIDERS);
     expect(getMediaProviders()).toEqual({ image: null, video: null, callbackSecrets: {}, resultHosts: {} });
     expect(getMediaConfig()).toEqual({
@@ -254,6 +262,8 @@ describe("getMediaConfig", () => {
   });
 
   it("can't be pointed at a fake by any environment variable", () => {
+    // The simulator flag too: outside local development (here NODE_ENV=test) it is ignored.
+    setEnv({ MEDIA_ENABLED: "true", ...CAPS, MEDIA_DEV_SIMULATED: "true" });
     for (const [name, value] of [
       ["MEDIA_PROVIDER", "fake"],
       ["MEDIA_IMAGE_PROVIDER", "fake-image"],
@@ -262,8 +272,8 @@ describe("getMediaConfig", () => {
     ]) {
       vi.stubEnv(name, value);
     }
-    setEnv({ MEDIA_ENABLED: "true", ...CAPS });
     expect(getMediaConfig()).toMatchObject({ enabled: false, reason: "no_provider", providers: { image: null, video: null } });
+    expect(getMediaImageProviderKind()).toBe("none");
   });
 
   it("warns once per rejected setting, naming variables and never their values", async () => {
@@ -306,6 +316,99 @@ describe("getMediaConfig", () => {
     expect(config.providers.video).toBe(video);
     expect(config.providers.callbackSecrets).toEqual({ "fake-video": "whsec_abc" });
     expect(config.providers.resultHosts).toEqual({ "fake-video": ["results.fake-video.test"] });
+  });
+});
+
+describe("the Gemini image provider wiring", () => {
+  it("pins the adapter's server settings (provisional defaults: minimal thinking, token allowances)", () => {
+    expect(GEMINI_IMAGE_CONFIG).toEqual({
+      baseUrl: "https://generativelanguage.googleapis.com",
+      thinkingLevel: "minimal",
+      textTokensAllowance: 2_000,
+      thoughtTokensAllowance: 4_000,
+    });
+    expect(Object.isFrozen(GEMINI_IMAGE_CONFIG)).toBe(true);
+  });
+
+  it("wires the Gemini adapter in when GEMINI_API_KEY is set, without calling anything", () => {
+    const fetch = vi.fn(async () => {
+      throw new Error("no network in tests");
+    });
+    vi.stubGlobal("fetch", fetch);
+    setEnv({ MEDIA_ENABLED: "true", ...CAPS, GEMINI_API_KEY: DUMMY_KEY });
+    expect(getMediaImageProviderKind()).toBe("gemini");
+    const providers = getMediaProviders();
+    expect(providers.image).toMatchObject({ name: "gemini", model: "gemini-nano-banana-2.1", priceVersion: "gemini-pricing-2026-10-09" });
+    expect(providers.video).toBeNull();
+    expect(providers.callbackSecrets).toEqual({});
+    expect(providers.resultHosts).toEqual({});
+    expect(getMediaConfig()).toMatchObject({ enabled: true, providers: { image: { name: "gemini" }, video: null }, providerSlots: {} });
+    // The estimate follows GEMINI_IMAGE_CONFIG's allowances (1.5·2,000 + 30·1,120 + 7.5·4,000 micro-dollars).
+    expect(providers.image!.estimateUsdMicros({ size: "1K", referenceImageCount: 0 })).toBe(66_600);
+    expect(fetch).not.toHaveBeenCalled();
+    // A disabled deployment still reports the wired adapter (config.status), but media stays off.
+    vi.stubEnv("MEDIA_ENABLED", "false");
+    expect(getMediaConfig()).toMatchObject({ enabled: false, reason: "disabled", providers: { image: { name: "gemini" } } });
+  });
+
+  it("calls the configured endpoint through the global fetch, late-bound (a fake here), with the key only in the header", async () => {
+    const image = jpegBytes();
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      void input;
+      void init;
+      return new Response(
+        JSON.stringify({
+          id: "v1_wiring",
+          status: "completed",
+          steps: [{ type: "model_output", content: [{ type: "image", mime_type: "image/jpeg", data: Buffer.from(image).toString("base64") }] }],
+        }),
+        { status: 200 },
+      );
+    });
+    setEnv({ GEMINI_API_KEY: ` ${DUMMY_KEY} ` });
+    const provider = getMediaProviders().image!;
+    vi.stubGlobal("fetch", fetch);
+    const result = await provider.generate({ prompt: "A portrait", referenceImages: [], size: "1K" }, new AbortController().signal);
+    expect(result.bytes).toEqual(image);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = fetch.mock.calls[0];
+    expect(url).toBe("https://generativelanguage.googleapis.com/v1beta/interactions");
+    expect(init?.headers).toEqual({ "x-goog-api-key": DUMMY_KEY, "Content-Type": "application/json" });
+    const body = JSON.parse(init?.body as string);
+    expect(body).toMatchObject({ store: false, generation_config: { thinking_level: "minimal" }, response_format: { image_size: "1K" } });
+  });
+
+  it.each([
+    ["too short", "short-key-123"],
+    ["19 characters", "a".repeat(19)],
+    ["with a space inside", "test-gemini key-not-real-0123456789"],
+    ["with a tab inside", "test-gemini\tkey-not-real-0123456789"],
+    ["non-ASCII", "test-gemini-ключ-not-real-0123456789"],
+  ])("ignores a key that is %s (no provider) and warns once, naming the variable only", async (_, key) => {
+    vi.resetModules();
+    const fresh = await import("@/lib/media/config");
+    const { logger: freshLogger } = await import("@/lib/logger");
+    setEnv({ MEDIA_ENABLED: "true", ...CAPS, GEMINI_API_KEY: key });
+    expect(fresh.getMediaImageProviderKind()).toBe("none");
+    expect(fresh.getMediaProviders()).toBe(fresh.NO_MEDIA_PROVIDERS);
+    expect(fresh.getMediaConfig()).toMatchObject({ enabled: false, reason: "no_provider" });
+    expect(freshLogger.warn).toHaveBeenCalledTimes(1);
+    expect(freshLogger.warn).toHaveBeenCalledWith("media.config_invalid", { reason: "invalid_gemini_key", variables: ["GEMINI_API_KEY"] });
+    expect(JSON.stringify(vi.mocked(freshLogger.warn).mock.calls)).not.toContain(key);
+  });
+
+  it("accepts a key of exactly 20 printable characters and rebuilds when the key changes", () => {
+    setEnv({ GEMINI_API_KEY: "k".repeat(20) });
+    const first = getMediaProviders();
+    expect(first.image?.name).toBe("gemini");
+    expect(getMediaProviders()).toBe(first);
+    vi.stubEnv("GEMINI_API_KEY", DUMMY_KEY);
+    const second = getMediaProviders();
+    expect(second).not.toBe(first);
+    expect(second.image?.name).toBe("gemini");
+    vi.stubEnv("GEMINI_API_KEY", "");
+    expect(getMediaProviders()).toBe(NO_MEDIA_PROVIDERS);
+    expect(getMediaImageProviderKind()).toBe("none");
   });
 });
 

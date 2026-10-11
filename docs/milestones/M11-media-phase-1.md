@@ -335,6 +335,6 @@ authorized). M10 (launch) is not started; Phase 1 was authorized ahead of it.
 |---|---|---|
 | P1.0 | Spec, decision record, roadmap entry; provider-facts table | Done (2026-10-10) |
 | P1.1 | Schema, job engine, credits and refunds, spending caps, private storage and delivery, callbacks, sweep integration — **fake providers only, no UI** | Implemented (2026-10-10); tested with fake providers and local Storage; final completion gates and PO review pending |
-| P1.2 | Gemini image adapter; character visual profiles, references, approval UI | Not started |
+| P1.2 | Gemini image adapter; character visual profiles, references, approval UI | Implemented (2026-10-11): Gemini adapter (tested only with a fake `fetch` — no real Gemini call has been made), local-only image simulator, invite-only `media_access`, profiles, references and approval on the story page; tested with fakes, the simulator and the local stack. Browser smoke test, final completion gates and PO review pending; real Gemini calls need the separately approved paid test |
 | P1.3 | Kling image-to-video adapter; shots, first frames, takes, preview and download | Not started |
 | P1.4 | Project media overview, hardening, documentation, real-provider acceptance (paid tests only with separate approval) | Not started |

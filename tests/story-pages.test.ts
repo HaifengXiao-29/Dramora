@@ -10,6 +10,7 @@ import { CREDIT_COSTS, formatCredits } from "@/lib/config/credits";
 import { episodeOperationCost } from "@/lib/config/episodes";
 import { storyOperationCost, type StoryOperation } from "@/lib/config/stories";
 import type { EpisodeSummary } from "@/lib/db/episodes";
+import type { CharacterMedia } from "@/lib/db/media";
 import type { StoryDetail, StoryVersionDetail, StoryVersionSummary } from "@/lib/db/stories";
 import { sampleEpisodeOutline, sampleStoryBible } from "@/tests/support/fake-ai";
 
@@ -42,6 +43,11 @@ const mocks = vi.hoisted(() => ({
   settleUnfinished: vi.fn(),
   isAIConfigured: vi.fn(() => true),
   failedGenerationProps: [] as Record<string, unknown>[],
+  getAvailability: vi.fn(),
+  settleMedia: vi.fn(),
+  getMediaService: vi.fn(),
+  listStoryCharacterMedia: vi.fn(),
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
 vi.mock("server-only", () => ({}));
@@ -63,6 +69,15 @@ vi.mock("@/lib/stories/actions", () => ({
   loadMoreStories: vi.fn(),
 }));
 vi.mock("@/lib/stories/service", () => ({ getStoryService: () => ({ settleUnfinished: mocks.settleUnfinished }) }));
+vi.mock("@/lib/media/service", () => ({ getMediaService: mocks.getMediaService }));
+vi.mock("@/lib/db/media", () => ({ listStoryCharacterMedia: mocks.listStoryCharacterMedia }));
+vi.mock("@/lib/media/actions", () => ({
+  saveCharacterProfileAction: vi.fn(),
+  startCharacterReferenceAction: vi.fn(),
+  approveReferenceAction: vi.fn(),
+  clearReferenceAction: vi.fn(),
+  cancelMediaJobAction: vi.fn(),
+}));
 vi.mock("@/lib/ai/config", () => ({ isAIConfigured: mocks.isAIConfigured }));
 vi.mock("@/lib/db/stories", () => ({
   readStory: mocks.readStory,
@@ -76,7 +91,7 @@ vi.mock("@/lib/db/analyses", () => ({ getAnalysis: mocks.getAnalysis, listAnalys
 vi.mock("@/lib/db/projects", () => ({ getProjects: mocks.getProjects }));
 vi.mock("@/lib/db/credits", () => ({ getCreditSummary: mocks.getCreditSummary }));
 vi.mock("@/lib/billing/credit-path.server", () => ({ getCreditTopUpPath: mocks.getCreditTopUpPath }));
-vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock("@/lib/logger", () => ({ logger: mocks.logger }));
 // Polls with the router while a generation runs; not part of what these tests render.
 vi.mock("@/components/stories/generation-processing", () => ({ GenerationProcessing: () => null }));
 // The real alert, with its props recorded: what the page tells "Try again" about the current version.
@@ -204,6 +219,11 @@ beforeEach(() => {
   mocks.getCreditSummary.mockResolvedValue({ status: "ready", balance: 100, lifetimeCredits: 100 });
   mocks.getCreditTopUpPath.mockResolvedValue({ kind: "upgrade" } satisfies CreditTopUpPath);
   mocks.settleUnfinished.mockResolvedValue(undefined);
+  // Media is invite-only: unavailable unless a test says otherwise.
+  mocks.getAvailability.mockResolvedValue({ available: false, reason: "no_access" });
+  mocks.settleMedia.mockResolvedValue(undefined);
+  mocks.getMediaService.mockImplementation(() => ({ getAvailability: mocks.getAvailability, settleUnfinished: mocks.settleMedia }));
+  mocks.listStoryCharacterMedia.mockResolvedValue([]);
   seed();
 });
 
@@ -463,5 +483,150 @@ describe("stories list: where episode scripts are written", () => {
     const html = await renderList();
     expect(html).toContain(`Episode scripts are written from a story's outline — open a story and pick an episode (${SCRIPT_COST} each).`);
     expect(html).toContain(`Then outline its episodes and write each episode's script from the outline (${SCRIPT_COST} each).`);
+  });
+});
+
+describe("story page: character references (invite-only media)", () => {
+  const SECTION = "character-references-heading";
+
+  function mediaEntry(name: string, extra: Partial<CharacterMedia> = {}): CharacterMedia {
+    return {
+      profile: {
+        id: "00000000-0000-4000-8000-0000000000c1",
+        storyId: STORY_ID,
+        nameKey: name.toLowerCase(),
+        displayName: name,
+        linkedStoryVersionId: V1,
+        appearance: "Salt-stiff braid, ink on her fingers",
+        wardrobe: "",
+        consistentTraits: "",
+        approvedAssetId: null,
+        profileRevision: 3,
+        createdAt: UPDATED,
+        updatedAt: UPDATED,
+      },
+      references: [],
+      latestJob: null,
+      generationsUsed: 0,
+      ...extra,
+    };
+  }
+
+  it.each(["no_access", "disabled", "no_spend_caps", "no_image_provider"])(
+    "renders nothing about media when it's unavailable (%s): no section, no teaser, no reads or settling",
+    async (reason) => {
+      mocks.getAvailability.mockResolvedValue({ available: false, reason });
+      const html = await renderStory();
+      expect(html).not.toContain(SECTION);
+      expect(html).not.toContain("Character references");
+      expect(html).not.toContain("reference image");
+      expect(mocks.listStoryCharacterMedia).not.toHaveBeenCalled();
+      expect(mocks.settleMedia).not.toHaveBeenCalled();
+      expect(mocks.getAvailability).toHaveBeenCalledWith(USER_ID);
+    },
+  );
+
+  it("renders the section for the current version's cast, after the story and before the separate scripts", async () => {
+    mocks.getAvailability.mockResolvedValue({ available: true, imageProvider: "gemini" });
+    seed({ contents: { [V1]: withOutline(10) }, episodes: [episode(12)] });
+    const html = await renderStory();
+
+    expect(mocks.settleMedia).toHaveBeenCalledWith(USER_ID);
+    expect(mocks.listStoryCharacterMedia).toHaveBeenCalledWith(STORY_ID);
+    const section = html.indexOf(`id="${SECTION}"`);
+    expect(section).toBeGreaterThan(html.indexOf('id="generated-story-heading"'));
+    expect(section).toBeLessThan(html.indexOf('id="story-episode-scripts-heading"'));
+    for (const name of sampleStoryBible().characters.map((character) => character.name)) {
+      expect(html).toContain(`>${name}</h3>`);
+    }
+    expect(html).not.toContain("Simulated images");
+  });
+
+  it("shows the simulated banner when the local simulator draws the images", async () => {
+    mocks.getAvailability.mockResolvedValue({ available: true, imageProvider: "simulated" });
+    expect(await renderStory()).toContain("Simulated images — local development only; no provider is called");
+  });
+
+  it("uses the current version's characters, and lists saved profiles of characters it no longer has", async () => {
+    mocks.getAvailability.mockResolvedValue({ available: true, imageProvider: "gemini" });
+    const renamed = withOutline();
+    renamed.bible.characters[0] = { ...renamed.bible.characters[0], name: "Captain Rhee" };
+    seed({
+      detail: story({ currentVersionId: V2 }),
+      versions: [version(V2, { versionNumber: 2, baseVersionId: V1 }), version(V1)],
+      contents: { [V1]: withOutline(), [V2]: renamed },
+    });
+    mocks.listStoryCharacterMedia.mockResolvedValue([mediaEntry("Mara Quinn")]);
+    const html = await renderStory();
+
+    expect(html).toContain(">Captain Rhee</h3>");
+    expect(html).not.toContain(">Mara Quinn</h3>");
+    const departed = html.slice(html.indexOf("Not in the current story"));
+    expect(departed).toContain("Mara Quinn");
+    expect(departed).toContain("Salt-stiff braid, ink on her fingers");
+  });
+
+  it("isn't shown (or read) while an earlier version is viewed", async () => {
+    mocks.getAvailability.mockResolvedValue({ available: true, imageProvider: "gemini" });
+    seed({
+      detail: story({ currentVersionId: V2 }),
+      versions: [version(V2, { versionNumber: 2, baseVersionId: V1 }), version(V1)],
+      contents: { [V1]: withOutline(), [V2]: withOutline() },
+    });
+    const viewing = await renderStory({ version: V1 });
+    expect(viewing).toContain("You're viewing version 1");
+    expect(viewing).not.toContain(SECTION);
+    expect(mocks.listStoryCharacterMedia).not.toHaveBeenCalled();
+
+    // A version that can't be shown falls back to the current one: the section is back.
+    const fallback = await renderStory({ version: "00000000-0000-4000-8000-0000000000ee" });
+    expect(fallback).toContain("That version isn't available");
+    expect(fallback).toContain(SECTION);
+  });
+
+  it("isn't shown for a draft or a current version that can't be read", async () => {
+    mocks.getAvailability.mockResolvedValue({ available: true, imageProvider: "gemini" });
+    seed({ detail: story({ currentVersionId: null, hasVersion: false }), versions: [], contents: {} });
+    expect(await renderStory()).not.toContain(SECTION);
+
+    seed({ contents: { [V1]: null } });
+    const unreadable = await renderStory();
+    expect(unreadable).toContain("This version can't be displayed");
+    expect(unreadable).not.toContain(SECTION);
+    expect(mocks.listStoryCharacterMedia).not.toHaveBeenCalled();
+  });
+
+  it("treats a media service that can't be built as unavailable (the page still renders)", async () => {
+    mocks.getMediaService.mockImplementation(() => {
+      throw new Error("SUPABASE_SERVICE_ROLE_KEY is not configured.");
+    });
+    const html = await renderStory();
+    expect(html).toContain('id="generated-story-heading"');
+    expect(html).not.toContain(SECTION);
+    expect(mocks.logger.error).toHaveBeenCalledWith("media.detail_availability_failed", expect.objectContaining({ userId: USER_ID }));
+  });
+
+  it("still renders when settling media fails", async () => {
+    mocks.getAvailability.mockResolvedValue({ available: true, imageProvider: "gemini" });
+    mocks.settleMedia.mockRejectedValue(new Error("db down"));
+    expect(await renderStory()).toContain(SECTION);
+    expect(mocks.logger.error).toHaveBeenCalledWith("media.detail_settle_failed", expect.objectContaining({ userId: USER_ID }));
+  });
+
+  it("says so when the profiles can't be read", async () => {
+    mocks.getAvailability.mockResolvedValue({ available: true, imageProvider: "gemini" });
+    mocks.listStoryCharacterMedia.mockRejectedValue(new Error("db down"));
+    const html = await renderStory();
+    expect(html).toContain("Character references couldn't be loaded");
+    expect(html).not.toContain(">Mara Quinn</h3>");
+  });
+
+  it("gives the section the page's balance and the server's top-up path", async () => {
+    mocks.getAvailability.mockResolvedValue({ available: true, imageProvider: "gemini" });
+    mocks.getCreditSummary.mockResolvedValue({ status: "ready", balance: 3, lifetimeCredits: 100 });
+    mocks.getCreditTopUpPath.mockResolvedValue({ kind: "unavailable" } satisfies CreditTopUpPath);
+    mocks.listStoryCharacterMedia.mockResolvedValue([mediaEntry("Mara Quinn")]);
+    const html = await renderStory();
+    expect(html).toContain("you have 3 credits. More credits can't be added right now; your saved work stays available.");
   });
 });

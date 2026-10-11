@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { PageHeader } from "@/components/dashboard/page-header";
+import { CharacterReferences } from "@/components/media/character-references";
 import { briefValues, withCurrentOption } from "@/components/stories/brief-values";
 import { EditBriefDialog } from "@/components/stories/edit-brief-dialog";
 import { EpisodeScriptList, scriptsOutsideOutline } from "@/components/stories/episode-script-list";
@@ -33,6 +34,7 @@ import { storyOperationCost } from "@/lib/config/stories";
 import { getAnalysis, listAnalyses } from "@/lib/db/analyses";
 import { getCreditSummary } from "@/lib/db/credits";
 import { listStoryEpisodes, type EpisodeSummary } from "@/lib/db/episodes";
+import { listStoryCharacterMedia, type CharacterMedia } from "@/lib/db/media";
 import { getProjects } from "@/lib/db/projects";
 import {
   getStory,
@@ -44,6 +46,7 @@ import {
 } from "@/lib/db/stories";
 import { formatDateTime } from "@/lib/format";
 import { logger } from "@/lib/logger";
+import { getMediaService, type MediaAvailability } from "@/lib/media/service";
 import { getStoryService } from "@/lib/stories/service";
 
 /**
@@ -74,6 +77,41 @@ async function settleInterrupted(userId: string) {
     await getStoryService().settleUnfinished(userId);
   } catch (error) {
     logger.error("stories.detail_settle_failed", { userId, error });
+  }
+}
+
+/**
+ * Whether character references are available to this user (invite-only,
+ * media enabled, an image provider). Never throws: anything unexpected is
+ * "unavailable", and then the page shows nothing about media. Only when
+ * available, the same lazy recovery as above for media: settle this user's
+ * interrupted starts and retry pending refunds before reading.
+ */
+async function loadMediaAvailability(userId: string): Promise<MediaAvailability> {
+  let availability: MediaAvailability;
+  try {
+    availability = await getMediaService().getAvailability(userId);
+  } catch (error) {
+    logger.error("media.detail_availability_failed", { userId, error });
+    return { available: false, reason: "disabled" };
+  }
+  if (availability.available) {
+    try {
+      await getMediaService().settleUnfinished(userId);
+    } catch (error) {
+      logger.error("media.detail_settle_failed", { userId, error });
+    }
+  }
+  return availability;
+}
+
+/** The story's character profiles, reference images and jobs (through RLS), or null when unreadable. */
+async function loadCharacterMedia(storyId: string): Promise<CharacterMedia[] | null> {
+  try {
+    return await listStoryCharacterMedia(storyId);
+  } catch (error) {
+    logger.warn("media.detail_references_failed", { error });
+    return null;
   }
 }
 
@@ -159,7 +197,7 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
   const { id } = await props.params;
   const searchParams = await props.searchParams;
 
-  await settleInterrupted(user.id);
+  const [, media] = await Promise.all([settleInterrupted(user.id), loadMediaAvailability(user.id)]);
 
   // Uncached: settling may have just changed it.
   const story = await readStory(id);
@@ -196,6 +234,9 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
   const versionMissing = wantsEarlierVersion && !viewing;
   const shown = viewing ?? currentVersion;
   const characterNames = shown?.content?.bible.characters.map((character) => character.name) ?? [];
+  // Character references belong to the current version's cast: never shown with an earlier version, or to users without media.
+  const referenceCast = media.available && !viewing ? (currentVersion?.content?.bible.characters ?? null) : null;
+  const characterMedia = referenceCast ? await loadCharacterMedia(story.id) : null;
 
   const processing = versions.find((version) => version.status === "processing") ?? null;
   const failure = processing ? null : unresolvedFailure(story, versions);
@@ -395,6 +436,17 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
             ) : processing ? null : (
               <DraftState cost={storyCost} />
             )}
+
+            {referenceCast && media.available ? (
+              <CharacterReferences
+                storyId={story.id}
+                characters={referenceCast}
+                media={characterMedia}
+                imageProvider={media.imageProvider}
+                balance={balance}
+                creditPath={creditPath}
+              />
+            ) : null}
 
             {separateScripts ? (
               <EpisodeScriptList storyId={story.id} scripts={separateScripts.scripts} reason={separateScripts.reason} />

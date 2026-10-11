@@ -1,10 +1,14 @@
 /**
- * Shared set-up for the media integration tests (M11 P1.1): throwaway users
- * with credits, stories and completed script versions written as the text
+ * Shared set-up for the media integration tests (M11 P1.1, P1.2): throwaway
+ * users with credits (and, unless a test says otherwise, a media_access
+ * invitation), stories and completed script versions written as the text
  * tools would, and a "rig" that wires the REAL media service and worker —
  * service-role repository, credit service, media quota, Supabase Storage —
- * to fake providers (tests/support/fake-media.ts). No provider is ever called
- * over the network and no key is needed.
+ * to fake providers (tests/support/fake-media.ts), or to the local image
+ * simulator (lib/media/providers/simulated-image.ts, no network either). No
+ * provider is ever called over the network and no key is needed: the suite
+ * also blanks GEMINI_API_KEY and MEDIA_DEV_SIMULATED (NO_REAL_PROVIDER_ENV),
+ * so getMediaProviders() can't wire anything real.
  *
  * Isolation: the worker leases due jobs from the whole local database, so a
  * rig only works on the jobs of the users it was told about (`own()`): any
@@ -30,6 +34,7 @@ import {
   type MediaRepository,
   type WorkerJobStatus,
 } from "@/lib/media/repository";
+import type { ImageProvider } from "@/lib/media/providers/types";
 import { createMediaService, type MediaServiceDeps } from "@/lib/media/service";
 import { MEDIA_BUCKET, createSupabaseMediaStorage, mediaPath, type MediaStorage } from "@/lib/media/storage";
 import { runMediaWorker, type MediaTimings, type MediaWorkerDeps, type MediaWorkerSummary } from "@/lib/media/worker";
@@ -68,6 +73,19 @@ export const ROOMY_CAP_ENV = {
   MEDIA_SPEND_GLOBAL_MONTHLY_USD: "100000",
 } as const;
 
+/**
+ * Settings that would wire a real provider (or the simulator) through
+ * getMediaProviders(), blanked for every test: the rig injects its providers,
+ * and nothing in this suite may ever construct the Gemini adapter.
+ */
+export const NO_REAL_PROVIDER_ENV = {
+  GEMINI_API_KEY: "",
+  MEDIA_DEV_SIMULATED: "",
+} as const;
+
+/** What createFixtures writes as media_access.granted_by (an operator's note, never an email). */
+export const ACCESS_GRANTED_BY = "integration-test";
+
 export const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 export type TestUser = { id: string; email: string; password: string };
@@ -83,7 +101,12 @@ export function createFixtures(admin: SupabaseClient<Database>) {
   const extraPaths = new Set<string>();
   const storage = createSupabaseMediaStorage({ client: admin });
 
-  async function createUser(label = "media"): Promise<TestUser> {
+  /**
+   * A confirmed user with the signup credits plus TOP_UP and — unless
+   * `mediaAccess: false` — invited to media (a media_access row, as an
+   * operator grants it): media is invite-only since P1.2.
+   */
+  async function createUser(label = "media", options: { mediaAccess?: boolean } = {}): Promise<TestUser> {
     const email = `${label}-${randomUUID()}@integration.test`;
     const password = randomUUID();
     const { data, error } = await admin.auth.admin.createUser({ email, password, email_confirm: true });
@@ -92,7 +115,28 @@ export function createFixtures(admin: SupabaseClient<Database>) {
     users.push(user);
     await initializeCredits(user.id);
     await grantCredits({ userId: user.id, amount: TOP_UP, type: "admin_grant", referenceId: `media-itest-${user.id}` });
+    if (options.mediaAccess !== false) await grantMediaAccess(user);
     return user;
+  }
+
+  /** Invites the user to media (service role, as an operator would with SQL). */
+  async function grantMediaAccess(user: TestUser): Promise<void> {
+    const { error } = await admin.from("media_access").insert({ user_id: user.id, granted_by: ACCESS_GRANTED_BY });
+    if (error) throw error;
+  }
+
+  /** Withdraws the user's invitation (deletes the media_access row). */
+  async function revokeMediaAccess(user: TestUser): Promise<void> {
+    const { data, error } = await admin.from("media_access").delete().eq("user_id", user.id).select("user_id");
+    if (error) throw error;
+    if (data.length !== 1) throw new Error("revokeMediaAccess: no media_access row");
+  }
+
+  /** The user's media_access row as the service role sees it, or null. */
+  async function mediaAccessRow(userId: string) {
+    const { data, error } = await admin.from("media_access").select("*").eq("user_id", userId).maybeSingle();
+    if (error) throw error;
+    return data;
   }
 
   async function single<T>(query: PromiseLike<{ data: T; error: unknown }>): Promise<NonNullable<T>> {
@@ -180,7 +224,7 @@ export function createFixtures(admin: SupabaseClient<Database>) {
     return { episodeId: episode.id, versionId: version.id };
   }
 
-  /** A character profile of the story (as ensureCharacterProfile would create it). */
+  /** A character profile of the story with an appearance, at profile_revision 1 (nothing saved through the service yet). */
   async function seedCharacter(user: TestUser, storyId: string, name = "Mara Quinn") {
     return single(
       admin
@@ -269,6 +313,37 @@ export function createFixtures(admin: SupabaseClient<Database>) {
     return { storyId, shot, keyframe: asset };
   }
 
+  /** The character's profile row as the service role sees it. */
+  async function character(characterId: string) {
+    return single(admin.from("media_characters").select("*").eq("id", characterId).single());
+  }
+
+  /** Every media_characters row of the user. */
+  async function charactersOf(userId: string) {
+    const { data, error } = await admin.from("media_characters").select("*").eq("user_id", userId).order("created_at");
+    if (error) throw error;
+    return data;
+  }
+
+  /** Every media credit ledger row of the user (charges and refunds of all their jobs). */
+  async function mediaLedgerOf(userId: string): Promise<LedgerRow[]> {
+    const { data, error } = await admin
+      .from("credit_transactions")
+      .select("type, amount")
+      .eq("user_id", userId)
+      .like("reference_id", "media_job:%")
+      .order("seq");
+    if (error) throw error;
+    return data;
+  }
+
+  /** Every spend reservation of the user. */
+  async function reservationsOf(userId: string) {
+    const { data, error } = await admin.from("media_spend_reservations").select("job_id").eq("user_id", userId);
+    if (error) throw error;
+    return data;
+  }
+
   async function ledgerFor(userId: string, jobId: string): Promise<LedgerRow[]> {
     const { data, error } = await admin
       .from("credit_transactions")
@@ -355,6 +430,9 @@ export function createFixtures(admin: SupabaseClient<Database>) {
     storage,
     extraPaths,
     createUser,
+    grantMediaAccess,
+    revokeMediaAccess,
+    mediaAccessRow,
     single,
     seedStory,
     seedScript,
@@ -362,6 +440,10 @@ export function createFixtures(admin: SupabaseClient<Database>) {
     seedShot,
     seedAsset,
     seedClipShot,
+    character,
+    charactersOf,
+    mediaLedgerOf,
+    reservationsOf,
     ledgerFor,
     balanceOf,
     job,
@@ -408,6 +490,11 @@ export type RigOptions = {
   slots?: number;
   /** Uses another rig's providers (the same provider account, e.g. a worker restarted after a crash). */
   providersOf?: { image: FakeImageProvider; video: FakeVideoProvider };
+  /**
+   * Wires this image provider instead of the rig's fake one (the local
+   * simulator: no network either). `rig.image` stays the unused fake.
+   */
+  imageProvider?: ImageProvider;
 };
 
 /**
@@ -418,7 +505,8 @@ export function createRig(admin: SupabaseClient<Database>, options: RigOptions =
   const tag = randomBytes(4).toString("hex");
   const image = options.providersOf?.image ?? new FakeImageProvider(`fake-image-${tag}`);
   const video = options.providersOf?.video ?? new FakeVideoProvider(`fake-video-${tag}`);
-  const providers = fakeMediaProviders({ image, video });
+  const fakes = fakeMediaProviders({ image, video });
+  const providers: MediaConfig["providers"] = options.imageProvider ? { ...fakes, image: options.imageProvider } : fakes;
   const slots = { [video.name]: options.slots ?? 3 };
   const config = () =>
     options.config ? options.config(providers, slots) : getMediaConfig({ providers, providerSlots: slots });

@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   analyze: vi.fn(),
   generateStory: vi.fn(),
   generateEpisode: vi.fn(),
+  startMediaJob: vi.fn(),
+  runMediaWorker: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -41,6 +43,8 @@ vi.mock("@/lib/supabase/admin", () => ({
 vi.mock("@/lib/analyzer/service", () => ({ getAnalyzerService: () => ({ analyze: mocks.analyze }) }));
 vi.mock("@/lib/stories/service", () => ({ getStoryService: () => ({ generate: mocks.generateStory }) }));
 vi.mock("@/lib/episodes/service", () => ({ getEpisodeService: () => ({ generate: mocks.generateEpisode }) }));
+vi.mock("@/lib/media/service", () => ({ getMediaService: () => ({ startJob: mocks.startMediaJob }) }));
+vi.mock("@/lib/media/worker", () => ({ getMediaWorkerDeps: () => ({}), runMediaWorker: mocks.runMediaWorker }));
 
 import { analyzeDrama } from "@/lib/analyzer/actions";
 import { AnalyzerError } from "@/lib/analyzer/errors";
@@ -48,6 +52,8 @@ import { RATE_LIMITS } from "@/lib/config/rate-limits";
 import { generateEpisodeAction } from "@/lib/episodes/actions";
 import { EpisodeError } from "@/lib/episodes/errors";
 import { generateStoryAction } from "@/lib/stories/actions";
+import { startCharacterReferenceAction } from "@/lib/media/actions";
+import { MediaError, type MediaErrorCode } from "@/lib/media/errors";
 import { StoryError } from "@/lib/stories/errors";
 import { SAMPLE_SOURCE } from "@/tests/support/drama-source";
 
@@ -76,6 +82,26 @@ const storyForm = () =>
     target: "",
     direction: "",
   });
+
+const mediaStart = () => ({ requestId: crypto.randomUUID(), characterId: crypto.randomUUID(), shownRevision: 2 });
+
+/** Media start refusals that start nothing (lib/media/actions.ts MEDIA_START_PRE_CLAIM). */
+const MEDIA_PRE_CLAIM: MediaErrorCode[] = [
+  "UNAUTHORIZED",
+  "NO_MEDIA_ACCESS",
+  "MEDIA_UNAVAILABLE",
+  "CHARACTER_NOT_FOUND",
+  "STORY_NOT_FOUND",
+  "CHARACTER_NOT_IN_STORY",
+  "PROFILE_CHANGED",
+  "APPEARANCE_REQUIRED",
+  "GENERATION_IN_PROGRESS",
+  "REGENERATION_LIMIT",
+  "RUNNING_LIMIT",
+  "FAILURE_LIMIT",
+  "ATTEMPT_LIMIT",
+  "SPEND_LIMIT",
+];
 
 const episodeForm = () =>
   formData({
@@ -120,6 +146,33 @@ describe("refused AI submissions and analytics_events", () => {
 
     expect(mocks.insert).not.toHaveBeenCalled();
     expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it("a flood of media start refusals that started nothing writes no rows", async () => {
+    for (const code of MEDIA_PRE_CLAIM) {
+      mocks.startMediaJob.mockRejectedValue(new MediaError(code));
+      for (let i = 0; i < 5; i += 1) {
+        expect(await startCharacterReferenceAction(mediaStart())).toMatchObject({ status: "error", retryable: false });
+      }
+    }
+
+    expect(mocks.startMediaJob).toHaveBeenCalledTimes(MEDIA_PRE_CLAIM.length * 5);
+    expect(mocks.insert).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.runMediaWorker).not.toHaveBeenCalled();
+  });
+
+  it("media start failures that are recorded (insufficient credits) stop at the per-user daily backstop", async () => {
+    mocks.startMediaJob.mockRejectedValue(new MediaError("INSUFFICIENT_CREDITS"));
+    const { limit } = RATE_LIMITS.analyticsEvents;
+
+    for (let i = 0; i < limit + 20; i += 1) await startCharacterReferenceAction(mediaStart());
+
+    expect(mocks.insert).toHaveBeenCalledTimes(limit);
+    expect(mocks.insert.mock.calls[0][0]).toMatchObject({
+      event: "media_job_start_failed",
+      properties: { kind: "character_reference", reason: "INSUFFICIENT_CREDITS" },
+    });
   });
 
   it("refusals that are still recorded (insufficient credits) stop at the per-user daily backstop", async () => {

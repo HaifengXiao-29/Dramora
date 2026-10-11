@@ -46,6 +46,7 @@ const SECRETS = [
   /\bwhsec_[A-Za-z0-9]+/g, // Stripe webhook secrets
   /\bsk-ant-[A-Za-z0-9_-]+/g, // Anthropic keys
   /\bsb_(?:secret|publishable)_[A-Za-z0-9_-]+/g, // Supabase keys
+  /AIza[0-9A-Za-z_-]{35}/g, // Google API keys (Gemini), even glued to other text
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/g, // JWTs (Supabase anon/service-role keys, sessions)
   /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi,
 ];

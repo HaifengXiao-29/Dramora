@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import { MEDIA_LIMITS } from "@/lib/config/media";
 import {
+  approveReferenceSchema,
   assetIdSchema,
   cancelMediaJobSchema,
   characterProfileSchema,
+  clearReferenceSchema,
   createShotSchema,
+  saveCharacterProfileSchema,
   startCharacterReferenceSchema,
   startKeyframeSchema,
   startVideoClipSchema,
@@ -31,7 +34,11 @@ const SHOT = {
 
 describe("start and cancel schemas", () => {
   it("accept a request id and the subject id (lower-cased)", () => {
-    expect(startCharacterReferenceSchema.parse({ requestId: ID, characterId: ID2.toUpperCase() })).toEqual({ requestId: ID, characterId: ID2 });
+    expect(startCharacterReferenceSchema.parse({ requestId: ID, characterId: ID2.toUpperCase(), shownRevision: 3 })).toEqual({
+      requestId: ID,
+      characterId: ID2,
+      shownRevision: 3,
+    });
     expect(startKeyframeSchema.parse({ requestId: ID.toUpperCase(), shotId: ID2 })).toEqual({ requestId: ID, shotId: ID2 });
     expect(startVideoClipSchema.parse({ requestId: ID, shotId: ID2 })).toEqual({ requestId: ID, shotId: ID2 });
     expect(cancelMediaJobSchema.parse({ jobId: ID })).toEqual({ jobId: ID });
@@ -40,7 +47,7 @@ describe("start and cancel schemas", () => {
   it("refuse missing or malformed ids with a user message", () => {
     expect(messages(startKeyframeSchema.safeParse({ requestId: "x", shotId: ID }))).toEqual(["requestId: Please reload the page and try again."]);
     expect(messages(startVideoClipSchema.safeParse({ requestId: ID, shotId: "../etc" }))).toEqual(["shotId: Shot not found."]);
-    expect(messages(startCharacterReferenceSchema.safeParse({ requestId: ID }))).toEqual(["characterId: Character not found."]);
+    expect(messages(startCharacterReferenceSchema.safeParse({ requestId: ID, shownRevision: 1 }))).toEqual(["characterId: Character not found."]);
     expect(messages(cancelMediaJobSchema.safeParse({ jobId: 7 }))).toEqual(["jobId: Generation not found."]);
   });
 
@@ -56,6 +63,75 @@ describe("start and cancel schemas", () => {
       estimateUsdMicros: 0,
     });
     expect(parsed).toEqual({ requestId: ID, shotId: ID2 });
+  });
+});
+
+describe("the shown profile revision of a character-reference start", () => {
+  it("is required, a whole number of at least 1, from JSON or a form", () => {
+    const base = { requestId: ID, characterId: ID2 };
+    expect(startCharacterReferenceSchema.parse({ ...base, shownRevision: 1 }).shownRevision).toBe(1);
+    expect(startCharacterReferenceSchema.parse({ ...base, shownRevision: " 12 " }).shownRevision).toBe(12);
+    expect(startCharacterReferenceSchema.parse({ ...base, shownRevision: 2_147_483_647 }).shownRevision).toBe(2_147_483_647);
+    for (const shownRevision of [undefined, null, 0, -1, 1.5, "1.5", "", "x", "1e3", 2_147_483_648, "99999999999", Number.NaN]) {
+      expect(messages(startCharacterReferenceSchema.safeParse({ ...base, shownRevision })), String(shownRevision)).toEqual([
+        "shownRevision: Please reload the page and try again.",
+      ]);
+    }
+  });
+});
+
+describe("saveCharacterProfileSchema", () => {
+  const SAVE = { storyId: ID, name: "Mara Quinn", appearance: "Short dark hair", wardrobe: "", consistentTraits: "", shownRevision: 0 };
+
+  it("accepts the story, the bible name, the three fields and the shown revision (0 = no profile yet)", () => {
+    expect(saveCharacterProfileSchema.parse({ ...SAVE, storyId: ID.toUpperCase(), name: "  Mara Quinn\u0000 ", shownRevision: "0" })).toEqual({
+      ...SAVE,
+      storyId: ID,
+    });
+    expect(saveCharacterProfileSchema.parse({ ...SAVE, shownRevision: 7 }).shownRevision).toBe(7);
+    // The fields follow characterProfileSchema (trim, CRLF → LF, NUL dropped).
+    expect(saveCharacterProfileSchema.parse({ ...SAVE, appearance: " Tall,\r\nfreckles\u0000 " }).appearance).toBe("Tall,\nfreckles");
+  });
+
+  it("refuses a missing or unusable story, name or revision with a reload message", () => {
+    expect(messages(saveCharacterProfileSchema.safeParse({ ...SAVE, storyId: "x" }))).toEqual(["storyId: Story not found."]);
+    for (const name of ["", "   ", "\u0000", "n".repeat(81), "bad \ud800", 5, null]) {
+      expect(messages(saveCharacterProfileSchema.safeParse({ ...SAVE, name })), String(name)).toEqual([
+        "name: Please reload the page and try again.",
+      ]);
+    }
+    expect(saveCharacterProfileSchema.safeParse({ ...SAVE, name: "n".repeat(80) }).success).toBe(true);
+    for (const shownRevision of [undefined, -1, 0.5, "x", "-1", 2_147_483_648]) {
+      expect(messages(saveCharacterProfileSchema.safeParse({ ...SAVE, shownRevision })), String(shownRevision)).toEqual([
+        "shownRevision: Please reload the page and try again.",
+      ]);
+    }
+  });
+
+  it("bounds the fields like characterProfileSchema", () => {
+    const result = saveCharacterProfileSchema.safeParse({ ...SAVE, appearance: "a".repeat(MEDIA_LIMITS.appearanceMaxChars + 1) });
+    expect(messages(result)).toEqual([`appearance: Keep the appearance under ${MEDIA_LIMITS.appearanceMaxChars} characters.`]);
+  });
+
+  it("never takes ownership, the character id or the revision to write from the client", () => {
+    const parsed = saveCharacterProfileSchema.parse({ ...SAVE, userId: ID3, characterId: ID4, profileRevision: 99, approvedAssetId: ID2 });
+    expect(Object.keys(parsed).sort()).toEqual(["appearance", "consistentTraits", "name", "shownRevision", "storyId", "wardrobe"]);
+  });
+});
+
+describe("approve and clear reference schemas", () => {
+  it("take only the character and (to approve) the image, lower-cased", () => {
+    expect(approveReferenceSchema.parse({ characterId: ID.toUpperCase(), assetId: ID2.toUpperCase(), userId: ID3 })).toEqual({
+      characterId: ID,
+      assetId: ID2,
+    });
+    expect(clearReferenceSchema.parse({ characterId: ID, assetId: ID2 })).toEqual({ characterId: ID });
+  });
+
+  it("refuse malformed ids with a user message", () => {
+    expect(messages(approveReferenceSchema.safeParse({ characterId: ID, assetId: "../x" }))).toEqual(["assetId: Image not found."]);
+    expect(messages(approveReferenceSchema.safeParse({ characterId: "x", assetId: ID }))).toEqual(["characterId: Character not found."]);
+    expect(messages(clearReferenceSchema.safeParse({}))).toEqual(["characterId: Character not found."]);
   });
 });
 

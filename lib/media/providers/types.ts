@@ -3,9 +3,12 @@ import "server-only";
 /**
  * The provider-independent media interfaces (M11, decision D-1). Application
  * code depends only on these; each vendor's request format, auth, polling and
- * error mapping live in one adapter file under lib/media/providers/ (none in
- * P1.1: tests use tests/support/fake-media.ts, and no environment variable
- * can select a fake in the app).
+ * error mapping live in one adapter file under lib/media/providers/ (P1.2:
+ * the Gemini image adapter, gemini.ts; no video adapter until P1.3). The
+ * local-development image simulator (simulated-image.ts) implements
+ * ImageProvider too, behind its own gate in lib/media/config.ts. Tests use
+ * tests/support/fake-media.ts, and no environment variable can select a fake
+ * in the app.
  *
  * Everything a provider returns is untrusted: files are validated
  * (lib/media/validate.ts) before they are stored, result URLs are fetched only
@@ -145,8 +148,10 @@ export interface VideoProvider {
 }
 
 /**
- * The providers the media service runs with, injected into it (deps). P1.1
- * ships none (lib/media/config.ts): media stays unavailable in the app.
+ * The providers the media service runs with, injected into it (deps).
+ * getMediaProviders() (lib/media/config.ts) wires the image provider — the
+ * local simulator behind its development-only gate, else the Gemini adapter
+ * when GEMINI_API_KEY is set, else none — and no video provider until P1.3.
  */
 export type MediaProviders = {
   image: ImageProvider | null;

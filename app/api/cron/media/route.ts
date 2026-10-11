@@ -18,9 +18,10 @@ import { getCronSecret, isAuthorizedCronRequest } from "@/lib/ops/cron-auth";
  * CRON_SECRET, 401 for anything else.
  *
  * While media is unavailable (MEDIA_ENABLED off, spending caps missing or
- * invalid, or no provider wired in — always the case in P1.1) the tick does
- * nothing at all: 200 { ok: true, skipped: "disabled" } without a database
- * or provider call. Deleted files are still removed meanwhile: the
+ * invalid, or no provider wired in at all — no GEMINI_API_KEY and no local
+ * simulator) the tick does nothing at all: 200 { ok: true, skipped:
+ * "disabled" } without a database or provider call, so queued jobs (charged)
+ * wait until media is back on. Deleted files are still removed meanwhile: the
  * maintenance sweep drains the storage tombstones whatever the media
  * configuration (lib/ops/maintenance.ts).
  *

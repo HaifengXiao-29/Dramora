@@ -31,7 +31,9 @@ const MEDIA_CAPS = {
   MEDIA_SPEND_GLOBAL_DAILY_USD: "21.5",
   MEDIA_SPEND_GLOBAL_MONTHLY_USD: "201.25",
 };
-const MEDIA_NAMES = ["MEDIA_ENABLED", ...Object.keys(MEDIA_CAPS)];
+const MEDIA_NAMES = ["MEDIA_ENABLED", ...Object.keys(MEDIA_CAPS), "GEMINI_API_KEY", "MEDIA_DEV_SIMULATED"];
+/** A dummy Gemini key (never a real one): config.status must never log it. */
+const GEMINI_KEY = "test-gemini-key-value-777-0123456789";
 
 const ALL_NAMES = [
   ...Object.keys(SECRETS),
@@ -87,7 +89,7 @@ describe("getConfigStatus", () => {
       cronSecret: true,
       rateLimitSalt: true,
       anthropicEnvOverrides: [],
-      media: { enabled: false, reason: "disabled", spendCapsConfigured: false, providers: "none" },
+      media: { enabled: false, reason: "disabled", spendCapsConfigured: false, providers: "none", imageProvider: "none" },
     });
   });
 
@@ -109,22 +111,45 @@ describe("getConfigStatus", () => {
       appUrlPublicHttps: false,
       cronSecret: false,
       rateLimitSalt: false,
-      media: { enabled: false, reason: "disabled", spendCapsConfigured: false, providers: "none" },
+      media: { enabled: false, reason: "disabled", spendCapsConfigured: false, providers: "none", imageProvider: "none" },
     });
   });
 
-  it("reports media as unavailable without a provider adapter (P1.1), with the cap state as a boolean", () => {
+  it("reports media as unavailable without a provider adapter, with the cap state as a boolean", () => {
     stubAll({ MEDIA_ENABLED: "true", ...MEDIA_CAPS });
-    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "no_provider", spendCapsConfigured: true, providers: "none" });
+    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "no_provider", spendCapsConfigured: true, providers: "none", imageProvider: "none" });
 
     stubAll({ MEDIA_ENABLED: "true", ...MEDIA_CAPS, MEDIA_SPEND_GLOBAL_DAILY_USD: "" });
-    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "no_spend_caps", spendCapsConfigured: false, providers: "none" });
+    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "no_spend_caps", spendCapsConfigured: false, providers: "none", imageProvider: "none" });
 
     stubAll({ MEDIA_ENABLED: "true", ...MEDIA_CAPS, MEDIA_SPEND_USER_DAILY_USD: "-1" });
-    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "invalid_spend_caps", spendCapsConfigured: false, providers: "none" });
+    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "invalid_spend_caps", spendCapsConfigured: false, providers: "none", imageProvider: "none" });
 
     stubAll({ MEDIA_ENABLED: "false", ...MEDIA_CAPS });
-    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "disabled", spendCapsConfigured: true, providers: "none" });
+    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "disabled", spendCapsConfigured: true, providers: "none", imageProvider: "none" });
+  });
+
+  it("reports which image provider is wired in: Gemini with a key, the simulator only in local development (it wins)", () => {
+    stubAll({ MEDIA_ENABLED: "true", ...MEDIA_CAPS, GEMINI_API_KEY: GEMINI_KEY });
+    expect(getConfigStatus().media).toEqual({ enabled: true, reason: null, spendCapsConfigured: true, providers: "configured", imageProvider: "gemini" });
+
+    // The simulator flag outside local development (NODE_ENV=test here) turns the image provider off (fail closed:
+    // asking for the simulator never falls through to paid Gemini calls).
+    vi.stubEnv("MEDIA_DEV_SIMULATED", "true");
+    expect(getConfigStatus().media).toMatchObject({ enabled: false, reason: "no_provider", providers: "none", imageProvider: "none" });
+
+    stubAll({ NODE_ENV: "development", NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321" });
+    expect(getConfigStatus()).toMatchObject({
+      nodeEnv: "development",
+      media: { enabled: true, reason: null, spendCapsConfigured: true, providers: "configured", imageProvider: "simulated" },
+    });
+
+    vi.stubEnv("VERCEL_ENV", "preview");
+    expect(getConfigStatus().media).toMatchObject({ enabled: false, reason: "no_provider", providers: "none", imageProvider: "none" });
+    vi.stubEnv("MEDIA_DEV_SIMULATED", "");
+    expect(getConfigStatus().media.imageProvider).toBe("gemini");
+    vi.stubEnv("GEMINI_API_KEY", "");
+    expect(getConfigStatus().media).toMatchObject({ enabled: false, reason: "no_provider", providers: "none", imageProvider: "none" });
   });
 
   it("flags mismatched Stripe modes, malformed values and a non-public app URL", () => {
@@ -221,7 +246,7 @@ describe("getConfigStatus", () => {
 
 describe("logConfigStatus", () => {
   it("logs one config.status line that contains no configured value", () => {
-    stubAll({ ...SECRETS, STRIPE_EXPECTED_MODE: "live", MEDIA_ENABLED: "true", ...MEDIA_CAPS });
+    stubAll({ ...SECRETS, STRIPE_EXPECTED_MODE: "live", MEDIA_ENABLED: "true", ...MEDIA_CAPS, GEMINI_API_KEY: GEMINI_KEY });
 
     logConfigStatus();
 
@@ -235,6 +260,11 @@ describe("logConfigStatus", () => {
     ]);
     for (const value of Object.values(SECRETS)) expect(logged).not.toContain(value);
     for (const value of Object.values(MEDIA_CAPS)) expect(logged).not.toContain(value);
+    expect(logged).not.toContain(GEMINI_KEY);
+    expect(logger.info).toHaveBeenCalledWith(
+      "config.status",
+      expect.objectContaining({ media: expect.objectContaining({ enabled: true, imageProvider: "gemini" }) }),
+    );
     expect(logged).not.toContain("prodref123");
     expect(logged).not.toContain("dramora-prod.com");
   });

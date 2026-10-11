@@ -1,11 +1,21 @@
 /**
- * M11 P1.1 media integration tests: the REAL media service and worker
+ * M11 P1.1 / P1.2 media integration tests: the REAL media service and worker
  * (lib/media/*) against the local Supabase stack — media tables and their
  * triggers, media_claim_jobs / media_reserve_spend, the credit ledger
- * (deduct_credits / refund_credits), rate-limit counters and Supabase
- * Storage (the private "media" bucket) — with the providers replaced by the
- * scriptable fakes (tests/support/fake-media.ts). Nothing calls a provider
- * over the network, no provider key exists, nothing costs money.
+ * (deduct_credits / refund_credits), rate-limit counters, the invite-only
+ * media_access table and Supabase Storage (the private "media" bucket) — with
+ * the providers replaced by the scriptable fakes (tests/support/fake-media.ts)
+ * or, once, the local image simulator. Nothing calls a provider over the
+ * network, no provider key exists (GEMINI_API_KEY is blanked for every test),
+ * nothing costs money.
+ *
+ * P1.2 adds character references: saving a profile (compare-and-swap on
+ * profile_revision) → generating a reference from the revision the page
+ * showed → approving it, the stale-page and empty-appearance refusals (before
+ * any charge; after a claim the claim is undone), media_access failing closed
+ * under real RLS, the approval rules (the service's and the database's), the
+ * page's RLS reads (lib/db/media.ts) with a real session, and cancelling,
+ * settling and serving files for a user whose access was withdrawn.
  *
  * Delivery goes through the real route handler (GET /api/media/assets/[id])
  * with real session cookies: users sign in through the app's own server
@@ -23,6 +33,7 @@
  */
 import { createHmac, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { inflateSync } from "node:zlib";
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,8 +62,10 @@ import { GET as getAssetRoute } from "@/app/api/media/assets/[id]/route";
 import { sessionCookieName } from "@/lib/auth/stored-session";
 import { MEDIA_CREDIT_COSTS, mediaJobCost } from "@/lib/config/credits";
 import { MEDIA_LIMITS, MEDIA_MIME } from "@/lib/config/media";
-import { MEDIA_TIMINGS, getMediaConfig } from "@/lib/media/config";
+import { listStoryCharacterMedia } from "@/lib/db/media";
+import { MEDIA_TIMINGS, getMediaConfig, getMediaImageProviderKind, getMediaProviders } from "@/lib/media/config";
 import { MediaError, type MediaErrorCode, type MediaFailureCode } from "@/lib/media/errors";
+import { SIMULATED_IMAGE_PROVIDER_NAME, createSimulatedImageProvider } from "@/lib/media/providers/simulated-image";
 import { isMediaRuleError } from "@/lib/media/repository";
 import { MEDIA_BUCKET, MediaStorageError, isMediaStorageError, mediaPath } from "@/lib/media/storage";
 import { validateImage, validateVideo } from "@/lib/media/validate";
@@ -71,6 +84,8 @@ import {
   pngBytes,
 } from "../support/fake-media";
 import {
+  ACCESS_GRANTED_BY,
+  NO_REAL_PROVIDER_ENV,
   ROOMY_CAP_ENV,
   anonKey,
   clientOptions,
@@ -106,6 +121,48 @@ function mintToken(sub: string, claims: Record<string, unknown>): string {
   return `${head}.${body}.${createHmac("sha256", secret).update(`${head}.${body}`).digest("base64url")}`;
 }
 
+/**
+ * Decodes a PNG's pixel data (all IDAT chunks inflated): a browser can show
+ * it only if this works and yields exactly one filter byte plus a full row of
+ * pixels per line. Returns the size and colour type it found.
+ */
+function decodePng(bytes: Uint8Array): { width: number; height: number; colorType: number; rows: number } {
+  const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  expect(view.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  let offset = 8;
+  let header: { width: number; height: number; bitDepth: number; colorType: number } | null = null;
+  let paletteEntries = 0;
+  const data: Buffer[] = [];
+  while (offset < view.byteLength) {
+    const length = view.readUInt32BE(offset);
+    const type = view.toString("latin1", offset + 4, offset + 8);
+    const body = view.subarray(offset + 8, offset + 8 + length);
+    if (type === "IHDR") header = { width: body.readUInt32BE(0), height: body.readUInt32BE(4), bitDepth: body[8], colorType: body[9] };
+    if (type === "PLTE") paletteEntries = length / 3;
+    if (type === "IDAT") data.push(body);
+    offset += 12 + length;
+    if (type === "IEND") break;
+  }
+  if (!header) throw new Error("no IHDR");
+  expect(header.bitDepth).toBe(8);
+  // Samples per pixel: greyscale, RGB, palette index, greyscale + alpha, RGBA.
+  const channels = ({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 } as Record<number, number>)[header.colorType];
+  expect(channels, "colour type").toBeDefined();
+  if (header.colorType === 3) expect(paletteEntries).toBeGreaterThan(0);
+  const pixels = inflateSync(Buffer.concat(data));
+  const stride = 1 + header.width * channels;
+  expect(pixels.byteLength).toBe(header.height * stride);
+  for (let row = 0; row < header.height; row++) {
+    // Each scanline starts with a filter type 0–4; unfiltered palette rows must name existing palette entries.
+    const filter = pixels[row * stride];
+    expect(filter).toBeLessThanOrEqual(4);
+    if (header.colorType === 3 && filter === 0) {
+      for (let x = 1; x < stride; x++) if (pixels[row * stride + x] >= paletteEntries) throw new Error(`row ${row}: index out of the palette`);
+    }
+  }
+  return { width: header.width, height: header.height, colorType: header.colorType, rows: pixels.byteLength / stride };
+}
+
 describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake providers)", () => {
   let admin: SupabaseClient<Database>;
   let fx: Fixtures;
@@ -116,7 +173,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
   });
 
   beforeEach(() => {
-    for (const [name, value] of Object.entries(ROOMY_CAP_ENV)) vi.stubEnv(name, value);
+    for (const [name, value] of Object.entries({ ...ROOMY_CAP_ENV, ...NO_REAL_PROVIDER_ENV })) vi.stubEnv(name, value);
   });
 
   afterEach(() => {
@@ -137,8 +194,9 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
     return r;
   }
 
-  const startRef = (r: Rig, user: TestUser, characterId: string, requestId = randomUUID()) =>
-    r.service.startJob(user.id, { kind: "character_reference", subjectId: characterId, requestId });
+  /** A reference of the profile at `shownRevision` (the revision the page showed; seedCharacter's profiles are at 1). */
+  const startRef = (r: Rig, user: TestUser, characterId: string, requestId = randomUUID(), shownRevision = 1) =>
+    r.service.startJob(user.id, { kind: "character_reference", subjectId: characterId, requestId, shownRevision });
   const startClip = (r: Rig, user: TestUser, shotId: string, requestId = randomUUID()) =>
     r.service.startJob(user.id, { kind: "video_clip", subjectId: shotId, requestId });
 
@@ -202,6 +260,31 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
     return new Uint8Array(await response.arrayBuffer());
   }
 
+  /** Runs `read` in a request scope carrying `cookie` (as the browser sends it), e.g. the page's lib/db reads. */
+  async function withSession<T>(cookie: string, read: () => Promise<T>): Promise<T> {
+    request.cookies = new Map(
+      cookie
+        .split("; ")
+        .filter(Boolean)
+        .map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)] as [string, string]),
+    );
+    request.headers = new Headers({ cookie });
+    try {
+      return await read();
+    } finally {
+      request.cookies = new Map();
+      request.headers = new Headers();
+    }
+  }
+
+  /** A supabase-js client (anon key) signed in as the user: what a browser holding their session could do. */
+  async function signedInClient(user: TestUser): Promise<SupabaseClient<Database>> {
+    const client = createClient<Database>(url!, anonKey!, clientOptions);
+    const { error } = await client.auth.signInWithPassword({ email: user.email, password: user.password });
+    if (error) throw error;
+    return client;
+  }
+
   /** The job settled as failed with `code`, refunded exactly once, and nothing more happens on later ticks and sweeps. */
   async function expectRefundedOnce(r: Rig, user: TestUser, jobId: string, code: MediaFailureCode, cost: number, balance: number) {
     for (let i = 0; i < 2; i++) {
@@ -241,7 +324,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       });
       expect(profile.profile_revision).toBe(2);
 
-      const refStart = await startRef(r, user, character.id);
+      const refStart = await startRef(r, user, character.id, randomUUID(), profile.profile_revision);
       expect(refStart).toMatchObject({ kind: "character_reference", status: "queued", creditsCharged: IMAGE_COST, replayed: false });
       expect(await fx.reservation(refStart.jobId)).toMatchObject({
         user_id: user.id,
@@ -293,9 +376,10 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
         height: 1376,
       });
 
-      // Approval (the P1.2 flow): the database accepts only a ready reference of this character.
-      const approved = await admin.from("media_characters").update({ approved_asset_id: refAsset.id }).eq("id", character.id);
-      expect(approved.error).toBeNull();
+      // Approval (the P1.2 flow): only a ready reference of this character (the service checks, the database enforces).
+      const approved = await r.service.approveReference(user.id, character.id, refAsset.id);
+      expect(approved).toMatchObject({ character: { id: character.id, approved_asset_id: refAsset.id, profile_revision: 2 }, changed: true });
+      expect((await fx.character(character.id)).approved_asset_id).toBe(refAsset.id);
 
       // ------------------------------------------------ the shot's keyframe (from the approved reference)
       const shot = await r.service.createShot(user.id, {
@@ -1318,6 +1402,606 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       }
       expect(await tombstone()).toEqual([]);
       expect(await fx.download(path)).toBeNull();
+    });
+  });
+
+  // ======================================================================
+  // Character references (P1.2): profiles, references, approval, invite-only access
+  // ======================================================================
+
+  describe("character references (P1.2)", () => {
+    const PROFILE = {
+      appearance: "Short dark hair, a scar over the left brow.",
+      wardrobe: "Green raincoat, brass compass on a cord.",
+      consistentTraits: "Always carries the ledger.",
+    };
+    type Profile = typeof PROFILE;
+
+    const save = (r: Rig, user: TestUser, storyId: string, name: string, profile: Profile, shownRevision: number) =>
+      r.service.saveCharacterProfile(user.id, { storyId, name, profile, shownRevision });
+
+    /** Nothing of a refused start was written: no job, no media charge, no spend reserved, the balance unchanged. */
+    async function expectNothingCharged(user: TestUser, startBalance: number, jobs = 0) {
+      expect(await fx.jobsOf(user.id)).toHaveLength(jobs);
+      if (jobs === 0) {
+        expect(await fx.mediaLedgerOf(user.id)).toEqual([]);
+        expect(await fx.reservationsOf(user.id)).toEqual([]);
+      }
+      expect(await fx.balanceOf(user.id)).toBe(startBalance);
+    }
+
+    it("the suite never wires a real provider: no Gemini key, no simulator", () => {
+      expect(process.env.GEMINI_API_KEY).toBe("");
+      expect(getMediaImageProviderKind()).toBe("none");
+      expect(getMediaProviders().image).toBeNull();
+    });
+
+    it("save a profile → generate a reference from the shown revision → stored → approved; edits keep the approval; the page reads it through RLS", async () => {
+      const user = await fx.createUser("media-ref-flow");
+      const stranger = await fx.createUser("media-ref-stranger");
+      const r = rig(user);
+      const startBalance = await fx.balanceOf(user.id);
+      const { storyId, storyVersionId } = await fx.seedStory(user);
+
+      expect(await r.service.getAvailability(user.id)).toEqual({ available: true, imageProvider: "gemini" });
+
+      // A name that isn't in the story's current bible: refused, nothing created.
+      await expectMediaError(save(r, user, storyId, "Nobody Atall", PROFILE, 0), "CHARACTER_NOT_IN_STORY");
+      expect(await fx.charactersOf(user.id)).toEqual([]);
+
+      // The first save from a page that showed no profile: created (revision 1) and saved (revision 2).
+      const saved = await save(r, user, storyId, "  mara QUINN ", PROFILE, 0);
+      expect(saved).toMatchObject({
+        user_id: user.id,
+        story_id: storyId,
+        display_name: "Mara Quinn",
+        name_key: "mara quinn",
+        linked_story_version_id: storyVersionId,
+        appearance: PROFILE.appearance,
+        wardrobe: PROFILE.wardrobe,
+        consistent_traits: PROFILE.consistentTraits,
+        approved_asset_id: null,
+        profile_revision: 2,
+      });
+
+      // Another tab that also showed no profile, or showed an older revision: refused, never overwriting.
+      await expectMediaError(save(r, user, storyId, "Mara Quinn", { ...PROFILE, appearance: "Long red hair." }, 0), "PROFILE_CHANGED");
+      await expectMediaError(save(r, user, storyId, "Mara Quinn", { ...PROFILE, appearance: "Long red hair." }, 1), "PROFILE_CHANGED");
+      await expectMediaError(save(r, user, storyId, "Mara Quinn", { ...PROFILE, appearance: "Long red hair." }, 7), "PROFILE_CHANGED");
+      expect(await fx.character(saved.id)).toMatchObject({ appearance: PROFILE.appearance, profile_revision: 2 });
+
+      // Two tabs saving the same revision at once: the database's compare-and-swap lets exactly one win.
+      const racing = await Promise.allSettled([
+        save(r, user, storyId, "Mara Quinn", { ...PROFILE, wardrobe: "A grey wool coat." }, 2),
+        save(r, user, storyId, "Mara Quinn", { ...PROFILE, wardrobe: "A yellow oilskin." }, 2),
+      ]);
+      const won = racing.filter((result) => result.status === "fulfilled");
+      expect(won).toHaveLength(1);
+      const lost = racing.find((result) => result.status === "rejected");
+      expect(lost?.reason).toBeInstanceOf(MediaError);
+      expect((lost?.reason as MediaError).code).toBe("PROFILE_CHANGED");
+      const winner = won[0].value;
+      expect(winner.profile_revision).toBe(3);
+      expect(await fx.character(saved.id)).toMatchObject({ wardrobe: winner.wardrobe, profile_revision: 3 });
+      expect(await fx.charactersOf(user.id)).toHaveLength(1);
+      expect(await fx.mediaLedgerOf(user.id)).toEqual([]);
+
+      // Generate from the revision the page shows now: charged once, queued, run by the worker, stored.
+      const revision = winner.profile_revision;
+      const started = await startRef(r, user, saved.id, randomUUID(), revision);
+      expect(started).toMatchObject({ kind: "character_reference", status: "queued", creditsCharged: IMAGE_COST, replayed: false });
+      expect(await fx.ledgerFor(user.id, started.jobId)).toEqual([{ type: "generation", amount: -IMAGE_COST }]);
+      expect(await r.tick()).toMatchObject({ claimed: 1, succeeded: 1, failed: 0 });
+      expect(await fx.job(started.jobId)).toMatchObject({ status: "succeeded", output_asset_id: started.jobId, credits_refunded: false });
+      // The prompt carried the saved description the page showed.
+      expect(r.image.requests).toHaveLength(1);
+      expect(r.image.requests[0].prompt).toContain(winner.wardrobe);
+      expect(r.image.requests[0].prompt).toContain(PROFILE.appearance);
+      const [asset] = await fx.assetsOf(user.id);
+      expect(asset).toMatchObject({
+        id: started.jobId,
+        job_id: started.jobId,
+        kind: "character_reference",
+        character_id: saved.id,
+        story_id: storyId,
+        status: "ready",
+        mime: MEDIA_MIME.png,
+      });
+      const stored = await fx.download(asset.path);
+      expect(sha256(stored!)).toBe(asset.sha256);
+      expect(validateImage(stored!, { maxBytes: MEDIA_LIMITS.maxImageBytes, allowedSizes: [[768, 1376]] })).toMatchObject({
+        width: 768,
+        height: 1376,
+      });
+
+      // Approve it: the pointer is set, the profile revision doesn't move.
+      const approved = await r.service.approveReference(user.id, saved.id, asset.id);
+      expect(approved).toMatchObject({ character: { id: saved.id, approved_asset_id: asset.id, profile_revision: revision }, changed: true });
+      expect((await fx.character(saved.id)).approved_asset_id).toBe(asset.id);
+
+      // Editing the profile keeps the approved reference (the PO's default).
+      const edited = await save(
+        r,
+        user,
+        storyId,
+        "Mara Quinn",
+        { appearance: winner.appearance, wardrobe: winner.wardrobe, consistentTraits: "Hums sea shanties." },
+        revision,
+      );
+      expect(edited).toMatchObject({ approved_asset_id: asset.id, profile_revision: revision + 1, consistent_traits: "Hums sea shanties." });
+
+      // Clear, clear again (nothing to clear), approve again.
+      expect(await r.service.clearReference(user.id, saved.id)).toMatchObject({ approved_asset_id: null, profile_revision: revision + 1 });
+      expect(await r.service.clearReference(user.id, saved.id)).toMatchObject({ approved_asset_id: null });
+      expect((await fx.character(saved.id)).approved_asset_id).toBeNull();
+      expect(await r.service.approveReference(user.id, saved.id, asset.id)).toMatchObject({
+        character: { approved_asset_id: asset.id },
+        changed: true,
+      });
+
+      // The page that showed the revision before the edit can't start a new reference from it.
+      await expectMediaError(startRef(r, user, saved.id, randomUUID(), revision), "PROFILE_CHANGED");
+      expect(await fx.jobsOf(user.id)).toHaveLength(1);
+
+      // The page's reads (lib/db/media.ts) through the user's own session and RLS: granted columns only.
+      const cookie = await sessionCookieFor(user);
+      const media = await withSession(cookie, () => listStoryCharacterMedia(storyId));
+      expect(media).toHaveLength(1);
+      expect(media[0].profile).toMatchObject({
+        id: saved.id,
+        storyId,
+        displayName: "Mara Quinn",
+        nameKey: "mara quinn",
+        linkedStoryVersionId: storyVersionId,
+        appearance: PROFILE.appearance,
+        consistentTraits: "Hums sea shanties.",
+        approvedAssetId: asset.id,
+        profileRevision: revision + 1,
+      });
+      expect(media[0].references).toEqual([
+        { id: asset.id, characterId: saved.id, jobId: started.jobId, mime: MEDIA_MIME.png, width: 768, height: 1376, createdAt: expect.any(String) },
+      ]);
+      expect(media[0].latestJob).toMatchObject({
+        id: started.jobId,
+        characterId: saved.id,
+        status: "succeeded",
+        creditsCharged: IMAGE_COST,
+        creditsRefunded: false,
+        outputAssetId: asset.id,
+        errorCode: null,
+      });
+      expect(media[0].generationsUsed).toBe(1);
+      // The browser loads the image from the asset route (the card's <img src="/api/media/assets/<id>">).
+      const image = await getAsset(asset.id, cookie);
+      expect(image.status).toBe(200);
+      expect(image.headers.get("content-type")).toBe(MEDIA_MIME.png);
+      expect(sha256(await bodyOf(image))).toBe(asset.sha256);
+
+      // Someone else sees and changes none of it.
+      const strangerCookie = await sessionCookieFor(stranger);
+      expect(await withSession(strangerCookie, () => listStoryCharacterMedia(storyId))).toEqual([]);
+      const denied = await getAsset(asset.id, strangerCookie);
+      expect(denied.status).toBe(404);
+      await denied.arrayBuffer();
+      await expectMediaError(r.service.approveReference(stranger.id, saved.id, asset.id), "CHARACTER_NOT_FOUND");
+      await expectMediaError(r.service.clearReference(stranger.id, saved.id), "CHARACTER_NOT_FOUND");
+      await expectMediaError(save(r, stranger, storyId, "Mara Quinn", PROFILE, 0), "STORY_NOT_FOUND");
+      await expectMediaError(startRef(r, stranger, saved.id, randomUUID(), revision + 1), "CHARACTER_NOT_FOUND");
+      expect((await fx.character(saved.id)).approved_asset_id).toBe(asset.id);
+
+      // One charge, no refund; nothing else was spent.
+      expect(await fx.mediaLedgerOf(user.id)).toEqual([{ type: "generation", amount: -IMAGE_COST }]);
+      expect(await fx.balanceOf(user.id)).toBe(startBalance - IMAGE_COST);
+      expect(await fx.jobsOf(stranger.id)).toEqual([]);
+    });
+
+    it("a stale page's revision is refused before anything is claimed or charged; a save landing right after the claim undoes the claim", async () => {
+      const user = await fx.createUser("media-ref-stale");
+      const { storyId } = await fx.seedStory(user);
+      const claims: string[] = [];
+      let saveAfterClaim: Profile | null = null;
+      // Another tab's save lands between the start's profile check and its re-check after the claim.
+      const r: Rig = rig(user, {
+        repo: {
+          claimJob: async (job) => {
+            const claimed = await r.base.claimJob(job);
+            if (claimed && typeof claimed === "object") claims.push(claimed.id);
+            if (saveAfterClaim && job.characterId) {
+              const current = await fx.character(job.characterId);
+              expect(await r.base.updateCharacterProfile(user.id, job.characterId, current.profile_revision, saveAfterClaim)).not.toBeNull();
+            }
+            return claimed;
+          },
+        },
+      });
+      const startBalance = await fx.balanceOf(user.id);
+
+      const first = await save(r, user, storyId, "Mara Quinn", PROFILE, 0);
+      // Saved again in another tab: the first page still shows revision 2.
+      const second = await save(r, user, storyId, "Mara Quinn", { ...PROFILE, appearance: "Shaved head, a gold earring." }, 2);
+      expect(second.profile_revision).toBe(3);
+
+      await expectMediaError(startRef(r, user, first.id, randomUUID(), first.profile_revision), "PROFILE_CHANGED");
+      // A start without the shown revision is malformed: refused too.
+      await expectMediaError(
+        r.service.startJob(user.id, { kind: "character_reference", subjectId: first.id, requestId: randomUUID() }),
+        "START_FAILED",
+      );
+      expect(claims).toEqual([]);
+      await expectNothingCharged(user, startBalance);
+
+      // The page now shows revision 3, but another tab saves right after the claim: the claim is undone, nothing charged.
+      saveAfterClaim = { ...PROFILE, appearance: "Silver hair in a braid." };
+      await expectMediaError(startRef(r, user, first.id, randomUUID(), 3), "PROFILE_CHANGED");
+      saveAfterClaim = null;
+      expect(claims).toHaveLength(1);
+      const { data: undone, error } = await admin.from("media_jobs").select("id").eq("id", claims[0]);
+      expect(error).toBeNull();
+      expect(undone).toEqual([]);
+      await expectNothingCharged(user, startBalance);
+      expect(await fx.character(first.id)).toMatchObject({ appearance: "Silver hair in a braid.", profile_revision: 4 });
+      await r.tick();
+      expect(r.image.calls).toBe(0);
+
+      // The subject's slot was freed: the page showing revision 4 starts normally (control).
+      const started = await startRef(r, user, first.id, randomUUID(), 4);
+      expect(started).toMatchObject({ status: "queued", replayed: false });
+      expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "succeeded" });
+      expect(r.image.requests[0].prompt).toContain("Silver hair in a braid.");
+      expect(await fx.mediaLedgerOf(user.id)).toEqual([{ type: "generation", amount: -IMAGE_COST }]);
+      expect(await fx.balanceOf(user.id)).toBe(startBalance - IMAGE_COST);
+    });
+
+    it("generating needs a described appearance: refused before anything is claimed or charged", async () => {
+      const user = await fx.createUser("media-ref-appearance");
+      const r = rig(user);
+      const { storyId } = await fx.seedStory(user);
+      const startBalance = await fx.balanceOf(user.id);
+
+      // A profile that exists but describes nothing yet (revision 1, all empty).
+      const bare = await r.service.ensureCharacterProfile(user.id, storyId, "Elias Venn");
+      expect(bare).toMatchObject({ appearance: "", wardrobe: "", consistent_traits: "", profile_revision: 1 });
+      await expectMediaError(startRef(r, user, bare.id, randomUUID(), 1), "APPEARANCE_REQUIRED");
+
+      // Wardrobe and traits alone, or an appearance of only whitespace (saved trimmed), aren't enough.
+      const noLooks = await save(r, user, storyId, "Elias Venn", { appearance: "  \n\t ", wardrobe: "Navy peacoat.", consistentTraits: "Limps." }, 1);
+      expect(noLooks).toMatchObject({ appearance: "", wardrobe: "Navy peacoat.", profile_revision: 2 });
+      await expectMediaError(startRef(r, user, bare.id, randomUUID(), 2), "APPEARANCE_REQUIRED");
+      await expectNothingCharged(user, startBalance);
+      expect(r.image.calls).toBe(0);
+
+      // Described: it starts (control).
+      const described = await save(r, user, storyId, "Elias Venn", { appearance: "Tall, silver-rimmed glasses.", wardrobe: "Navy peacoat.", consistentTraits: "Limps." }, 2);
+      const started = await startRef(r, user, bare.id, randomUUID(), described.profile_revision);
+      expect(started).toMatchObject({ status: "queued", creditsCharged: IMAGE_COST });
+      expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "succeeded" });
+      expect(await fx.balanceOf(user.id)).toBe(startBalance - IMAGE_COST);
+    });
+
+    it("media_access fails closed: without an invitation (or when it can't be checked) nothing can be created, changed or started", async () => {
+      const user = await fx.createUser("media-no-access", { mediaAccess: false });
+      expect(await fx.mediaAccessRow(user.id)).toBeNull();
+      const r = rig(user);
+      const { storyId } = await fx.seedStory(user);
+      // Written by the server directly (as if access had existed once).
+      const character = await fx.seedCharacter(user, storyId);
+      const { asset } = await fx.seedAsset(user, { kind: "character_reference", storyId, characterId: character.id });
+      const startBalance = await fx.balanceOf(user.id);
+
+      expect(await r.service.getAvailability(user.id)).toEqual({ available: false, reason: "no_access" });
+      await expectMediaError(save(r, user, storyId, "Elias Venn", PROFILE, 0), "NO_MEDIA_ACCESS");
+      await expectMediaError(save(r, user, storyId, "Mara Quinn", PROFILE, 1), "NO_MEDIA_ACCESS");
+      await expectMediaError(r.service.ensureCharacterProfile(user.id, storyId, "Juno Park"), "NO_MEDIA_ACCESS");
+      await expectMediaError(r.service.updateCharacterProfile(user.id, character.id, PROFILE), "NO_MEDIA_ACCESS");
+      await expectMediaError(startRef(r, user, character.id), "NO_MEDIA_ACCESS");
+      await expectMediaError(r.service.approveReference(user.id, character.id, asset.id), "NO_MEDIA_ACCESS");
+      await expectMediaError(r.service.clearReference(user.id, character.id), "NO_MEDIA_ACCESS");
+      const { versionId } = await fx.seedScript(user, storyId);
+      await expectMediaError(
+        r.service.createShot(user.id, {
+          episodeVersionId: versionId,
+          sceneNumber: 1,
+          prompt: "Mara climbs the lighthouse stairs.",
+          durationSeconds: 5,
+          audioMode: "native",
+          characterIds: [character.id],
+        }),
+        "NO_MEDIA_ACCESS",
+      );
+      const shots = await admin.from("media_shots").select("id").eq("user_id", user.id);
+      expect(shots.error).toBeNull();
+      expect(shots.data).toEqual([]);
+      expect((await fx.charactersOf(user.id)).map((row) => [row.id, row.profile_revision, row.approved_asset_id, row.appearance])).toEqual([
+        [character.id, 1, null, "Short dark hair, green raincoat."],
+      ]);
+      await expectNothingCharged(user, startBalance);
+      expect(r.image.calls).toBe(0);
+
+      // A failed lookup counts as no access: an invited user whose access check errors is refused the same way.
+      const invited = await fx.createUser("media-access-error");
+      const broken = rig(invited, {
+        repo: {
+          hasMediaAccess: async () => {
+            throw new Error("media repository hasMediaAccess failed: 08006 connection failure");
+          },
+        },
+      });
+      const story2 = await fx.seedStory(invited);
+      const character2 = await fx.seedCharacter(invited, story2.storyId);
+      const invitedBalance = await fx.balanceOf(invited.id);
+      expect(await broken.service.getAvailability(invited.id)).toEqual({ available: false, reason: "no_access" });
+      await expectMediaError(startRef(broken, invited, character2.id), "NO_MEDIA_ACCESS");
+      await expectMediaError(save(broken, invited, story2.storyId, "Elias Venn", PROFILE, 0), "NO_MEDIA_ACCESS");
+      await expectNothingCharged(invited, invitedBalance);
+      expect(await fx.charactersOf(invited.id)).toHaveLength(1);
+      // The same user with a working lookup is available (control).
+      expect(await rig(invited).service.getAvailability(invited.id)).toEqual({ available: true, imageProvider: "gemini" });
+
+      // An operator grants access: available at once, and the same start goes through (control).
+      await fx.grantMediaAccess(user);
+      expect(await r.service.getAvailability(user.id)).toEqual({ available: true, imageProvider: "gemini" });
+      const started = await startRef(r, user, character.id);
+      expect(started).toMatchObject({ status: "queued", creditsCharged: IMAGE_COST });
+      expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "succeeded" });
+    });
+
+    it("media_access is server-only under real RLS: no session — anon key, the invited user's own, another user's — can read or write it; the service role can", async () => {
+      const invited = await fx.createUser("media-access-rls-a");
+      const outsider = await fx.createUser("media-access-rls-b", { mediaAccess: false });
+      const clients: [string, SupabaseClient<Database>][] = [
+        ["anon key", createClient<Database>(url!, anonKey!, clientOptions)],
+        ["the invited user's own session", await signedInClient(invited)],
+        ["another user's session", await signedInClient(outsider)],
+      ];
+
+      for (const [who, client] of clients) {
+        const all = await client.from("media_access").select("*");
+        expect(all.error?.code, `${who}: select`).toBe("42501");
+        expect(all.data, `${who}: select`).toBeNull();
+        const own = await client.from("media_access").select("user_id").eq("user_id", invited.id);
+        expect(own.error?.code, `${who}: select own row`).toBe("42501");
+        const insert = await client.from("media_access").insert({ user_id: outsider.id, granted_by: "self-service" });
+        expect(insert.error?.code, `${who}: insert`).toBe("42501");
+        const insertSelf = await client.from("media_access").upsert({ user_id: invited.id, granted_by: "self-service" });
+        expect(insertSelf.error?.code, `${who}: upsert`).toBe("42501");
+        const update = await client.from("media_access").update({ granted_by: "tampered" }).eq("user_id", invited.id);
+        expect(update.error?.code, `${who}: update`).toBe("42501");
+        const remove = await client.from("media_access").delete().eq("user_id", invited.id);
+        expect(remove.error?.code, `${who}: delete`).toBe("42501");
+      }
+
+      // Unchanged: the invited user's row as the operator granted it, nothing for the outsider.
+      expect(await fx.mediaAccessRow(invited.id)).toMatchObject({ user_id: invited.id, granted_by: ACCESS_GRANTED_BY });
+      expect(await fx.mediaAccessRow(outsider.id)).toBeNull();
+      const r = rig([invited, outsider]);
+      expect(await r.service.getAvailability(outsider.id)).toEqual({ available: false, reason: "no_access" });
+
+      // The service role reads and writes it: how operators grant and revoke access.
+      const granted = await admin.from("media_access").insert({ user_id: outsider.id, granted_by: "ops-ticket-42" }).select("*").single();
+      expect(granted.error).toBeNull();
+      expect(granted.data).toMatchObject({ user_id: outsider.id, granted_by: "ops-ticket-42" });
+      expect(Date.parse(granted.data!.granted_at)).toBeGreaterThan(Date.now() - 60_000);
+      expect(await r.service.getAvailability(outsider.id)).toEqual({ available: true, imageProvider: "gemini" });
+      const twice = await admin.from("media_access").insert({ user_id: outsider.id });
+      expect(twice.error?.code).toBe("23505");
+      const noted = await admin.from("media_access").update({ granted_by: "ops-ticket-43" }).eq("user_id", outsider.id).select("granted_by");
+      expect(noted.data).toEqual([{ granted_by: "ops-ticket-43" }]);
+      // granted_by is an operator's short note (≤ 80 characters).
+      const tooLong = await admin.from("media_access").update({ granted_by: "x".repeat(81) }).eq("user_id", outsider.id);
+      expect(tooLong.error?.code).toBe("23514");
+      const nobody = await admin.from("media_access").insert({ user_id: randomUUID() });
+      expect(nobody.error?.code).toBe("23503");
+      const revoked = await admin.from("media_access").delete().eq("user_id", outsider.id).select("user_id");
+      expect(revoked.data).toEqual([{ user_id: outsider.id }]);
+      expect(await r.service.getAvailability(outsider.id)).toEqual({ available: false, reason: "no_access" });
+
+      // Deleting the account removes its invitation (on delete cascade).
+      const leaving = await fx.createUser("media-access-cascade");
+      expect(await fx.mediaAccessRow(leaving.id)).not.toBeNull();
+      const deleted = await admin.auth.admin.deleteUser(leaving.id);
+      expect(deleted.error).toBeNull();
+      expect(await fx.mediaAccessRow(leaving.id)).toBeNull();
+    });
+
+    it("approval takes only a ready reference image of that character that the user owns — the service refuses the rest, and so does the database", async () => {
+      const owner = await fx.createUser("media-approve-a");
+      const other = await fx.createUser("media-approve-b");
+      const { storyId } = await fx.seedStory(owner);
+      const mara = await fx.seedCharacter(owner, storyId, "Mara Quinn");
+      const elias = await fx.seedCharacter(owner, storyId, "Elias Venn");
+      const marasOwn = (await fx.seedAsset(owner, { kind: "character_reference", storyId, characterId: mara.id })).asset;
+      const eliasOwn = (await fx.seedAsset(owner, { kind: "character_reference", storyId, characterId: elias.id })).asset;
+      const deleted = (await fx.seedAsset(owner, { kind: "character_reference", storyId, characterId: mara.id })).asset;
+      const markDeleted = await admin.from("media_assets").update({ status: "deleted" }).eq("id", deleted.id);
+      expect(markDeleted.error).toBeNull();
+      const shot = await fx.seedShot(owner, storyId);
+      const keyframe = (await fx.seedAsset(owner, { kind: "keyframe", storyId, shotId: shot.id })).asset;
+      const theirStory = await fx.seedStory(other);
+      const theirCharacter = await fx.seedCharacter(other, theirStory.storyId, "Mara Quinn");
+      const theirs = (await fx.seedAsset(other, { kind: "character_reference", storyId: theirStory.storyId, characterId: theirCharacter.id })).asset;
+
+      let deleteBeforeWrite: string | null = null;
+      let writes = 0;
+      const r: Rig = rig([owner, other], {
+        repo: {
+          // Counts the pointer writes the service attempts; can delete the image after the service checked it.
+          approveReference: async (userId, characterId, assetId) => {
+            writes += 1;
+            if (deleteBeforeWrite) {
+              const { error } = await admin.from("media_assets").update({ status: "deleted" }).eq("id", deleteBeforeWrite);
+              if (error) throw error;
+            }
+            return r.base.approveReference(userId, characterId, assetId);
+          },
+        },
+      });
+      const pointer = async (characterId: string) => (await fx.character(characterId)).approved_asset_id;
+
+      const refused: [string, string, string, MediaErrorCode][] = [
+        ["another character's reference", mara.id, eliasOwn.id, "REFERENCE_NOT_APPROVABLE"],
+        ["a deleted reference", mara.id, deleted.id, "REFERENCE_NOT_APPROVABLE"],
+        ["a keyframe, not a reference", mara.id, keyframe.id, "REFERENCE_NOT_APPROVABLE"],
+        ["another user's reference", mara.id, theirs.id, "REFERENCE_NOT_APPROVABLE"],
+        ["an unknown image", mara.id, randomUUID(), "REFERENCE_NOT_APPROVABLE"],
+        ["a malformed image id", mara.id, "not-a-uuid", "REFERENCE_NOT_APPROVABLE"],
+        ["another user's character", theirCharacter.id, theirs.id, "CHARACTER_NOT_FOUND"],
+        ["an unknown character", randomUUID(), marasOwn.id, "CHARACTER_NOT_FOUND"],
+      ];
+      for (const [why, characterId, assetId, code] of refused) {
+        const error = await r.service.approveReference(owner.id, characterId, assetId).then(
+          () => null,
+          (caught: unknown) => caught,
+        );
+        expect(error, why).toBeInstanceOf(MediaError);
+        expect((error as MediaError).code, why).toBe(code);
+      }
+      // The service refused every one before attempting a write (the database would refuse them too, below).
+      expect(writes).toBe(0);
+      expect(await pointer(mara.id)).toBeNull();
+      expect(await pointer(elias.id)).toBeNull();
+      expect(await pointer(theirCharacter.id)).toBeNull();
+
+      // The character's own ready reference is accepted (control).
+      expect(await r.service.approveReference(owner.id, mara.id, marasOwn.id)).toMatchObject({
+        character: { approved_asset_id: marasOwn.id },
+        changed: true,
+      });
+      expect(writes).toBe(1);
+      expect(await pointer(mara.id)).toBe(marasOwn.id);
+      // The same image again (a second tab, a double submit): nothing written, reported as unchanged.
+      expect(await r.service.approveReference(owner.id, mara.id, marasOwn.id)).toMatchObject({
+        character: { approved_asset_id: marasOwn.id },
+        changed: false,
+      });
+      expect(writes).toBe(1);
+
+      // The database enforces the same rule when the service's check is skipped (media_characters_guard).
+      for (const [why, assetId] of [
+        ["another character's reference", eliasOwn.id],
+        ["a deleted reference", deleted.id],
+        ["a keyframe", keyframe.id],
+        ["another user's reference", theirs.id],
+      ] as const) {
+        const error = await r.base.approveReference(owner.id, mara.id, assetId).then(
+          () => null,
+          (caught: unknown) => caught,
+        );
+        expect(isMediaRuleError(error) && error.hint, why).toBe("media_asset_pointer");
+      }
+      expect(await pointer(mara.id)).toBe(marasOwn.id);
+
+      // Deleted between the service's check and the write: the database refuses and the user is told it can't be used.
+      const doomed = (await fx.seedAsset(owner, { kind: "character_reference", storyId, characterId: mara.id })).asset;
+      deleteBeforeWrite = doomed.id;
+      await expectMediaError(r.service.approveReference(owner.id, mara.id, doomed.id), "REFERENCE_NOT_APPROVABLE");
+      deleteBeforeWrite = null;
+      expect(writes).toBe(2);
+      expect(await pointer(mara.id)).toBe(marasOwn.id);
+
+      // Another user can't clear it either.
+      await expectMediaError(r.service.clearReference(other.id, mara.id), "CHARACTER_NOT_FOUND");
+      expect(await pointer(mara.id)).toBe(marasOwn.id);
+      // No credits move for approvals.
+      expect(await fx.mediaLedgerOf(owner.id)).toEqual([]);
+    });
+
+    it("withdrawing access stops new work at once, but never what the user already has: cancel, settle (refunds) and their files still work", async () => {
+      const user = await fx.createUser("media-revoked");
+      const r = rig(user);
+      const { storyId } = await fx.seedStory(user);
+      const mara = await fx.seedCharacter(user, storyId, "Mara Quinn");
+      const elias = await fx.seedCharacter(user, storyId, "Elias Venn");
+      const juno = await fx.seedCharacter(user, storyId, "Juno Park");
+      const { asset, bytes } = await fx.seedAsset(user, { kind: "character_reference", storyId, characterId: mara.id });
+      const startBalance = await fx.balanceOf(user.id);
+
+      // A job a worker started and that failed without its refund going through yet …
+      const failing = await startRef(r, user, elias.id);
+      const dead = `dead-${randomUUID()}`;
+      // Room for other due jobs in the database: the rig hands those back and keeps only this user's.
+      expect((await r.workerDeps.repo.claimJobs(dead, 10, 120, r.slots)).map((job) => job.id)).toEqual([failing.jobId]);
+      expect(await r.base.updateLeased(failing.jobId, dead, ["queued"], { status: "running", attempts: 1 })).toBe(true);
+      // … and a queued one no worker has touched.
+      const queuedRequest = randomUUID();
+      const queued = await startRef(r, user, juno.id, queuedRequest);
+      expect(await r.base.forLease(failing.jobId, dead).markFailed(failing.jobId, { errorCode: "INTERRUPTED", refunded: false })).toBe(true);
+      expect(await fx.job(failing.jobId)).toMatchObject({ status: "failed", credits_refunded: false });
+
+      await fx.revokeMediaAccess(user);
+      expect(await r.service.getAvailability(user.id)).toEqual({ available: false, reason: "no_access" });
+
+      // New work is refused at once (access is checked on every call) …
+      await expectMediaError(startRef(r, user, mara.id), "NO_MEDIA_ACCESS");
+      await expectMediaError(save(r, user, storyId, "Mara Quinn", PROFILE, 1), "NO_MEDIA_ACCESS");
+      await expectMediaError(r.service.approveReference(user.id, mara.id, asset.id), "NO_MEDIA_ACCESS");
+      expect(await fx.jobsOf(user.id)).toHaveLength(2);
+      // … except a retry of a start that was charged (its answer lost): it gets its job back, never "not charged".
+      expect(await startRef(r, user, juno.id, queuedRequest)).toEqual({ ...queued, replayed: true });
+      expect(await fx.jobsOf(user.id)).toHaveLength(2);
+      expect(await fx.ledgerFor(user.id, queued.jobId)).toEqual([{ type: "generation", amount: -IMAGE_COST }]);
+
+      // … but the queued job can still be cancelled (refunded) …
+      expect(await r.service.cancelJob(user.id, queued.jobId)).toMatchObject({ jobId: queued.jobId, status: "cancelled", replayed: false });
+      expect(await fx.job(queued.jobId)).toMatchObject({ status: "cancelled", error_code: "CANCELLED", credits_refunded: true });
+      expect(await fx.ledgerFor(user.id, queued.jobId)).toEqual([
+        { type: "generation", amount: -IMAGE_COST },
+        { type: "refund", amount: IMAGE_COST },
+      ]);
+      // … the failed job is settled (its refund goes through) …
+      await r.service.settleUnfinished(user.id);
+      expect(await fx.job(failing.jobId)).toMatchObject({ status: "failed", error_code: "INTERRUPTED", credits_refunded: true });
+      expect(await fx.ledgerFor(user.id, failing.jobId)).toEqual([
+        { type: "generation", amount: -IMAGE_COST },
+        { type: "refund", amount: IMAGE_COST },
+      ]);
+      expect(await fx.balanceOf(user.id)).toBe(startBalance);
+      // … and the user's own files are still theirs to see.
+      expect(await r.service.getOwnedAsset(user.id, asset.id)).toMatchObject({ id: asset.id, status: "ready" });
+      const served = await getAsset(asset.id, await sessionCookieFor(user));
+      expect(served.status).toBe(200);
+      expect(await bodyOf(served)).toEqual(bytes);
+
+      // Settled once: later sweeps and ticks change nothing, and no provider was ever called.
+      await r.service.settleUnfinished(user.id);
+      await r.tick();
+      expect(r.image.calls).toBe(0);
+      expect(await fx.mediaLedgerOf(user.id)).toHaveLength(4);
+      expect(await fx.balanceOf(user.id)).toBe(startBalance);
+    });
+
+    it("the local image simulator (no provider, no network) makes a real 9:16 PNG that the worker validates, stores and the asset route serves", async () => {
+      const user = await fx.createUser("media-simulated");
+      const r = rig(user, { imageProvider: createSimulatedImageProvider() });
+      const { storyId } = await fx.seedStory(user);
+      const character = await fx.seedCharacter(user, storyId);
+      const startBalance = await fx.balanceOf(user.id);
+
+      expect(await r.service.getAvailability(user.id)).toEqual({ available: true, imageProvider: "simulated" });
+      const started = await startRef(r, user, character.id);
+      expect(started).toMatchObject({ status: "queued", creditsCharged: IMAGE_COST });
+      expect(await r.untilSettled(started.jobId)).toMatchObject({
+        status: "succeeded",
+        provider: SIMULATED_IMAGE_PROVIDER_NAME,
+        model: "simulated",
+        actual_usd_micros: 0,
+      });
+      // The simulator's estimate is a token micro-dollar (a start needs one above zero); it spends nothing.
+      expect(await fx.reservation(started.jobId)).toMatchObject({ estimate_micros: 1, actual_micros: 0 });
+      expect(r.image.calls).toBe(0);
+
+      const [asset] = await fx.assetsOf(user.id);
+      expect(asset).toMatchObject({ id: started.jobId, mime: MEDIA_MIME.png, width: 768, height: 1376, provider: SIMULATED_IMAGE_PROVIDER_NAME });
+      const stored = await fx.download(asset.path);
+      expect(sha256(stored!)).toBe(asset.sha256);
+      expect(decodePng(stored!)).toMatchObject({ width: 768, height: 1376, rows: 1376 });
+
+      const served = await getAsset(asset.id, await sessionCookieFor(user));
+      expect(served.status).toBe(200);
+      expect(served.headers.get("content-type")).toBe(MEDIA_MIME.png);
+      expect(sha256(await bodyOf(served))).toBe(asset.sha256);
+      // Credits are still charged (and refunded on failure) in the local ledger.
+      expect(await fx.mediaLedgerOf(user.id)).toEqual([{ type: "generation", amount: -IMAGE_COST }]);
+      expect(await fx.balanceOf(user.id)).toBe(startBalance - IMAGE_COST);
     });
   });
 });

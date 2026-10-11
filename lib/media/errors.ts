@@ -11,6 +11,14 @@ import { RATE_LIMITS } from "@/lib/config/rate-limits";
 export const MEDIA_ERROR_MESSAGES = {
   UNAUTHORIZED: "Please sign in to continue.",
   MEDIA_UNAVAILABLE: "Image and video generation isn't available right now. You haven't been charged.",
+  /** The user isn't invited (no media_access row), or access couldn't be checked: fail closed. */
+  NO_MEDIA_ACCESS: "Media generation is invite-only for now.",
+  /** The character's profile revision isn't the one the page showed (saved in another tab). */
+  PROFILE_CHANGED: "This character's description changed (another tab?). Reload to see the latest, then try again.",
+  /** A reference image needs a described appearance (generating from the name alone is refused). */
+  APPEARANCE_REQUIRED: "Describe how the character looks before generating a reference.",
+  /** Only a ready reference image generated for this character can become its approved reference. */
+  REFERENCE_NOT_APPROVABLE: "That image can't be used as this character's reference.",
   STORY_NOT_FOUND: "That story doesn't exist or isn't yours.",
   CHARACTER_NOT_FOUND: "That character doesn't exist or isn't yours.",
   /** The character's name isn't in the story's current cast. */

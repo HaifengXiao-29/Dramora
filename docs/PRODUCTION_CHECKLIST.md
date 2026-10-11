@@ -3,9 +3,11 @@
 What it takes to run Dramora (working title: ShortDrama AI — the product name
 lives in [`lib/config/brand.ts`](../lib/config/brand.ts)) in production on
 Vercel + Supabase + Stripe + Anthropic, and how to check each step. Written for
-Milestone 9; media generation (Milestone 11, Phase 1 — still fake providers
-only, unavailable in the app) adds the Storage bucket, the media cron and the
-media settings below.
+Milestone 9; media generation (Milestone 11, Phase 1 — invite-only
+character references with a Gemini image adapter that has never made a real
+call; off until the PO approves paid use) adds the Storage bucket, the media
+cron, the media settings, the `media_access` invitations and the Gemini items
+below (§4.1).
 
 This is a to-do list, not a record: nothing has been deployed to production,
 and live Stripe, production SMTP and database backups have not been set up or
@@ -61,7 +63,9 @@ How values are read:
 | `RATE_LIMIT_SALT` | secret | random | a different random value | yes |
 | `EXPECT_BILLING_LIVE` | build guard, production-only | `false` until billing launch, then `true` | unset | — |
 | `REQUIRE_PUBLIC_APP_URL` | build guard | `1` (or `true`) | optional `1` | — |
-| `MEDIA_ENABLED` | server-only | `false` (unset) until a provider adapter ships and the **PO** approves media | `false`, or `true` on staging for media tests | — |
+| `MEDIA_ENABLED` | server-only | `false` (unset) until the **PO** approves paid Gemini use (§4.1) | `false` (media tests on staging need a Gemini key: separate approval) | — |
+| `GEMINI_API_KEY` | secret, production-only | unset; after the **PO** approves paid use, the key of the dedicated billing-enabled Google project (§4.1), Sensitive | unset (unless separately approved, with its own capped key) | yes |
+| `MEDIA_DEV_SIMULATED` | dev only | **unset** | **unset** (also in the Development scope) | — |
 | `MEDIA_SPEND_USER_DAILY_USD`, `MEDIA_SPEND_USER_MONTHLY_USD`, `MEDIA_SPEND_GLOBAL_DAILY_USD`, `MEDIA_SPEND_GLOBAL_MONTHLY_USD` | server-only | **PO** caps in USD (proposed 8 / 40 per user, 20 / 200 global) | lower caps | yes |
 
 - **Development scope in Vercel:** optional. Local development uses
@@ -109,6 +113,10 @@ What happens when a value is wrong:
 | `CRON_SECRET` missing or shorter than 16 characters | Both crons return 503 (`ops.cron_not_configured`, `job: "maintenance"` / `"media"`). |
 | `MEDIA_ENABLED` not `true` / `false` | Media off; `media.config_invalid` (warn, names only). |
 | A media spending cap missing or invalid (not a plain decimal, ≤ 0, > 100000) | Media off — fails closed (`config.status` `media.spendCapsConfigured: false`; `media.config_invalid` when one is invalid, or when media is enabled without caps). |
+| `GEMINI_API_KEY` not a plausible key (whitespace inside, under 20 characters) | Ignored: no image provider (`media.config_invalid` `invalid_gemini_key`; `config.status` `media.imageProvider: "none"`, `media.reason: "no_provider"` when media is enabled). |
+| `GEMINI_API_KEY` wrong, revoked, without billing or out of quota | Starts are charged as usual, then each job fails after its retries and is refunded (`PROVIDER_UNAVAILABLE`); `media.provider_alert` (error) names the HTTP status and Google's error code. |
+| `MEDIA_DEV_SIMULATED` set in a deployment (anything but unset, empty or `false`) | No image provider at all — fails closed, `GEMINI_API_KEY` included (the simulator runs only under `next dev` without `VERCEL_ENV` against a loopback Supabase URL, and asking for it never falls through to paid Gemini calls): `media.config_invalid` (error, once) `simulated_outside_dev` for `true`, `invalid_simulated_flag` for any other value, with `geminiKeyIgnored`; `config.status` `media.imageProvider: "none"`. Unset it and redeploy. |
+| A user without a `media_access` row (or the lookup fails) | No media for that user: the story page shows nothing about it and every start, save or approval is refused (`NO_MEDIA_ACCESS`; `media.access_check_failed` when the lookup errors). |
 | `ANTHROPIC_API_KEY` missing | AI tools show as unavailable; nothing is charged. |
 | `AI_PROVIDER` / `AI_MODEL` not allowed | AI tools disabled (`ai.config_invalid`). |
 
@@ -181,7 +189,7 @@ npx supabase migration list                      # every local migration now has
 - [ ] Never run `supabase db reset --linked` or
       `supabase migration down --linked` against production: they reset or
       roll back the linked remote database.
-- [ ] History shows 17 migrations, `20261002213000` … `20261010213900`. In the
+- [ ] History shows 18 migrations, `20261002213000` … `20261011004206`. In the
       SQL editor:
       `select version from supabase_migrations.schema_migrations order by version;`
 - [ ] No CHECK constraint was left `NOT VALID`. `20261009120000_hardening`
@@ -518,6 +526,71 @@ are refunded but still billed by the provider, up to 15 per user per day.
       whether to keep the credit costs (`lib/config/credits.ts`), output caps
       (`lib/ai/operations.ts`), free credits and plan prices.
 
+### 4.1 Media (M11): Gemini images and invite-only access
+
+Media stays off in every deployment until the **PO** approves paid Gemini use.
+No real Gemini call has been made: the facts below are documented by Google
+(decision record §3a, read 2026-10-11), not verified by a call.
+
+- [ ] **PO** Paid use approved (the first real calls are the separately
+      approved paid acceptance test). Then a key (`AIza…`) of a dedicated,
+      billing-enabled Google project (the model has no free tier), in the
+      Production scope only, Sensitive. Preview and Development get no key
+      unless separately approved, with their own capped key.
+- [ ] **PO** A budget and spend cap on that Google project: the app's
+      `MEDIA_SPEND_*` caps bound spend by its own estimates (66,600 µ$ per 1K
+      reference with the default allowances); Google's cap is the backstop.
+      Google's rate limits are per project (spend-based tiers: Tier 1 allows
+      $10 per 10 minutes; per-model numbers only in AI Studio).
+- [ ] `MEDIA_DEV_SIMULATED` unset in every scope (Production, Preview,
+      Development). The simulator can't run on Vercel (`VERCEL_ENV` is set and
+      builds run with `NODE_ENV=production`), and a set flag there turns the
+      image provider off entirely (fail closed, the Gemini key ignored):
+      `config.status` must show `media.imageProvider: "gemini"` once the key
+      is set, never `"simulated"` — `"none"` with a key set means the flag
+      is set.
+- [ ] `store: false`: every request opts out of Google's interaction storage
+      (otherwise 55 days on the paid tier); `tests/media-gemini.test.ts` pins
+      the request body. Google still keeps prompts and outputs for 55 days for
+      abuse monitoring (flagged content may be reviewed by people) — the
+      privacy policy (§11) has to say so.
+- [ ] **PO** 18+: Gemini's terms require users to be 18 or older and the
+      service not to be used in an app directed at, or likely to be used by,
+      minors. Decide the app's position (sign-up attestation, terms) before
+      inviting real users.
+- [ ] **PO** Regions: the service may be used only from Google's available
+      regions, and the caller's location counts — run the functions in a
+      listed region (e.g. the US). Users in the EEA, Switzerland and the UK
+      may be served only with paid services. Whether end users must be
+      restricted is a PO / legal decision.
+- [ ] Every generated image carries Google's SynthID watermark: never strip
+      it or present images as made by a person (Prohibited Use Policy). The
+      adapter never sends tools or grounding.
+- [ ] Invitations: only users with a `media_access` row can use media (no
+      row, or a failed lookup, = no access). Grant and revoke in the SQL
+      editor (service role); users can't read or write the table:
+  ```sql
+  insert into public.media_access (user_id, granted_by)
+  values ('<user uuid>', '<operator initials or ticket id>')   -- never an email (≤ 80 characters)
+  on conflict (user_id) do nothing;
+  delete from public.media_access where user_id = '<user uuid>';   -- revoke
+  select user_id, granted_at, granted_by from public.media_access order by granted_at;   -- audit
+  ```
+      Revoking stops new work at once (only a retry of a start that was
+      already charged still gets its job back). The story page then shows the
+      user nothing about media — no images, no job status, no Cancel —
+      although the service never gates cancelling, settling or reading their
+      files: their queued and running jobs still run and are stored (or fail
+      and are refunded by the worker or the maintenance sweep), and their
+      files stay reachable only by direct URL (`/api/media/assets/<id>`).
+      Granting access again shows everything again. To refund a revoked
+      user's never-sent jobs instead, cancel them as in the media kill switch
+      (§10), adding `and user_id = '<user uuid>'`.
+- [ ] **PO** After the paid test, confirm or change the provisional defaults:
+      1K references (768×1376), thinking level "minimal", the estimate's token
+      allowances (2,000 text / 4,000 thinking) and `MEDIA_CREDIT_COSTS.IMAGE`
+      (10 credits).
+
 ## 5. Deployment (Vercel)
 
 Project settings:
@@ -805,7 +878,7 @@ only, never values. Expected in Production:
 | `appUrlPublicHttps`, `requirePublicAppUrl` | `true` | `true` |
 | `cronSecret`, `rateLimitSalt` | `true` | `true` |
 | `anthropicEnvOverrides` | `[]` | `[]` |
-| `media` | `{ enabled: false, reason: "disabled" or "no_provider", spendCapsConfigured, providers: "none" }` (P1.1 ships no provider) | same until a provider adapter ships |
+| `media` | `{ enabled: false, reason: "disabled" or "no_provider", spendCapsConfigured, providers: "none", imageProvider: "none" }` until the PO approves paid Gemini use | then `{ enabled: true, reason: null, spendCapsConfigured: true, providers: "configured", imageProvider: "gemini" }` — **never** `"simulated"` |
 
 Events worth an alert:
 
@@ -836,6 +909,10 @@ Events worth an alert:
 | `media.failed`, `media.provider_error`, `media.provider_crashed`, `media.output_invalid`, `media.result_url_refused`, `media.save_failed`, `media.interrupted` (spikes) | Provider refusals or outages, invalid files, results from off-list hosts, storage write failures. |
 | `media.asset_file_missing`, `media.asset_unservable`, `media.asset_stream_failed`, `media.asset_lookup_failed`, `media.tombstones_remove_failed`, `media.tombstones_lookup_failed`, `media.orphan_remove_failed`, `media.orphan_tombstone_failed`, `ops.media_tombstones_failed` | Delivery or Storage inconsistencies (a ready asset without its file, Storage unavailable, files of deleted assets not cleaned up yet — tombstones are retried every worker tick and every maintenance run; `media.orphan_tombstone_failed` means a file without an asset row may be left behind). |
 | `media.callback_not_configured`, `media.callback_rejected` (spikes), `media.callback_failed` | Provider callbacks without a secret, with bad signatures, or failing. |
+| `media.provider_alert` | The Gemini account itself is failing (key invalid or blocked, billing, quota, model access): every image job fails and is refunded until it is fixed in Google's console. |
+| `media.provider_call` at warn (spikes), `media.provider_no_image`, `media.provider_oversize` | Gemini refusals, outages or unusable answers (status, codes and token counts only; never response text). |
+| `media.access_check_failed`, `media.availability_failed` | Invitations (or media's availability) can't be checked: users are treated as not invited and see no media — fails closed. |
+| `media.simulated_image_provider` | The local simulator is wired in. Must never appear in a deployment. |
 
 Ops views (service role only; the Supabase SQL editor can read them):
 
@@ -910,11 +987,27 @@ Kill switches (each needs a redeploy):
 - [ ] **Media:** set `MEDIA_ENABLED=false` (or unset a spending cap). New
       starts are refused before any charge and the media cron skips its ticks
       entirely, so jobs already at a provider don't move until media is back
-      on (then they are reconciled by job id); the maintenance sweep still
-      retries pending media refunds, settles abandoned claims and removes the
-      Storage files of deleted assets (deleted accounts included). To stop
-      spend at the provider itself, also revoke or cap the provider key in
-      its console.
+      on (then they are reconciled by job id) — and neither do jobs that were
+      queued (charged) but not yet sent: they stay charged and run when media
+      is back on. Users see nothing about media meanwhile (no list, no
+      Cancel). The maintenance sweep still retries pending media refunds,
+      settles abandoned claims and removes the Storage files of deleted
+      assets (deleted accounts included). To stop spend at the provider
+      itself, also revoke or cap the provider key in its console.
+      If media stays off, refund the never-sent jobs (the rule `cancelJob`
+      applies; a job a worker holds or that may have reached the provider is
+      left alone) in the SQL editor — the next maintenance run refunds each
+      cancelled job once (`ops_unsettled_users` lists it):
+  ```sql
+  with cancelled as (
+    update public.media_jobs set status = 'cancelled'
+     where status = 'queued' and submitted_at is null
+       and (kind = 'video_clip' or attempts = 0)
+       and (lease_owner is null or lease_expires_at < now())
+    returning id
+  )
+  select public.media_finalize_spend(id, null, true) from cancelled;   -- releases their spend reservations
+  ```
 - [ ] Never pause billing by removing `STRIPE_SECRET_KEY` or
       `STRIPE_WEBHOOK_SECRET`: webhooks would return 503 and renewals would go
       uncredited until resent.
@@ -953,6 +1046,7 @@ Database:
 | `20261010134700_media` | New media tables, triggers and functions; the private `media` bucket (inserted into `storage.buckets`, or updated to private with the limits if a bucket `media` exists) | No for the tables. A bucket named `media` created by hand would be made private and limited — check none exists first. |
 | `20261010134800_media_ops` | Drops and re-creates `ops_unsettled_users()` (same arguments, grants and text-tool behaviour, plus a `media` column); two new views | No (no table or row changes). A maintenance run during the migration fails its lookup once (`ops.unsettled_lookup_failed`). Code from before it reads the extra column harmlessly. |
 | `20261010213900_media_engine_fixes` | Replaces `media_claim_jobs()` (queued clips of a provider that isn't wired in are leased, for the worker to settle) and the media asset guard (results only for active or expired jobs; the insert locks the job row); new trigger drops a refunded job's stored result (marked deleted, tombstoned) | No (function bodies and one trigger; no table or row changes). |
+| `20261011004206_media_access` | New server-only `media_access` table (RLS on, no policies, `service_role` grants only; rows deleted with their account) | No. Empty after the migration: nobody has media until an operator grants access (§4.1). |
 
 None of them should fail on a database built from the earlier migrations; they
 would only fail if objects with the same names had been created by hand. Run
@@ -1069,6 +1163,8 @@ Decisions:
       default clip audio mode; retention of unapproved and approved media;
       Vercel Pro (per-minute cron) and Supabase Pro (Storage); the paid
       provider spike ($50 ceiling) — each needs separate approval.
+- [ ] Media with Gemini (§4.1): paid use and the production key, the 18+
+      position, the region restriction, and who gets `media_access`.
 - [ ] **Kling written-terms gate:** Kling stays disabled for real users
       until its commercial-use terms (resale / incorporation of the service,
       labelling, consent) are confirmed in writing (decision D-1). No Kling

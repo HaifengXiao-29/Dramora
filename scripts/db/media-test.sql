@@ -24,8 +24,15 @@
 --   * media_reserve_spend / media_finalize_spend: argument checks (fail
 --     closed), each of the four caps, released and actual spend, UTC day and
 --     month, idempotency
+--   * media_access (20261011004206_media_access.sql): server-only — no user
+--     reads or writes any row (not even their own), RLS with no policies;
+--     the service role grants, changes and revokes; key, bounds, user FK
+--   * the media kill switch's operator refund (docs/PRODUCTION_CHECKLIST.md,
+--     verbatim): only never-sent queued jobs are cancelled, their spend
+--     released, and the sweep lists them for their refund
 --   * deletion: a shot or character with jobs can't be deleted on its own;
---     deleting the account removes everything and leaves tombstones
+--     deleting the account removes everything (its media access too) and
+--     leaves tombstones
 -- Concurrency (SKIP LOCKED, slots and caps under parallel callers) is in
 -- scripts/db/media-concurrency.sh. Runs in a rolled-back transaction.
 
@@ -351,7 +358,7 @@ begin
   end loop;
   -- Never a table-level grant, never a write, never anything for anon.
   foreach t in array array['media_characters', 'media_shots', 'media_shot_characters', 'media_jobs', 'media_assets',
-                           'media_storage_tombstones', 'media_spend_reservations'] loop
+                           'media_storage_tombstones', 'media_spend_reservations', 'media_access'] loop
     assert not has_table_privilege('authenticated', format('public.%I', t), 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'),
       format('authenticated writes nothing in %s', t);
     assert not has_any_column_privilege('authenticated', format('public.%I', t), 'INSERT,UPDATE,REFERENCES'),
@@ -366,7 +373,7 @@ begin
       format('service_role reads and writes %s', t);
     assert (select relrowsecurity from pg_class where oid = format('public.%I', t)::regclass), format('RLS on %s', t);
   end loop;
-  foreach t in array array['media_storage_tombstones', 'media_spend_reservations'] loop
+  foreach t in array array['media_storage_tombstones', 'media_spend_reservations', 'media_access'] loop
     assert not has_any_column_privilege('authenticated', format('public.%I', t), 'SELECT'),
       format('%s is server-only', t);
   end loop;
@@ -391,7 +398,7 @@ begin
     assert (select count(*) from pg_policy p where p.polrelid = format('public.%I', t)::regclass and p.polpermissive) = 1,
       format('%s has one permissive policy (owner reads)', t);
   end loop;
-  foreach t in array array['media_storage_tombstones', 'media_spend_reservations'] loop
+  foreach t in array array['media_storage_tombstones', 'media_spend_reservations', 'media_access'] loop
     assert not exists (select 1 from pg_policy p where p.polrelid = format('public.%I', t)::regclass),
       format('%s has no policies', t);
   end loop;
@@ -428,6 +435,7 @@ begin
   perform pg_temp.expect_error('select * from media_assets', 'select * from public.media_assets', '42501');
   perform pg_temp.expect_error('read tombstones', 'select count(*) from public.media_storage_tombstones', '42501');
   perform pg_temp.expect_error('read spend', 'select count(*) from public.media_spend_reservations', '42501');
+  perform pg_temp.expect_error('read media access', 'select count(*) from public.media_access', '42501');
 
   -- No writes, not even on her own rows.
   perform pg_temp.expect_error('insert a character', $s$
@@ -513,12 +521,108 @@ declare
   t text;
 begin
   foreach t in array array['media_characters', 'media_shots', 'media_shot_characters', 'media_jobs', 'media_assets',
-                           'media_storage_tombstones', 'media_spend_reservations'] loop
+                           'media_storage_tombstones', 'media_spend_reservations', 'media_access'] loop
     perform pg_temp.expect_error(format('anon reads %s', t), format('select count(*) from public.%I', t), '42501');
   end loop;
   raise notice 'PASS anon reads no media table';
 end $$;
 reset role;
+
+
+-- ------------------------------------------------------------ media_access
+-- Invite-only media access: the service role grants, reads, changes and
+-- revokes rows; users (signed in, anonymous sessions, anon) can't read or
+-- write any row, not even their own; RLS has no policies, so even a grant
+-- made by mistake would show no rows.
+set local role service_role;
+do $$
+declare
+  alice constant uuid := 'a1a1a1a1-0000-4000-8000-000000000001';
+  bob constant uuid := 'b2b2b2b2-0000-4000-8000-000000000002';
+begin
+  insert into public.media_access (user_id, granted_by) values (alice, 'ops: initial invite');
+  insert into public.media_access (user_id) values (bob);
+  assert (select count(*) from public.media_access) = 2, 'the service role reads every row';
+  assert (select granted_at = now() and granted_by is null from public.media_access where user_id = bob),
+    'granted now, by nobody in particular';
+  update public.media_access set granted_by = repeat('g', 80) where user_id = bob;
+  assert (select char_length(granted_by) = 80 from public.media_access where user_id = bob), '80 characters fit';
+  perform pg_temp.expect_error('granted_by over 80 characters', format(
+    'update public.media_access set granted_by = repeat(%L, 81) where user_id = %L', 'g', bob), '23514');
+  perform pg_temp.expect_error('granted twice', format('insert into public.media_access (user_id) values (%L)', alice),
+    '23505');
+  perform pg_temp.expect_error('a user that doesn''t exist',
+    'insert into public.media_access (user_id) values (gen_random_uuid())', '23503');
+  perform pg_temp.expect_error('no user', 'insert into public.media_access (user_id) values (null)', '23502');
+  -- Revoked and granted again.
+  delete from public.media_access where user_id = alice;
+  assert not exists (select 1 from public.media_access where user_id = alice), 'revoked';
+  insert into public.media_access (user_id, granted_by) values (alice, 'ops');
+  assert (select count(*) from public.media_access) = 2;
+  raise notice 'PASS the service role grants, reads, changes and revokes media access; key, bounds and user hold';
+end $$;
+reset role;
+
+set local role authenticated;
+select set_config('request.jwt.claims',
+  '{"sub": "a1a1a1a1-0000-4000-8000-000000000001", "role": "authenticated"}', true) \g /dev/null
+do $$
+begin
+  perform pg_temp.expect_error('Alice reads media access', 'select count(*) from public.media_access', '42501');
+  perform pg_temp.expect_error('Alice reads her own access row', $s$
+    select user_id from public.media_access where user_id = 'a1a1a1a1-0000-4000-8000-000000000001' $s$, '42501');
+  perform pg_temp.expect_error('Alice grants herself access', $s$
+    insert into public.media_access (user_id) values ('a1a1a1a1-0000-4000-8000-000000000001')
+    on conflict do nothing $s$, '42501');
+  perform pg_temp.expect_error('Alice grants Bob access', $s$
+    insert into public.media_access (user_id) values ('b2b2b2b2-0000-4000-8000-000000000002') $s$, '42501');
+  perform pg_temp.expect_error('Alice edits an access row', $s$
+    update public.media_access set granted_by = 'me' $s$, '42501');
+  perform pg_temp.expect_error('Alice revokes Bob''s access', $s$
+    delete from public.media_access where user_id = 'b2b2b2b2-0000-4000-8000-000000000002' $s$, '42501');
+  perform pg_temp.expect_error('Alice empties media access', 'truncate public.media_access', '42501');
+  raise notice 'PASS a signed-in user can''t read or write media access, not even her own row';
+end $$;
+
+select set_config('request.jwt.claims',
+  '{"sub": "a1a1a1a1-0000-4000-8000-000000000001", "role": "authenticated", "is_anonymous": true}', true) \g /dev/null
+do $$
+begin
+  perform pg_temp.expect_error('an anonymous session reads media access', 'select count(*) from public.media_access',
+    '42501');
+  perform pg_temp.expect_error('an anonymous session grants itself access', $s$
+    insert into public.media_access (user_id) values ('a1a1a1a1-0000-4000-8000-000000000001') $s$, '42501');
+  raise notice 'PASS an anonymous session can''t read or write media access';
+end $$;
+reset role;
+
+set local role anon;
+do $$
+begin
+  perform pg_temp.expect_error('anon grants access', $s$
+    insert into public.media_access (user_id) values ('a1a1a1a1-0000-4000-8000-000000000001') $s$, '42501');
+  perform pg_temp.expect_error('anon revokes access', 'delete from public.media_access', '42501');
+  raise notice 'PASS anon can''t write media access';
+end $$;
+reset role;
+
+-- Defense in depth: RLS with no policies hides every row even from a role
+-- that was granted SELECT by mistake (granted and taken back right here).
+grant select on public.media_access to authenticated;
+set local role authenticated;
+select set_config('request.jwt.claims',
+  '{"sub": "a1a1a1a1-0000-4000-8000-000000000001", "role": "authenticated"}', true) \g /dev/null
+do $$
+begin
+  assert (select count(*) from public.media_access) = 0, 'no policy, no rows';
+  raise notice 'PASS media access has no policies: a mistaken grant still shows no rows';
+end $$;
+reset role;
+revoke select on public.media_access from authenticated;
+do $$
+begin
+  assert not has_any_column_privilege('authenticated', 'public.media_access', 'SELECT'), 'the test grant is gone';
+end $$;
 
 
 -- -------------------------------------------------------------- characters
@@ -1676,6 +1780,64 @@ begin
   raise notice 'PASS a shot or character with jobs can''t be deleted alone; without, it goes with its links and files';
 end $$;
 
+-- The media kill switch's operator refund (docs/PRODUCTION_CHECKLIST.md §10,
+-- the SQL verbatim): while media stays off, never-sent queued jobs — the rule
+-- cancelJob applies — are cancelled with plain SQL and their spend released;
+-- jobs a worker holds or that may have reached the provider are left alone,
+-- and the maintenance sweep then lists each cancelled, charged job for its
+-- refund (ops_unsettled_users).
+do $$
+declare
+  alice constant uuid := 'a1a1a1a1-0000-4000-8000-000000000001';
+  big constant bigint := 1000000000000;
+  fresh uuid := pg_temp.job_at('claimed');
+  tried uuid := pg_temp.job_at('queued');
+  leased uuid := pg_temp.job_at('queued');
+  clip uuid := pg_temp.job_at('queued', 'video_clip');
+  sent uuid := pg_temp.job_at('provider_processing', 'video_clip');
+  listed_before integer;
+  j record;
+begin
+  -- A started job: reserved, charged, queued.
+  assert public.media_reserve_spend(fresh, alice, 50000, big, big, big, big), 'reserved';
+  perform public.grant_credits(alice, 100, 'admin_grant', 'media-test:operator-refund');
+  perform public.deduct_credits(alice, 10, 'media_job:' || fresh::text);
+  update public.media_jobs set status = 'queued' where id = fresh;
+  -- An image job a worker called once, queued again (it may have been generated and billed).
+  update public.media_jobs set status = 'running', attempts = 1, lease_owner = 'w', lease_expires_at = now() + interval '2 minutes'
+   where id = tried;
+  update public.media_jobs set status = 'queued', lease_owner = null where id = tried;
+  -- A queued job a live worker lease holds.
+  update public.media_jobs set lease_owner = 'w', lease_expires_at = now() + interval '2 minutes' where id = leased;
+  -- A clip whose submits were refused before any task existed (nothing at the provider).
+  update public.media_jobs set attempts = 2 where id = clip;
+  select coalesce(sum(media), 0) into listed_before from public.ops_unsettled_users(now(), 50) where user_id = alice;
+
+  execute $sql$
+  with cancelled as (
+    update public.media_jobs set status = 'cancelled'
+     where status = 'queued' and submitted_at is null
+       and (kind = 'video_clip' or attempts = 0)
+       and (lease_owner is null or lease_expires_at < now())
+    returning id
+  )
+  select public.media_finalize_spend(id, null, true) from cancelled;   -- releases their spend reservations
+  $sql$;
+
+  select * into j from public.media_jobs where id = fresh;
+  assert j.status = 'cancelled' and j.error_code = 'CANCELLED' and j.completed_at is not null and not j.credits_refunded,
+    'the never-sent job is cancelled, its refund pending';
+  assert (select released_at is not null from public.media_spend_reservations where job_id = fresh), 'its spend released';
+  assert (select status from public.media_jobs where id = clip) = 'cancelled', 'a clip never submitted is cancelled too';
+  assert (select status from public.media_jobs where id = tried) = 'queued', 'an image job already called is left alone';
+  assert (select status from public.media_jobs where id = leased) = 'queued', 'a job a worker holds is left alone';
+  assert (select status from public.media_jobs where id = sent) = 'provider_processing', 'a job at the provider is left alone';
+  -- The sweep now has the charged one to refund (the uncharged clip is final only after the charge deferral).
+  assert (select coalesce(sum(media), 0) from public.ops_unsettled_users(now(), 50) where user_id = alice) = listed_before + 1,
+    'the maintenance sweep lists the cancelled, charged job for its refund';
+  raise notice 'PASS the media kill switch''s operator refund cancels exactly the never-sent jobs and releases their spend';
+end $$;
+
 -- Deleting an account removes all of its media (whatever the jobs' states),
 -- leaves tombstones for its files and keeps the spend history.
 reset role;
@@ -1698,6 +1860,9 @@ begin
   end loop;
   assert exists (select 1 from public.media_storage_tombstones where path = 'bob/kf1.png'), 'his file is tombstoned';
   assert exists (select 1 from public.media_spend_reservations where user_id = bob), 'spend history stays (global caps)';
+  assert not exists (select 1 from public.media_access where user_id = bob), 'his media access is gone';
+  assert exists (select 1 from public.media_access where user_id = 'a1a1a1a1-0000-4000-8000-000000000001'),
+    'Alice keeps hers';
   raise notice 'PASS deleting an account removes its media, tombstones its files and keeps the spend history';
 end $$;
 

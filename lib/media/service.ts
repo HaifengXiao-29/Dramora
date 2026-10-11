@@ -10,7 +10,13 @@ import { MEDIA_JOB_KINDS, MEDIA_LIMITS, type MediaJobKind } from "@/lib/config/m
 import { isCreditError } from "@/lib/credits/errors";
 import { deductCredits, refundCredits } from "@/lib/credits/service";
 import { logger } from "@/lib/logger";
-import { MEDIA_TIMINGS, getMediaConfig, type MediaConfig } from "@/lib/media/config";
+import {
+  MEDIA_TIMINGS,
+  getMediaConfig,
+  type MediaConfig,
+  type MediaSpendCaps,
+  type MediaUnavailableReason,
+} from "@/lib/media/config";
 import { MediaError, type MediaFailureCode } from "@/lib/media/errors";
 import {
   MEDIA_JOB_INPUT_MAX_BYTES,
@@ -22,6 +28,7 @@ import {
   type MediaJobFileRef,
   type VideoJobInput,
 } from "@/lib/media/job-input";
+import { SIMULATED_IMAGE_PROVIDER_NAME } from "@/lib/media/providers/simulated-image";
 import type { ImageSize } from "@/lib/media/providers/types";
 import {
   SUBJECT_BUSY,
@@ -47,22 +54,48 @@ import {
 import type { Json } from "@/types/database";
 
 /**
- * The media service (M11 Phase 1): character visual profiles, shots, and
- * starting, cancelling and settling media jobs. Ownership always comes from
- * the `userId` argument — the caller passes the session's user, never input.
+ * The media service (M11 Phase 1): character visual profiles and their
+ * approved references, shots, and starting, cancelling and settling media
+ * jobs. Ownership always comes from the `userId` argument — the caller
+ * passes the session's user, never input.
+ *
+ * Invite-only (P1.2): every method that creates, changes or starts anything
+ * (profiles, approvals, shots, jobs) first requires media to be available
+ * (enabled, all four spending caps, a provider for the kind → else
+ * MEDIA_UNAVAILABLE) and the user to be invited (a media_access row; a failed
+ * lookup counts as no access → NO_MEDIA_ACCESS). The one exception is a
+ * start whose request id already has a job: it starts nothing, so it is
+ * answered with that job before the gate (replays are never refused — a
+ * client retrying a charged start after media was switched off must not be
+ * told it wasn't charged). Cancelling, settling and reading one's own assets
+ * are never gated here; the story page, though, shows media only while
+ * getAvailability() says it is available, so without access (or with media
+ * off) the user has no media UI — only refunds (the sweep) and the asset
+ * route by direct URL keep working. getAvailability() answers the page's
+ * question without throwing.
+ *
+ * Character profiles carry a revision (profile_revision, bumped by every
+ * save). Saving from the page and generating a reference take the revision
+ * the page showed and refuse a stale page (PROFILE_CHANGED) — a save never
+ * overwrites, and a paid run never uses, a description the user didn't see.
  *
  * Starting a job (decision record D-2, D-4, D-5, D-6):
  *
- *   validate → ownership (the subject is the user's) → media available
- *   (enabled, spending caps, a provider for the kind) → replay (same request
- *   id: the same job, nothing charged again) → preconditions (references,
- *   keyframe, regeneration limit) → per-user quota (refused before anything
- *   is written) → claim (status claimed: not runnable, not charged; input,
- *   cost and price frozen; one active job per subject) → quota confirm →
- *   reserve the estimated provider spend under the caps (false or any error:
- *   refused, the claim is undone, nothing charged) → charge with the job's
- *   reference ("media_job:{id}") → queued (runnable). The caller then kicks
- *   the worker (after()).
+ *   validate → replay (same request id: the same job, nothing charged
+ *   again — before the gate) → media available for the kind and the user
+ *   invited → ownership (the subject is the user's) → replay again (a twin
+ *   claimed meanwhile) → preconditions (a character
+ *   reference: the profile is still at the shown revision and describes an
+ *   appearance; a keyframe: approved references; a clip: an approved
+ *   keyframe; the regeneration limit) → per-user quota (refused before
+ *   anything is written) → claim (status claimed: not runnable, not charged;
+ *   input, cost and price frozen; one active job per subject) → the
+ *   character-reference preconditions again (the claim is undone if the
+ *   profile changed meanwhile) → quota confirm → reserve the estimated
+ *   provider spend under the caps (false or any error: refused, the claim is
+ *   undone, nothing charged) → charge with the job's reference
+ *   ("media_job:{id}") → queued (runnable). The caller then kicks the worker
+ *   (after()).
  *
  * Failures before the charge undo the claim; a failed charge settles the job
  * (CREDITS_FAILED: a charge whose answer was lost is refunded once it shows
@@ -80,7 +113,44 @@ export type MediaJobOutcome = {
   replayed: boolean;
 };
 
-export type StartMediaJobRequest = { kind: MediaJobKind; subjectId: string; requestId: string };
+export type StartMediaJobRequest = {
+  kind: MediaJobKind;
+  subjectId: string;
+  requestId: string;
+  /**
+   * character_reference only, and required for it: the character's
+   * profile_revision the page showed. The run is refused (PROFILE_CHANGED,
+   * nothing claimed or charged) when the profile has been saved since.
+   */
+  shownRevision?: number;
+};
+
+/** Saving a character's visual profile from the story page (see saveCharacterProfile). */
+export type SaveCharacterProfileRequest = {
+  storyId: string;
+  /** The story-bible character's name (matched case-insensitively against the current bible). */
+  name: string;
+  profile: CharacterProfileInput;
+  /** The profile_revision the page showed; 0 when it showed no profile yet. */
+  shownRevision: number;
+};
+
+/**
+ * What approveReference did: the character as it is now, and whether its
+ * approved reference changed (false: that image already was the approved
+ * reference — nothing was written, e.g. a second tab or a double submit).
+ */
+export type ReferenceApproval = { character: MediaCharacterRow; changed: boolean };
+
+/**
+ * Whether media (character references) is available to this user: the page
+ * shows the section only when it is, and every gated method enforces the
+ * same checks. `imageProvider` says whether real images are generated or the
+ * local-development simulator draws them (the page then shows a banner).
+ */
+export type MediaAvailability =
+  | { available: true; imageProvider: "gemini" | "simulated" }
+  | { available: false; reason: MediaUnavailableReason | "no_image_provider" | "no_access" };
 
 export type MediaServiceDeps = {
   repo: MediaRepository;
@@ -111,9 +181,32 @@ const OPERATION: Record<MediaJobKind, "image" | "video"> = {
   video_clip: "video",
 };
 
+/** The largest value of an integer column (profile_revision). */
+const MAX_REVISION = 2_147_483_647;
+
 const guid = z.guid().transform((value) => value.toLowerCase());
-const startSchema = z.object({ kind: z.enum(MEDIA_JOB_KINDS), subjectId: guid, requestId: guid });
+const startSchema = z.object({
+  kind: z.enum(MEDIA_JOB_KINDS),
+  subjectId: guid,
+  requestId: guid,
+  shownRevision: z.number().int().min(1).max(MAX_REVISION).optional(),
+});
+const savedRevisionSchema = z.number().int().min(0).max(MAX_REVISION);
 const userIdSchema = guid;
+
+/** The provider a job of each kind needs. */
+type MediaNeed = "image" | "video";
+
+/** Why a character reference can't be generated from this profile now (null: it can). */
+function profileProblem(
+  character: MediaCharacterRow | null,
+  shownRevision: number,
+): "CHARACTER_NOT_FOUND" | "PROFILE_CHANGED" | "APPEARANCE_REQUIRED" | null {
+  if (!character) return "CHARACTER_NOT_FOUND";
+  if (character.profile_revision !== shownRevision) return "PROFILE_CHANGED";
+  if (character.appearance.trim() === "") return "APPEARANCE_REQUIRED";
+  return null;
+}
 
 /** Database rule hints (supabase/migrations/*_media.sql) → what the user is told. */
 const SHOT_RULE_ERRORS: Record<string, ConstructorParameters<typeof MediaError>[0]> = {
@@ -154,6 +247,51 @@ export function createMediaService(deps: MediaServiceDeps) {
     return parsed.data;
   }
 
+  /** Whether the user is invited to media generation. A failed lookup is no access (fail closed). */
+  async function hasAccess(user: string): Promise<boolean> {
+    try {
+      return (await repo.hasMediaAccess(user)) === true;
+    } catch (error) {
+      logger.error("media.access_check_failed", { userId: user, error });
+      return false;
+    }
+  }
+
+  /**
+   * The gate of every method that creates, changes or starts anything: media
+   * is enabled with all four spending caps and a provider for `need`
+   * (else MEDIA_UNAVAILABLE), and the user is invited (else NO_MEDIA_ACCESS).
+   */
+  async function requireMedia(user: string, need: MediaNeed): Promise<{ config: MediaConfig; caps: MediaSpendCaps }> {
+    const config = deps.config();
+    const provider = need === "video" ? config.providers.video : config.providers.image;
+    if (!config.enabled || !config.spendCaps || !provider) throw new MediaError("MEDIA_UNAVAILABLE");
+    if (!(await hasAccess(user))) throw new MediaError("NO_MEDIA_ACCESS");
+    return { config, caps: config.spendCaps };
+  }
+
+  /**
+   * Whether character references are available to the user (the page's
+   * question; the gated methods enforce the same). Checks the configuration
+   * first, so a page of a deployment with media off reads nothing. Never
+   * throws: anything unexpected is "unavailable".
+   */
+  async function getAvailability(userId: string): Promise<MediaAvailability> {
+    try {
+      const config = deps.config();
+      if (!config.enabled) return { available: false, reason: config.reason ?? "disabled" };
+      if (!config.spendCaps) return { available: false, reason: "no_spend_caps" };
+      const image = config.providers.image;
+      if (!image) return { available: false, reason: "no_image_provider" };
+      const user = userIdSchema.safeParse(userId);
+      if (!user.success || !(await hasAccess(user.data))) return { available: false, reason: "no_access" };
+      return { available: true, imageProvider: image.name === SIMULATED_IMAGE_PROVIDER_NAME ? "simulated" : "gemini" };
+    } catch (error) {
+      logger.error("media.availability_failed", { error });
+      return { available: false, reason: "disabled" };
+    }
+  }
+
   /** The job never reached a provider: its spend reservation stops counting. Best effort (a deleted claim releases it in the database too). */
   async function releaseSpend(jobId: string): Promise<void> {
     await repo.finalizeSpend(jobId, null, true).catch((error: unknown) => {
@@ -185,6 +323,12 @@ export function createMediaService(deps: MediaServiceDeps) {
    */
   async function ensureCharacterProfile(userId: string, storyId: string, name: string): Promise<MediaCharacterRow> {
     const user = requireUser(userId);
+    await requireMedia(user, "image");
+    return ensureProfile(user, storyId, name);
+  }
+
+  /** ensureCharacterProfile without the gate (the caller passed it). */
+  async function ensureProfile(user: string, storyId: string, name: string): Promise<MediaCharacterRow> {
     const story = guid.safeParse(storyId);
     if (!story.success) throw new MediaError("STORY_NOT_FOUND");
     const record = await deps.stories.findStory(user, story.data);
@@ -226,6 +370,7 @@ export function createMediaService(deps: MediaServiceDeps) {
     profile: CharacterProfileInput,
   ): Promise<MediaCharacterRow> {
     const user = requireUser(userId);
+    await requireMedia(user, "image");
     const id = guid.safeParse(characterId);
     if (!id.success) throw new MediaError("CHARACTER_NOT_FOUND");
     const parsed = characterProfileSchema.safeParse(profile);
@@ -241,15 +386,113 @@ export function createMediaService(deps: MediaServiceDeps) {
     throw new MediaError("SAVE_FAILED");
   }
 
+  /**
+   * Saves a character's visual profile from the story page: the profile of
+   * the current bible's character `name` (created on first save), saved only
+   * while it is still what the page showed — a compare-and-swap on
+   * profile_revision. `shownRevision` 0 (the page showed no profile) accepts
+   * only an untouched profile (revision 1, nothing saved yet). Anything else
+   * → PROFILE_CHANGED: another tab saved meanwhile, and the user reloads
+   * rather than overwrite what they haven't seen. Saving doesn't clear the
+   * approved reference.
+   */
+  async function saveCharacterProfile(userId: string, request: SaveCharacterProfileRequest): Promise<MediaCharacterRow> {
+    const user = requireUser(userId);
+    const profile = characterProfileSchema.safeParse(request?.profile);
+    const shown = savedRevisionSchema.safeParse(request?.shownRevision);
+    if (!profile.success || !shown.success) throw new MediaError("SAVE_FAILED");
+    await requireMedia(user, "image");
+
+    const character = await ensureProfile(user, request.storyId, request.name);
+    // The revision the page's profile had: a profile nobody saved yet is revision 1.
+    const expected = shown.data === 0 ? 1 : shown.data;
+    const untouched = character.appearance === "" && character.wardrobe === "" && character.consistent_traits === "";
+    if (character.profile_revision !== expected || (shown.data === 0 && !untouched)) throw new MediaError("PROFILE_CHANGED");
+
+    // Compare-and-swap on the shown revision: a save that lands meanwhile wins, and this one is refused.
+    const saved = await repo.updateCharacterProfile(user, character.id, expected, profile.data);
+    if (saved) return saved;
+    // Saved concurrently (another tab) between the read and the write — or gone with its story.
+    const now = await repo.findCharacter(user, character.id);
+    throw new MediaError(now ? "PROFILE_CHANGED" : "CHARACTER_NOT_FOUND");
+  }
+
+  /**
+   * Makes one of the character's reference images its approved reference
+   * (keyframes use it, P1.3): only a ready character_reference image the
+   * user owns that was generated for this character (else
+   * REFERENCE_NOT_APPROVABLE; the database enforces the same). Replaces an
+   * earlier approval; the profile revision doesn't change. Approving the
+   * image that already is the approved reference writes nothing and reports
+   * `changed: false` (the caller records an approval only when it changed).
+   */
+  async function approveReference(userId: string, characterId: string, assetId: string): Promise<ReferenceApproval> {
+    const user = requireUser(userId);
+    const id = guid.safeParse(characterId);
+    const asset = guid.safeParse(assetId);
+    await requireMedia(user, "image");
+    if (!id.success) throw new MediaError("CHARACTER_NOT_FOUND");
+    if (!asset.success) throw new MediaError("REFERENCE_NOT_APPROVABLE");
+
+    const character = await repo.findCharacter(user, id.data);
+    if (!character) throw new MediaError("CHARACTER_NOT_FOUND");
+    const image = await repo.findAsset(user, asset.data);
+    if (
+      !image ||
+      image.user_id !== user ||
+      image.status !== "ready" ||
+      image.kind !== "character_reference" ||
+      image.character_id !== character.id ||
+      (image.mime !== "image/png" && image.mime !== "image/jpeg")
+    ) {
+      throw new MediaError("REFERENCE_NOT_APPROVABLE");
+    }
+    // Already the approved reference (another tab, a double submit): nothing to change.
+    if (character.approved_asset_id === image.id) return { character, changed: false };
+    return { character: await setReference(user, character.id, image.id), changed: true };
+  }
+
+  /** Clears the character's approved reference (nothing to clear: returns it as it is). */
+  async function clearReference(userId: string, characterId: string): Promise<MediaCharacterRow> {
+    const user = requireUser(userId);
+    const id = guid.safeParse(characterId);
+    await requireMedia(user, "image");
+    if (!id.success) throw new MediaError("CHARACTER_NOT_FOUND");
+    const character = await repo.findCharacter(user, id.data);
+    if (!character) throw new MediaError("CHARACTER_NOT_FOUND");
+    if (character.approved_asset_id === null) return character;
+    return setReference(user, character.id, null);
+  }
+
+  async function setReference(user: string, characterId: string, assetId: string | null): Promise<MediaCharacterRow> {
+    let updated: MediaCharacterRow | null;
+    try {
+      updated = await repo.approveReference(user, characterId, assetId);
+    } catch (error) {
+      // The image stopped being approvable between the check and the write (e.g. it was deleted).
+      if (isMediaRuleError(error) && error.hint === "media_asset_pointer") {
+        throw new MediaError("REFERENCE_NOT_APPROVABLE", { cause: error });
+      }
+      logger.error("media.reference_save_failed", { characterId, error });
+      throw new MediaError("SAVE_FAILED", { cause: error });
+    }
+    if (!updated) throw new MediaError("CHARACTER_NOT_FOUND");
+    logger.info(assetId ? "media.reference_approved" : "media.reference_cleared", { characterId, userId: user });
+    return updated;
+  }
+
   // ---------------------------------------------------------------- shots
 
   /**
    * A shot of one scene of an exact, completed, generated script version
    * (D-9; the database checks the pin again and never lets it change), with
-   * up to three of the story's characters.
+   * up to three of the story's characters. Gated like every other create
+   * (media available with an image provider — a shot's first job is its
+   * keyframe — and the user invited), before anything is read.
    */
   async function createShot(userId: string, input: CreateShotInput): Promise<MediaShotRow> {
     const user = requireUser(userId);
+    await requireMedia(user, "image");
     const parsed = createShotSchema.safeParse(input);
     if (!parsed.success) throw new MediaError("SAVE_FAILED");
     const shot = parsed.data;
@@ -434,6 +677,20 @@ export function createMediaService(deps: MediaServiceDeps) {
     const parsed = startSchema.safeParse(request);
     if (!parsed.success) throw new MediaError("START_FAILED");
     const { kind, subjectId, requestId } = parsed.data;
+    // A character reference is generated from the profile the page showed: its revision is required.
+    if (kind === "character_reference" && parsed.data.shownRevision === undefined) throw new MediaError("START_FAILED");
+    const shownRevision = parsed.data.shownRevision ?? 0;
+
+    // The same submission again (double click, retry, a dropped answer): the same job, no second charge.
+    // Answered before the gate — it starts nothing, and a retry of a start that was charged must get its
+    // job back even after media was switched off or the user's access withdrawn (never MEDIA_UNAVAILABLE's
+    // "you haven't been charged"). The lookup is scoped to the user.
+    const early = await replayed(user, requestId);
+    if (early) return early;
+
+    // Available for the kind (enabled, all four spending caps, a provider) and the user invited — fail closed,
+    // before anything else is read or written.
+    const { config, caps } = await requireMedia(user, kind === "video_clip" ? "video" : "image");
 
     // Ownership: the subject is the user's (non-owners get "not found").
     const character = kind === "character_reference" ? await repo.findCharacter(user, subjectId) : null;
@@ -441,18 +698,18 @@ export function createMediaService(deps: MediaServiceDeps) {
     if (kind === "character_reference" && !character) throw new MediaError("CHARACTER_NOT_FOUND");
     if (kind !== "character_reference" && !shot) throw new MediaError("SHOT_NOT_FOUND");
 
-    // Available: enabled, all four spending caps, a provider for the kind (fail closed).
-    const config = deps.config();
-    const provider = kind === "video_clip" ? config.providers.video : config.providers.image;
-    if (!config.enabled || !config.spendCaps || !provider) throw new MediaError("MEDIA_UNAVAILABLE");
-    const caps = config.spendCaps;
-
     // A claim a start request left behind would hold the subject's one active slot.
     await settleUnfinished(user);
 
-    // The same submission again (double click, retry, refresh): the same job, no second charge.
+    // A twin of this submission claimed since the first lookup (concurrent duplicates): replay it.
     const replay = await replayed(user, requestId);
     if (replay) return replay;
+
+    // A reference of the description the page showed (not one saved in another tab since), and never of a name alone.
+    if (character) {
+      const problem = profileProblem(character, shownRevision);
+      if (problem) throw new MediaError(problem);
+    }
 
     const plan =
       kind === "character_reference"
@@ -495,6 +752,25 @@ export function createMediaService(deps: MediaServiceDeps) {
       throw new MediaError("START_FAILED");
     }
     const jobId = claimed.id;
+
+    // The profile check ran before the claim, whose input froze the profile as read then: check again
+    // and undo the (uncharged) claim if it was saved meanwhile. Saves after this point don't change
+    // this job (its input is frozen).
+    if (character) {
+      let latest: MediaCharacterRow | null;
+      try {
+        latest = await repo.findCharacter(user, character.id);
+      } catch (error) {
+        logger.error("media.profile_recheck_failed", { jobId, error });
+        await deleteClaim(jobId);
+        throw new MediaError("START_FAILED", { cause: error });
+      }
+      const problem = profileProblem(latest, shownRevision);
+      if (problem) {
+        await deleteClaim(jobId);
+        throw new MediaError(problem);
+      }
+    }
 
     // Concurrent requests may all have passed admit(); counted with this claim, the limit holds.
     const overLimit = await deps.quota.confirm(user);
@@ -652,8 +928,12 @@ export function createMediaService(deps: MediaServiceDeps) {
   }
 
   return {
+    getAvailability,
     ensureCharacterProfile,
     updateCharacterProfile,
+    saveCharacterProfile,
+    approveReference,
+    clearReference,
     createShot,
     getOwnedAsset,
     startJob,
@@ -666,7 +946,7 @@ export type MediaService = ReturnType<typeof createMediaService>;
 
 let defaultService: MediaService | null = null;
 
-/** The production media service: service-role DB, credit service, media quota and configuration (no providers in P1.1). */
+/** The production media service: service-role DB, credit service, media quota and configuration (its providers included). */
 export function getMediaService(): MediaService {
   if (!defaultService) {
     const admin = createAdminClient();

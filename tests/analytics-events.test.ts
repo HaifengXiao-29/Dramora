@@ -12,6 +12,8 @@ import {
   type AnalyticsProperties,
 } from "@/lib/analytics/events";
 import { EPISODE_OPERATIONS } from "@/lib/config/episodes";
+import { MEDIA_JOB_KINDS } from "@/lib/config/media";
+import { MEDIA_ERROR_MESSAGES } from "@/lib/media/errors";
 
 /** One valid property set per event — adding an event without a sample fails to compile. */
 const SAMPLES: { [E in AnalyticsEventName]: AnalyticsProperties<E> } = {
@@ -25,6 +27,9 @@ const SAMPLES: { [E in AnalyticsEventName]: AnalyticsProperties<E> } = {
   episode_generated: { operation: "scene" },
   episode_generation_failed: { operation: "episode", reason: "INTERNAL" },
   episode_edited: {},
+  media_job_started: { kind: "character_reference" },
+  media_job_start_failed: { kind: "character_reference", reason: "INSUFFICIENT_CREDITS" },
+  media_reference_approved: {},
   credits_used: { amount: 10, type: "generation", feature: "analyzer", operation: "analyze_drama" },
   credits_refunded: { amount: 10, feature: "story" },
   checkout_started: { plan: "pro" },
@@ -44,6 +49,9 @@ const REQUIRED_EVENTS = [
   "episode_generated",
   "episode_generation_failed",
   "episode_edited",
+  "media_job_started",
+  "media_job_start_failed",
+  "media_reference_approved",
   "credits_used",
   "checkout_started",
   "checkout_completed",
@@ -123,7 +131,7 @@ describe("analytics event catalog", () => {
   });
 
   it("uses error codes (not messages) as failure reasons", () => {
-    for (const event of ["analyzer_failed", "story_generation_failed", "episode_generation_failed"] as const) {
+    for (const event of ["analyzer_failed", "story_generation_failed", "episode_generation_failed", "media_job_start_failed"] as const) {
       const reason = (ANALYTICS_EVENTS[event].properties.shape as Record<string, z.ZodType>).reason;
       const values = Object.keys(defOf(reason).entries ?? {});
       expect(values.length).toBeGreaterThan(3);
@@ -167,6 +175,32 @@ describe("analytics event catalog", () => {
     expect(isAnalyticsEventName("toString")).toBe(false);
     expect(isAnalyticsEventName("signup_completed")).toBe(false);
     expect(isAnalyticsEventName(42)).toBe(false);
+  });
+});
+
+describe("media events", () => {
+  it("record the job kind (an enum of the media kinds) and nothing else", () => {
+    for (const kind of MEDIA_JOB_KINDS) {
+      expect(parseEventProperties("media_job_started", { kind }).success, kind).toBe(true);
+      expect(parseEventProperties("media_job_start_failed", { kind, reason: "INTERNAL" }).success, kind).toBe(true);
+    }
+    expect(parseEventProperties("media_job_started", { kind: "portrait" }).success).toBe(false);
+    expect(parseEventProperties("media_job_started", {}).success).toBe(false);
+    expect(parseEventProperties("media_job_started", { kind: "keyframe", character_id: "c" })).toEqual({
+      success: false,
+      fields: ["character_id"],
+    });
+    expect(parseEventProperties("media_reference_approved", {}).success).toBe(true);
+    expect(parseEventProperties("media_reference_approved", { asset_id: "a" })).toEqual({ success: false, fields: ["asset_id"] });
+  });
+
+  it("use every media error code (and INTERNAL) as a start failure reason, never a message", () => {
+    for (const reason of [...Object.keys(MEDIA_ERROR_MESSAGES), "INTERNAL"]) {
+      expect(parseEventProperties("media_job_start_failed", { kind: "character_reference", reason }).success, reason).toBe(true);
+    }
+    expect(
+      parseEventProperties("media_job_start_failed", { kind: "character_reference", reason: MEDIA_ERROR_MESSAGES.PROFILE_CHANGED }).success,
+    ).toBe(false);
   });
 });
 

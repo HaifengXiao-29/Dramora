@@ -15,7 +15,12 @@ import { purchasablePlanKeys } from "@/lib/billing/plans";
 import { getPublicAppUrl, getSupabaseConfig, parseRequirePublicAppUrl } from "@/lib/env";
 import { getServiceRoleKey } from "@/lib/env.server";
 import { logger } from "@/lib/logger";
-import { getMediaConfig, type MediaUnavailableReason } from "@/lib/media/config";
+import {
+  getMediaConfig,
+  getMediaImageProviderKind,
+  type MediaImageProviderKind,
+  type MediaUnavailableReason,
+} from "@/lib/media/config";
 import { getCronSecret } from "@/lib/ops/cron-auth";
 
 /**
@@ -81,14 +86,16 @@ export type ConfigStatus = {
   /**
    * Image and video generation (lib/media/config.ts): whether it is
    * available and why not, whether all four MEDIA_SPEND_* caps are valid
-   * (never their amounts), and whether a provider adapter is wired in
-   * ("none" until P1.2/P1.3 add the real adapters).
+   * (never their amounts), whether any provider adapter is wired in, and
+   * which image provider: "gemini" (GEMINI_API_KEY), "simulated" (the local
+   * development simulator, which wins over a key) or "none".
    */
   media: {
     enabled: boolean;
     reason: MediaUnavailableReason | null;
     spendCapsConfigured: boolean;
     providers: "none" | "configured";
+    imageProvider: MediaImageProviderKind;
   };
 };
 
@@ -117,6 +124,7 @@ function mediaStatus(): ConfigStatus["media"] {
     reason: media.reason ?? null,
     spendCapsConfigured: media.spendCaps !== null,
     providers: media.providers.image || media.providers.video ? "configured" : "none",
+    imageProvider: getMediaImageProviderKind(),
   };
 }
 
@@ -142,7 +150,7 @@ export function getConfigStatus(): ConfigStatus {
     cronSecret: probe(() => getCronSecret() !== null, false),
     rateLimitSalt: isSet("RATE_LIMIT_SALT"),
     anthropicEnvOverrides: FORBIDDEN_ANTHROPIC_ENV.filter((name) => isSet(name)),
-    media: probe(mediaStatus, { enabled: false, reason: "disabled", spendCapsConfigured: false, providers: "none" }),
+    media: probe(mediaStatus, { enabled: false, reason: "disabled", spendCapsConfigured: false, providers: "none", imageProvider: "none" }),
   };
 }
 

@@ -18,6 +18,11 @@
  *     deleted (media_jobs_drop_unsettled_output);
  *   - media_claim_jobs: a queued clip of a provider that isn't listed in the
  *     slots is leased without a slot check (the worker settles it);
+ *   - characters (media_characters_guard): a new approved reference must be
+ *     a ready character_reference asset of that character (hint
+ *     media_asset_pointer); a profile save is a compare-and-swap on its
+ *     revision;
+ *   - media_access: a user has access only with a row (grantAccess);
  *   - guarded writes filter exactly as the Supabase repository does (status
  *     and lease owner).
  *
@@ -93,6 +98,8 @@ export class FakeMediaRepository implements MediaRepository {
   readonly tombstones = new Map<string, MediaTombstoneRow>();
   readonly reservations = new Map<string, Reservation>();
   readonly versions = new Map<string, StoredVersion>();
+  /** media_access: the invited users. */
+  readonly access = new Set<string>();
   readonly calls: { method: string; args: unknown[] }[] = [];
   private failures = new Map<string, { mode: "throw" | "lose"; times: number }[]>();
 
@@ -257,10 +264,23 @@ export class FakeMediaRepository implements MediaRepository {
     return clone(row);
   }
 
-  approveReference(characterId: string, assetId: string): void {
+  /** Sets the approved reference directly, WITHOUT the database's pointer rule (for seeding states the rule would refuse). */
+  setApprovedReference(characterId: string, assetId: string | null): void {
     const character = this.characters.get(characterId);
     if (!character) throw new Error("no character");
     character.approved_asset_id = assetId;
+  }
+
+  /** A media_access row for each user (invited). */
+  grantAccess(...userIds: string[]): this {
+    for (const userId of userIds) this.access.add(userId);
+    return this;
+  }
+
+  /** Removes the users' media_access rows. */
+  revokeAccess(...userIds: string[]): this {
+    for (const userId of userIds) this.access.delete(userId);
+    return this;
   }
 
   setKeyframe(shotId: string, assetId: string): void {
@@ -367,6 +387,12 @@ export class FakeMediaRepository implements MediaRepository {
     }
   }
 
+  // ---------------------------------------------------------------- access
+
+  hasMediaAccess(userId: string) {
+    return this.run("hasMediaAccess", [userId], () => this.access.has(userId));
+  }
+
   // ---------------------------------------------------------------- characters
 
   listCharacters(userId: string, storyId: string) {
@@ -415,6 +441,22 @@ export class FakeMediaRepository implements MediaRepository {
         profile_revision: expectedRevision + 1,
         updated_at: this.iso(),
       });
+      return clone(row);
+    });
+  }
+
+  approveReference(userId: string, characterId: string, assetId: string | null) {
+    return this.run("approveReference", [userId, characterId, assetId], () => {
+      const row = this.characters.get(characterId);
+      if (!row || row.user_id !== userId) return null;
+      // media_characters_guard: a new pointer must be a ready reference image of this character.
+      if (assetId !== null && assetId !== row.approved_asset_id) {
+        const asset = this.assets.get(assetId);
+        if (!asset || asset.character_id !== row.id || asset.kind !== "character_reference" || asset.status !== "ready") {
+          throw new MediaRuleError("approveReference", "media_asset_pointer");
+        }
+      }
+      Object.assign(row, { approved_asset_id: assetId, updated_at: this.iso() });
       return clone(row);
     });
   }

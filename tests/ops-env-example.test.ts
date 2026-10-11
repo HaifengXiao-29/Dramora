@@ -81,6 +81,8 @@ describe(".env.example", () => {
       "MEDIA_SPEND_USER_MONTHLY_USD",
       "MEDIA_SPEND_GLOBAL_DAILY_USD",
       "MEDIA_SPEND_GLOBAL_MONTHLY_USD",
+      "GEMINI_API_KEY",
+      "MEDIA_DEV_SIMULATED",
     ]) {
       expect(assigned.has(name), name).toBe(true);
     }
@@ -98,15 +100,28 @@ describe(".env.example", () => {
       "ANTHROPIC_API_KEY",
       "CRON_SECRET",
       "RATE_LIMIT_SALT",
+      "GEMINI_API_KEY",
     ]) {
       expect(assigned.get(name), name).toBe("");
     }
     expect(example).not.toMatch(/(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{4,}|whsec_[A-Za-z0-9]{4,}|sk-ant-[A-Za-z0-9_-]{4,}|eyJ[A-Za-z0-9_-]{10,}/);
+    // Google API keys (Gemini).
+    expect(example).not.toMatch(/AIza[0-9A-Za-z_-]{10,}/);
   });
 
   it("defaults to safe local values", () => {
     expect(assigned.get("NEXT_PUBLIC_APP_URL")).toBe("http://localhost:3000");
     expect(assigned.get("STRIPE_EXPECTED_MODE")).toBe("test");
+  });
+
+  it("leaves the paid image provider and the local simulator off", () => {
+    expect(assigned.get("GEMINI_API_KEY")).toBe("");
+    // Development only; must stay unset in every deployment.
+    expect(assigned.get("MEDIA_DEV_SIMULATED")).toBe("");
+    const simulatorDocs = example.slice(example.indexOf("MEDIA_DEV_SIMULATED=") - 900, example.indexOf("MEDIA_DEV_SIMULATED="));
+    for (const condition of ["NODE_ENV=development", "VERCEL_ENV", "NEXT_PUBLIC_SUPABASE_URL", "loopback", "UNSET"]) {
+      expect(simulatorDocs, condition).toContain(condition);
+    }
   });
 
   it("leaves media off and its spending caps unset (media fails closed without them)", () => {

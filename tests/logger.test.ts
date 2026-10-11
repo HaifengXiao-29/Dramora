@@ -365,6 +365,25 @@ describe("redactText", () => {
     expect(redactText(input, 1_000)).toBe(expected);
   });
 
+  it("redacts Google API keys (Gemini) wherever they appear", () => {
+    const key = `AIza${"Sy0_-aB9".repeat(4)}xyz`; // AIza + 35 key characters (a made-up value)
+    expect(key).toHaveLength(39);
+    expect(redactText(`x-goog-api-key: ${key}`)).toBe("x-goog-api-key: [redacted]");
+    expect(redactText(`"apiKey":"${key}",`)).toBe('"apiKey":"[redacted]",');
+    expect(redactText(`prefix_${key} suffix`)).toBe("prefix_[redacted] suffix");
+    expect(redactText(`POST https://generativelanguage.googleapis.com/v1beta/interactions?key=${key}`)).toBe(
+      "POST https://generativelanguage.googleapis.com/v1beta/interactions?key=[redacted]",
+    );
+    // Not a key: too short.
+    expect(redactText("AIzaShort is fine")).toBe("AIzaShort is fine");
+
+    logger.error("media.provider_crashed", { jobId: "j1", error: new Error(`API key not valid: ${key}`, { cause: new Error(key) }) });
+    const line = JSON.stringify(printed("error"));
+    expect(line).not.toContain(key);
+    expect(line).not.toContain("Sy0_-aB9");
+    expect(line).toContain("[redacted]");
+  });
+
   it("redacts query credentials case-insensitively, up to the next delimiter, wherever the URL appears", () => {
     expect(redactText('fetch failed for "https://x.test/r.mp4?TOKEN=secret1#frag" (404)')).toBe(
       'fetch failed for "https://x.test/r.mp4?TOKEN=[redacted]#frag" (404)',

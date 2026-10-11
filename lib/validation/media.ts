@@ -39,9 +39,38 @@ const wholeNumber = (message: string) =>
     z.number({ message }).int(message),
   );
 
+/** The largest profile revision Postgres' integer column holds. */
+const MAX_REVISION = 2_147_483_647;
+
+/**
+ * The character profile revision the page showed (a hidden field): stale
+ * pages are refused (PROFILE_CHANGED) instead of overwriting or generating
+ * from a description the user didn't see. `min` 0 means "no profile yet".
+ */
+const shownRevision = (min: 0 | 1) =>
+  z.preprocess(
+    (value) => (typeof value === "string" && /^\s*\d{1,10}\s*$/.test(value) ? Number(value) : value),
+    z.number({ message: RELOAD }).int(RELOAD).min(min, RELOAD).max(MAX_REVISION, RELOAD),
+  );
+
+/** A story-bible character name, as the page showed it (a hidden field): matched against the current bible. */
+const characterName = z
+  .string({ message: RELOAD })
+  .transform((value) => value.replaceAll("\u0000", ""))
+  .pipe(
+    z
+      .string()
+      .trim()
+      .min(1, RELOAD)
+      .max(80, RELOAD)
+      .refine((value) => value.isWellFormed(), RELOAD),
+  );
+
 export const startCharacterReferenceSchema = z.object({
   requestId,
   characterId: id("Character not found."),
+  /** The profile revision the page showed (a profile exists before a reference can be generated). */
+  shownRevision: shownRevision(1),
 });
 
 export const startKeyframeSchema = z.object({
@@ -63,6 +92,29 @@ export const characterProfileSchema = z.object({
   appearance: boundedText(MEDIA_LIMITS.appearanceMaxChars, "appearance", false),
   wardrobe: boundedText(MEDIA_LIMITS.wardrobeMaxChars, "wardrobe", false),
   consistentTraits: boundedText(MEDIA_LIMITS.traitsMaxChars, "consistent traits", false),
+});
+
+/**
+ * Saving a character's visual profile from the story page: the profile is
+ * created on first save (keyed by the bible name), then saved only if it is
+ * still at the revision the page showed (0: the page showed no profile yet).
+ */
+export const saveCharacterProfileSchema = z.object({
+  storyId: id("Story not found."),
+  name: characterName,
+  ...characterProfileSchema.shape,
+  shownRevision: shownRevision(0),
+});
+
+/** Approving one of the character's reference images as its canonical reference. */
+export const approveReferenceSchema = z.object({
+  characterId: id("Character not found."),
+  assetId: id("Image not found."),
+});
+
+/** Clearing the character's approved reference. */
+export const clearReferenceSchema = z.object({
+  characterId: id("Character not found."),
 });
 
 export const createShotSchema = z.object({
@@ -96,5 +148,9 @@ export type StartVideoClipInput = z.output<typeof startVideoClipSchema>;
 export type CancelMediaJobInput = z.output<typeof cancelMediaJobSchema>;
 export type CharacterProfileInput = z.output<typeof characterProfileSchema>;
 export type CharacterProfileField = keyof z.input<typeof characterProfileSchema>;
+export type SaveCharacterProfileInput = z.output<typeof saveCharacterProfileSchema>;
+export type SaveCharacterProfileField = keyof z.input<typeof saveCharacterProfileSchema>;
+export type ApproveReferenceInput = z.output<typeof approveReferenceSchema>;
+export type ClearReferenceInput = z.output<typeof clearReferenceSchema>;
 export type CreateShotInput = z.output<typeof createShotSchema>;
 export type CreateShotField = keyof z.input<typeof createShotSchema>;

@@ -232,6 +232,14 @@ export function isMediaRuleError(error: unknown): error is MediaRuleError {
 }
 
 export type MediaRepository = {
+  // ---------------------------------------------------------------- access
+  /**
+   * Whether the user is invited to media generation (a media_access row).
+   * Throws on any error: the service treats a failed lookup as no access
+   * (fail closed).
+   */
+  hasMediaAccess(userId: string): Promise<boolean>;
+
   // ---------------------------------------------------------------- characters
   /** The characters of the user's story (visual profiles), at most 100. */
   listCharacters(userId: string, storyId: string): Promise<MediaCharacterRow[]>;
@@ -251,6 +259,13 @@ export type MediaRepository = {
     expectedRevision: number,
     profile: { appearance: string; wardrobe: string; consistentTraits: string },
   ): Promise<MediaCharacterRow | null>;
+  /**
+   * Sets (or, with null, clears) the character's approved reference; null
+   * when the user has no such character. The database allows only a ready
+   * reference image of this character (hint media_asset_pointer →
+   * MediaRuleError). The profile revision doesn't change.
+   */
+  approveReference(userId: string, characterId: string, assetId: string | null): Promise<MediaCharacterRow | null>;
 
   // ---------------------------------------------------------------- shots
   findEpisodeVersion(userId: string, versionId: string): Promise<EpisodeVersionForShot | null>;
@@ -402,6 +417,19 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
   }
 
   return {
+    // ---------------------------------------------------------------- access
+
+    async hasMediaAccess(userId) {
+      const { data, error } = await db
+        .from("media_access")
+        .select("user_id")
+        .eq("user_id", userId)
+        .abortSignal(fresh())
+        .maybeSingle();
+      if (error) fail("hasMediaAccess", error);
+      return data !== null;
+    },
+
     // ---------------------------------------------------------------- characters
 
     async listCharacters(userId, storyId) {
@@ -472,6 +500,17 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
         .eq("profile_revision", expectedRevision)
         .select(CHARACTER_COLUMNS);
       if (error) fail("updateCharacterProfile", error);
+      return (data?.[0] as MediaCharacterRow | undefined) ?? null;
+    },
+
+    async approveReference(userId, characterId, assetId) {
+      const { data, error } = await db
+        .from("media_characters")
+        .update({ approved_asset_id: assetId })
+        .eq("user_id", userId)
+        .eq("id", characterId)
+        .select(CHARACTER_COLUMNS);
+      if (error) fail("approveReference", error);
       return (data?.[0] as MediaCharacterRow | undefined) ?? null;
     },
 

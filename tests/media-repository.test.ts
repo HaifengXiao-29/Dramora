@@ -269,6 +269,58 @@ describe("the media repository's claims, spend and assets", () => {
     expect(has(calls, "eq", "user_id", USER)).toBe(true);
   });
 
+  it("checks media access by the user's media_access row, fresh; any error throws (the service fails closed)", async () => {
+    const { db, repo } = setup();
+    db.respond(
+      { data: { user_id: USER }, error: null },
+      { data: null, error: null },
+      { data: null, error: { code: "42501", message: "permission denied for table media_access" } },
+    );
+    await expect(repo.hasMediaAccess(USER)).resolves.toBe(true);
+    const calls = db.last("media_access");
+    expect(has(calls, "select", "user_id")).toBe(true);
+    expect(has(calls, "eq", "user_id", USER)).toBe(true);
+    expect(has(calls, "maybeSingle")).toBe(true);
+    expect(calls.some((call) => call.method === "abortSignal" && call.args[0] instanceof AbortSignal)).toBe(true);
+    await expect(repo.hasMediaAccess(USER)).resolves.toBe(false);
+    await expect(repo.hasMediaAccess(USER)).rejects.toThrow(/hasMediaAccess failed: 42501/);
+  });
+
+  it("sets or clears the approved reference of the user's own character only; the database's pointer rule is a MediaRuleError", async () => {
+    const { db, repo } = setup();
+    const CHARACTER = NEW_JOB.characterId as string;
+    db.respond(
+      { data: [{ id: CHARACTER, approved_asset_id: JOB }], error: null },
+      { data: [], error: null },
+      { data: [{ id: CHARACTER, approved_asset_id: null }], error: null },
+      { data: null, error: { code: "P0001", hint: "media_asset_pointer", message: "the approved reference must be a ready reference image" } },
+      { data: null, error: { code: "08006", message: "down" } },
+    );
+
+    await expect(repo.approveReference(USER, CHARACTER, JOB)).resolves.toEqual({ id: CHARACTER, approved_asset_id: JOB });
+    let calls = db.last("media_characters");
+    expect(has(calls, "update", { approved_asset_id: JOB })).toBe(true);
+    expect(has(calls, "eq", "user_id", USER)).toBe(true);
+    expect(has(calls, "eq", "id", CHARACTER)).toBe(true);
+    // Only the pointer: never the profile revision or anything else.
+    expect(calls.find((call) => call.method === "update")?.args[0]).toEqual({ approved_asset_id: JOB });
+
+    // Not the user's character (or gone): no row.
+    await expect(repo.approveReference(USER, CHARACTER, JOB)).resolves.toBeNull();
+
+    await expect(repo.approveReference(USER, CHARACTER, null)).resolves.toEqual({ id: CHARACTER, approved_asset_id: null });
+    calls = db.last("media_characters");
+    expect(has(calls, "update", { approved_asset_id: null })).toBe(true);
+    expect(has(calls, "eq", "user_id", USER)).toBe(true);
+
+    const rule = await repo.approveReference(USER, CHARACTER, JOB).catch((error: unknown) => error);
+    expect(rule).toBeInstanceOf(MediaRuleError);
+    expect((rule as MediaRuleError).hint).toBe("media_asset_pointer");
+    const outage = await repo.approveReference(USER, CHARACTER, JOB).catch((error: unknown) => error);
+    expect(outage).not.toBeInstanceOf(MediaRuleError);
+    expect(outage).toBeInstanceOf(Error);
+  });
+
   it("records a late cost only once, on a settled job", async () => {
     const { db, repo } = setup();
     await repo.recordActualCost(JOB, 5);

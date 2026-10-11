@@ -163,6 +163,19 @@ isOneToOne: false
       referencedColumns: ["id","user_id"]
     }
                   ]
+                },"media_access": {
+                  Row: {
+                    "granted_at": string,"granted_by": string | null,"user_id": string
+                  }
+                  Insert: {
+                    "granted_at"?: string,"granted_by"?: string | null,"user_id": string
+                  }
+                  Update: {
+                    "granted_at"?: string,"granted_by"?: string | null,"user_id"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
                 },"media_assets": {
                   Row: {
                     "bucket": string,"byte_size": number,"character_id": string | null,"created_at": string,"duration_ms": number | null,"has_audio": boolean | null,"height": number,"id": string,"job_id": string | null,"kind": string,"mime": string,"model": string | null,"path": string,"provider": string | null,"sha256": string,"shot_id": string | null,"status": string,"story_id": string,"user_id": string,"video_codec": string | null,"width": number

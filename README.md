@@ -20,8 +20,10 @@ in [`PROJECT_SPEC.md`](./PROJECT_SPEC.md).
 > set up, following
 > [`docs/PRODUCTION_CHECKLIST.md`](./docs/PRODUCTION_CHECKLIST.md). There is
 > no video, voice, image or audio generation for users yet: Milestone 11
-> Phase 1 (character references and image-to-video) is in progress, with its
-> job engine built and tested against fake providers only (see **Media
+> Phase 1 (character references and image-to-video) is in progress — its job
+> engine and the invite-only character references (with a Gemini image
+> adapter) are built and tested against fake providers and a local image
+> simulator only; no real provider call has been made (see **Media
 > generation**).
 
 ### Branding
@@ -99,7 +101,9 @@ environment** (Production, Preview, Development) — see **Deployment**.
 | `AI_MODEL`                      | No       | No (server-only)   | Model id used for every AI operation. Defaults to `DEFAULT_MODEL` (`claude-sonnet-5-5`) in `lib/ai/config.ts` and must be one of `SUPPORTED_MODELS` there; any other value disables the AI tools (`ai.config_invalid`). Credit prices assume the default — switching needs a pricing review. Clients can never choose it. |
 | `CRON_SECRET`                   | Prod     | **Never**          | Authorizes the maintenance and media crons (`Authorization: Bearer <CRON_SECRET>`, sent by Vercel Cron). At least 16 characters, no whitespace (e.g. `openssl rand -hex 32`). Missing → the route refuses to run (503, `ops.cron_not_configured`). Production scope. |
 | `RATE_LIMIT_SALT`               | Recommended | **Never**       | Salt for the hashed client-address and email subjects of the rate limiter (raw IPs and emails are never stored). Unset → falls back to `SUPABASE_SERVICE_ROLE_KEY`. Changing it only resets the current windows. |
-| `MEDIA_ENABLED`                 | No       | No (server-only)   | `true` / `false` for image and video generation (M11). Off unless set to `true`, all four spending caps are valid and a provider adapter is wired in — none ships yet, so media stays unavailable. See **Media generation**. |
+| `MEDIA_ENABLED`                 | No       | No (server-only)   | `true` / `false` for image and video generation (M11). Off unless set to `true`, all four spending caps are valid and an image provider is wired in (`GEMINI_API_KEY`, or the local simulator) — and even then only for users invited in the `media_access` table. See **Media generation**. |
+| `GEMINI_API_KEY`                | Media    | **Never**          | Google Gemini API key (`AIza…`) of a billing-enabled project, for character reference images (real, **paid** calls; the model has no free tier). Read only by `lib/media/config.ts`, sent only in the `x-goog-api-key` header. **Leave it empty until the PO approves paid use**, then set it in the Production scope only. A value that isn't a plausible key (whitespace inside, or under 20 characters) is ignored (`media.config_invalid`). Tests never need it; no real Gemini call has been made. |
+| `MEDIA_DEV_SIMULATED`           | Dev only | No (server-only)   | `true` replaces the image provider with the **local image simulator** (no provider called, nothing spent; images marked SIMULATED) — honoured only under `npm run dev` (`NODE_ENV=development`) with `VERCEL_ENV` unset and a loopback `NEXT_PUBLIC_SUPABASE_URL`; set anywhere else (or to a value other than `true` / `false`) it wires **no image provider at all**, not even Gemini — asking for the simulator never makes paid calls (`media.config_invalid`, error: `simulated_outside_dev` / `invalid_simulated_flag`). It wins over `GEMINI_API_KEY`. **Must stay unset in every deployment.** See **Media generation → Local simulator**. |
 | `MEDIA_SPEND_USER_DAILY_USD` / `MEDIA_SPEND_USER_MONTHLY_USD` / `MEDIA_SPEND_GLOBAL_DAILY_USD` / `MEDIA_SPEND_GLOBAL_MONTHLY_USD` | Media | No (server-only) | Spending caps on provider cost in decimal USD (> 0, ≤ 100000), per user and global, per UTC day and month. One missing or invalid → media off (fails closed). Proposed defaults (PO to confirm): 8 / 40 per user, 20 / 200 global. |
 
 **Must stay unset everywhere:** `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`,
@@ -108,7 +112,8 @@ implicitly; the adapter pins host, auth and log level, but custom headers
 can't be switched off. The startup `config.status` line names any that are set,
 and `config.anthropic_env_overrides` / `ai.sdk_env_set` warn about them. Dev/test-only:
 `ALLOW_REMOTE_INTEGRATION`, `SUPABASE_JWT_SECRET` (integration tests against a
-non-local stack), `TEST_DB_PORT`, `PG_BIN` — never in Vercel.
+non-local stack), `TEST_DB_PORT`, `PG_BIN`, `MEDIA_DEV_SIMULATED` (the local
+image simulator) — never in Vercel.
 
 If the Supabase variables are missing, the app still runs: public pages work,
 the dashboard redirects to `/login`, and the auth pages explain what to
@@ -258,6 +263,10 @@ The migrations create:
   expired one; the insert locks the job row), and adds a trigger that marks
   a refunded job's stored result deleted (tombstoned). No table, column or
   row changes.
+- `20261011004206_media_access.sql` — the server-only `media_access` table
+  (who is invited to media generation: RLS on, no policies, no grants to
+  `anon` / `authenticated`; deleting an account removes its row). Additive.
+  See **Media generation → Invite-only access**.
 
 The M9 migrations and the dialogue migration are additive: no table or column
 is dropped, renamed or rewritten. Migrations are forward-only: undo a change
@@ -281,8 +290,8 @@ see §2.2 and §2.6 of the
 
 **Option B — SQL editor.** Open **SQL Editor** in the Supabase dashboard and run
 **every** file in `supabase/migrations/`, one at a time, in filename (timestamp)
-order — currently 17 files, from `20261002213000_foundation.sql` to
-`20261010213900_media_engine_fixes.sql`. (Use this only for a fresh project;
+order — currently 18 files, from `20261002213000_foundation.sql` to
+`20261011004206_media_access.sql`. (Use this only for a fresh project;
 prefer the CLI so migration history is tracked.)
 
 **Adding migrations later:**
@@ -1168,18 +1177,23 @@ ownership, the `dialogue` kind).
 
 Character reference images and image-to-video clips (Milestone 11, Phase 1;
 spec [`docs/milestones/M11-media-phase-1.md`](./docs/milestones/M11-media-phase-1.md),
-decisions D-1…D-10 in
+decisions D-1…D-13 in
 [`docs/milestones/M11-decision-record.md`](./docs/milestones/M11-decision-record.md)).
 
-> **Status: Phase 1.1 — fake providers only.** The schema, the job engine
-> (database queue + worker), credits and refunds, spending caps, private
-> storage and delivery, provider callbacks and the maintenance-sweep step
-> exist and are tested end to end against the local stack with **fake**
-> providers. No real provider adapter ships yet, so media is **unavailable in
-> the app** (`config.status` → `media.reason: "no_provider"`, even with
-> `MEDIA_ENABLED=true`), there is no UI and nothing calls a provider or costs
-> money. Next: P1.2 (Gemini image adapter, character references and
-> approval UI), P1.3 (Kling image-to-video adapter, shots, takes, preview),
+> **Status: Phase 1.2 — character references; no real provider call yet.**
+> P1.1 built the schema, the job engine (database queue + worker), credits
+> and refunds, spending caps, private storage and delivery, provider
+> callbacks and the maintenance-sweep step. P1.2 adds character visual
+> profiles, reference images and their approval on the story page,
+> invite-only access (`media_access`), the **Gemini image adapter** and a
+> **local-only image simulator**. Everything is tested against the local
+> stack with fake providers (and the simulator); the Gemini adapter is tested
+> only with a fake `fetch` — **no real Gemini call has been made**, and every
+> Gemini fact is documented only until the separately approved paid test.
+> Without `GEMINI_API_KEY` (or the simulator on a developer machine) media is
+> unavailable even with `MEDIA_ENABLED=true` (`config.status` →
+> `media.reason: "no_provider"`, `media.imageProvider: "none"`), and when it
+> is available only invited users see it. Next: P1.3 (Kling image-to-video adapter, shots, takes, preview),
 > P1.4 (media overview, hardening, real-provider acceptance — paid tests only
 > with separate PO approval). Kling stays off for real users until its
 > commercial-use terms are confirmed in writing.
@@ -1187,11 +1201,16 @@ decisions D-1…D-10 in
 **Architecture.**
 
 ```text
-(P1.2/P1.3 actions) ─▶ media service (lib/media/service.ts, service role)
-   start: validate → own subject → available (enabled, caps, provider) → replay → media quota
+story page "Character references" ─▶ server actions (lib/media/actions.ts: session → Zod)
+   ─▶ media service (lib/media/service.ts, service role)
+   gate (creates/changes/starts only): available (enabled, caps, provider) → invited (media_access)
+   save profile: compare-and-swap on the revision the page showed
+   start: validate → replay (before the gate) → gate → own subject → shown revision + appearance → media quota
           → claim (claimed: not runnable, not charged; input, cost, price frozen)
+          → revision check again (claim undone if the profile changed)
           → reserve spend (media_reserve_spend; refused on false or any error)
-          → charge "media_job:{id}" (credit service) → queued
+          → charge "media_job:{id}" (credit service) → queued → after() kick
+   approve: only a ready reference image of that character (service + database trigger)
 GET /api/cron/media (every minute) / after() kicks ─▶ worker (lib/media/worker.ts)
    media_claim_jobs (FOR UPDATE SKIP LOCKED, provider slots) → per job, guarded by status + lease:
      image:  queued → running → generate → validate → store → succeeded
@@ -1213,12 +1232,56 @@ GET /api/media/assets/<id> ─▶ session + owner check → stream from the priv
   columns: provider, input, lease, cost, storage path); every write is the
   server's. `20261010134800_media_ops.sql` adds the `media` count to
   `ops_unsettled_users()` and the `ops_media_stalled` / `ops_media_costs_daily`
-  views.
+  views; `20261011004206_media_access.sql` adds the server-only
+  `media_access` table (below).
 - Providers: application code uses only `ImageProvider` / `VideoProvider`
   (`lib/media/providers/types.ts`); each vendor gets one adapter file under
-  `lib/media/providers/` (none yet) and its keys are read only in
-  `lib/media/config.ts`. Fakes live only in `tests/support/fake-media.ts`; no
-  setting can select them.
+  `lib/media/providers/` and its keys are read only in `lib/media/config.ts`.
+  `getMediaProviders()` wires the local simulator when its gate passes, else
+  the Gemini image adapter when `GEMINI_API_KEY` is set, else no image
+  provider; there is no video adapter yet (P1.3). Fakes live only in
+  `tests/support/fake-media.ts`; no setting can select them.
+- **Gemini image adapter** (`lib/media/providers/gemini.ts`,
+  `gemini-nano-banana-2.1`, decision D-11): Google's Interactions API
+  (`POST https://generativelanguage.googleapis.com/v1beta/interactions`), one
+  call per job with no retries in the adapter (the worker retries), the key
+  only in the `x-goog-api-key` header (the logger also redacts `AIza…` keys),
+  `store: false` on every request (Google
+  otherwise keeps interactions for 55 days; its 55-day abuse-monitoring log
+  applies either way), a 9:16 JPEG at **1K (768×1376)** with
+  `thinking_level: "minimal"`. Refusals, outages and account problems are
+  mapped to the worker's codes (account problems also log
+  `media.provider_alert`); response text never reaches an error, a log or
+  the database. Cost comes from the response's token usage (input $1.50,
+  image output $30, text and thinking $7.50 per 1M tokens); the spend
+  estimate for a 1K reference is 66,600 µ$ (about $0.067). All of this is
+  documented by Google but not yet verified by a real call.
+- **Invite-only access** (decision D-12): media is shown to and usable by a
+  user only when it is available (enabled, caps, an image provider) **and**
+  the user has a row in `media_access` — a server-only table (RLS on, no
+  policies, nothing granted to `anon` / `authenticated`) that operators fill
+  with SQL. No row, or a failed lookup, means no access. Saving profiles,
+  approving, creating shots and starting are refused without it
+  (`NO_MEDIA_ACCESS`) — except a retry of a start that already has a job,
+  which gets that job back (replays are never refused). The service never
+  gates cancelling, refunds or the user's own files, but uninvited users
+  (and everyone while media is off) see nothing about media on the story
+  page — no images, status or Cancel; refunds still happen and files stay
+  reachable by direct URL (operator steps: `docs/PRODUCTION_CHECKLIST.md`).
+- **Character references** (story page, "Character references" section,
+  below the story; decision D-13): for each character of the current story
+  bible, a visual profile (appearance ≤ 600, wardrobe ≤ 400, consistent traits
+  ≤ 400 characters), saved only while it is still at the revision the page
+  showed (another tab's save → "This character's description changed",
+  nothing overwritten). Generating a reference costs `MEDIA_CREDIT_COSTS.IMAGE`
+  (10) and needs a saved, non-empty appearance and the revision the page
+  showed — checked before anything is charged and again right after the job
+  is claimed. Up to 5 generations count per character (failed and cancelled
+  ones are refunded and don't count). Any ready reference of the character
+  can be approved, replaced ("Use this instead") or cleared, for free; editing
+  the profile keeps the approval. A reference guides future images; it
+  doesn't guarantee an identical look. Characters with a profile that are no
+  longer in the current bible are listed read-only.
 - Credits (`MEDIA_CREDIT_COSTS` in `lib/config/credits.ts`, **provisional**
   until the PO confirms; separate from `CREDIT_COSTS`): 10 per image
   (reference or keyframe), 20 per second of clip with native audio, 15 per
@@ -1270,15 +1333,67 @@ GET /api/media/assets/<id> ─▶ session + owner check → stream from the priv
   provider), whatever the media configuration. `ops_media_stalled` lists jobs whose lease
   expired over 5 minutes ago or that are overdue by over 15.
 
-**Environment** (all server-only; `.env.example` §3): `MEDIA_ENABLED`
+**Environment** (all server-only; `.env.example`): `MEDIA_ENABLED`
 (`true`/`false`; anything else = off) and the four caps
 `MEDIA_SPEND_USER_DAILY_USD`, `MEDIA_SPEND_USER_MONTHLY_USD`,
 `MEDIA_SPEND_GLOBAL_DAILY_USD`, `MEDIA_SPEND_GLOBAL_MONTHLY_USD` (decimal
 USD, > 0, ≤ 100000; proposed defaults, to be confirmed by the PO: user 8 per
 day / 40 per month, global 20 / 200). One missing or invalid cap → media off.
-`CRON_SECRET` also authorizes the media cron. Provider keys and callback
-secrets arrive with their adapters (P1.2/P1.3), read only in
-`lib/media/config.ts`.
+`GEMINI_API_KEY` wires the Gemini adapter (secret; real, paid calls — empty
+until the PO approves paid use, then Production only). `MEDIA_DEV_SIMULATED`
+is for developer machines only and must stay unset in every deployment.
+`CRON_SECRET` also authorizes the media cron. The video provider's key and
+callback secret arrive with its adapter (P1.3). `config.status` reports
+`media.imageProvider` (`"gemini"`, `"simulated"` or `"none"`), never a value.
+
+**Local simulator.** To try the whole flow on your machine without a
+provider (nothing is sent anywhere, nothing real is spent; credits are still
+charged and refunded in the local ledger), put this in `.env.local` next to
+the local stack's Supabase values and run `npm run dev` (the simulator
+refuses to run in a build, on Vercel, or against a non-loopback Supabase
+URL):
+
+```bash
+MEDIA_ENABLED=true
+MEDIA_SPEND_USER_DAILY_USD=8
+MEDIA_SPEND_USER_MONTHLY_USD=40
+MEDIA_SPEND_GLOBAL_DAILY_USD=20
+MEDIA_SPEND_GLOBAL_MONTHLY_USD=200
+MEDIA_DEV_SIMULATED=true
+CRON_SECRET=<at least 16 characters>   # optional: to tick the worker by hand
+```
+
+Then invite your local user — media is invite-only, also locally. In the
+local Studio's SQL editor (`npx supabase status` → `STUDIO_URL`), or with
+`psql` on the `DB_URL` it prints:
+
+```sql
+insert into public.media_access (user_id, granted_by)
+select id, 'local-dev' from auth.users where email = 'you@example.com'
+on conflict (user_id) do nothing;
+-- withdraw it again:
+delete from public.media_access
+where user_id = (select id from auth.users where email = 'you@example.com');
+```
+
+Open a story whose current version has a generated story bible: the
+"Character references" section appears with the "Simulated images" banner,
+the startup log shows `media.simulated_image_provider` (warn) and
+`config.status` says `media.imageProvider: "simulated"`. Save a description,
+generate (10 credits), and the image — a 768×1376 PNG marked SIMULATED —
+appears once the worker has run: the start action runs it right after the
+response (`after()`). There is no cron locally, so a job sent back to the
+queue only moves on at the next start or a manual tick (below); the page's
+polling doesn't run the worker. `next build && next start` runs with
+`NODE_ENV=production`: the simulator refuses to run there and, with the flag
+still set, no image provider is wired at all (media unavailable) — never
+Gemini. Jobs are bound to the provider that started them: a simulated job
+still queued when you switch the simulator off is never sent to Gemini — the
+next worker run with another provider fails and refunds it (with Gemini
+wired, the page shows it and you can also cancel it while it is queued).
+With no provider at all, media is off: the page shows nothing and the job
+waits, charged, until a provider is wired again (switch the simulator back
+on to let it run).
 
 **Local Storage.** The media integration tests need Supabase Storage in the
 local stack. Start it with Storage and without the services the app doesn't
@@ -1301,7 +1416,7 @@ start the dev server, then:
 
 ```bash
 curl -s -H "Authorization: Bearer $CRON_SECRET" http://localhost:3000/api/cron/media
-# P1.1 (no provider): {"ok":true,"skipped":"disabled"} — no database call
+# media off (or no provider): {"ok":true,"skipped":"disabled"} — no database call
 # media available:    {"ok":true,"claimed":…,"succeeded":…,"failed":…,"reconciling":…,"deferred":…,"tombstonesRemoved":…}
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3000/api/cron/media   # 401 (503 without CRON_SECRET)
 ```
@@ -1313,11 +1428,15 @@ media timings live in `MEDIA_TIMINGS` (`lib/media/config.ts`).
 
 **Tests (no provider keys, no cost).**
 
-- `npm test`: `tests/media-*.test.ts` — configuration and caps parsing,
-  validation of files and inputs, callbacks (signatures, payload hints), the
-  service and worker over an in-memory repository with the fakes (every
-  injected failure, reconciliation, leases, refunds), storage adapter, quota,
-  the cron, callback and asset routes.
+- `npm test`: `tests/media-*.test.ts` — configuration and caps parsing (the
+  provider choice and the simulator's gate), validation of files and inputs,
+  callbacks (signatures, payload hints), the service and worker over an
+  in-memory repository with the fakes (every injected failure,
+  reconciliation, leases, refunds, access, profile revisions, approval),
+  storage adapter, quota, the cron, callback and asset routes, the Gemini
+  adapter over a fake `fetch` (exact request body, every error mapping,
+  refusals, cost math), the simulator's PNGs, the server actions, the data
+  reads and the character-reference components.
 - `npm run test:db`: `scripts/db/media-test.sql` (RLS, column grants, the
   anonymous guard, lifecycle and pinning triggers, claims, spend caps) and
   `scripts/db/media-concurrency.sh` (leases, provider slots and spending
@@ -1331,14 +1450,24 @@ media timings live in `MEDIA_TIMINGS` (`lib/media/config.ts`).
   crash recovery by job id without resubmitting, spending caps failing
   closed, direct bucket access refused (anon key, another user, even the
   owner), the asset route with real session cookies, signed-URL expiry,
-  bucket limits and tombstones. The sweep's media step and the media tables'
-  anonymous guard are covered in `ops-maintenance` and `rls-anonymous`.
+  bucket limits and tombstones; and for P1.2 save → generate → approve,
+  stale revisions and empty appearances refused before any charge (a claim
+  undone), `media_access` failing closed (no session can read or write it),
+  the approval rules of the service and the database, the page's RLS reads,
+  cancel / settle / file access after access is withdrawn, and the
+  simulator's image stored and served. The sweep's media step and the media
+  tables' anonymous guard are covered in `ops-maintenance` and
+  `rls-anonymous`.
 
 **Production** (see the checklist): the per-minute media cron needs a Vercel
 plan that allows it (Pro), and Storage in production needs a Supabase paid
 plan (Pro) — both PO decisions, verify the limits (function duration,
 response streaming of 50 MiB clips, Storage size). Nothing media-related is
-enabled until a provider adapter exists and the PO approves it.
+enabled until the PO approves paid Gemini use: then `GEMINI_API_KEY` in the
+Production scope, `MEDIA_ENABLED=true` with the caps, and `media_access`
+grants for the invited users (`MEDIA_DEV_SIMULATED` never set). Open PO
+items before real users: an 18+ position (Gemini's terms) and the region
+restriction (decision record §4).
 
 ## Accounts: sign-up, password reset and onboarding
 
@@ -1846,6 +1975,8 @@ components/
                         scripts list), list
   episodes/             Episode page (screenplay, production breakdown, generate/regenerate scene or dialogue,
                         edit, copy/export, versions, processing and failure states with Try again)
+  media/                Character references on the story page (profile form, generate, reference images,
+                        approval, processing poll, simulated-images banner)
   feedback/             FlashToast (toast after server-side redirects)
   forms/                Shared form helpers (field errors, submit button)
 lib/
@@ -1871,7 +2002,8 @@ lib/
   ops/                  Maintenance sweep, cron authorization, config.status startup summary
   analytics/            Event catalog, track(), public-page counter
   media/                Media (M11): config (caps, timings, providers), service, worker, repository and storage
-                        (service role), quota, settlement, file validation, callbacks, errors, provider interfaces
+                        (service role), server actions, quota, settlement, file validation, callbacks, errors,
+                        provider interfaces and adapters (providers/gemini.ts, providers/simulated-image.ts)
   projects/, profile/   Server actions and domain constants
   validation/           Zod schemas
   env.ts, env.server.ts, errors.ts, logger.ts, seo.ts, forms.ts, format.ts, notices.ts
@@ -2039,6 +2171,14 @@ shadcn/ui; Supabase SSR auth (sign-up, login, logout, email callback);
 - Fail-closed spending caps (`media_reserve_spend`), a separate media quota, the sweep's database-only media step and the `ops_media_*` views
 - Private `media` bucket without `storage.objects` policies, file validation before storage, owner-only streaming delivery (`/api/media/assets/[id]`), signed provider callbacks, per-minute media cron
 - Unit, SQL, concurrency and integration tests with fake providers and real local Storage
+
+**Milestone 11 — Phase 1.2** (in progress; invite-only, no real provider call yet):
+
+- Gemini image adapter (`gemini-nano-banana-2.1`, Interactions API, `store: false`, key only in a header, no retries in the adapter, cost from token usage), tested only with a fake `fetch`
+- Local-only image simulator behind a strict development gate (`MEDIA_DEV_SIMULATED` + `next dev` + no `VERCEL_ENV` + loopback Supabase), with a "Simulated images" banner
+- Invite-only access through the server-only `media_access` table (migration `20261011004206_media_access.sql`), checked by the service and failing closed; cancel, refunds and own files never gated
+- "Character references" on the story page: visual profiles saved by compare-and-swap on their revision, reference generation from the shown revision with a required appearance (refused before any charge), approval rules enforced by the service and the database, polling while a job runs
+- Analytics events `media_job_started`, `media_job_start_failed`, `media_reference_approved`; `config.status` reports `media.imageProvider`; the logger redacts Google API keys
 
 ## Future milestones
 
