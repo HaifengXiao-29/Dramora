@@ -19,6 +19,19 @@ export const MEDIA_ERROR_MESSAGES = {
   APPEARANCE_REQUIRED: "Describe how the character looks before generating a reference.",
   /** Only a ready reference image generated for this character can become its approved reference. */
   REFERENCE_NOT_APPROVABLE: "That image can't be used as this character's reference.",
+  /**
+   * Video clips with a provider whose commercial-use terms aren't confirmed yet are open only to
+   * invited video testers (media_access.video_tester): checked before anything is claimed or charged.
+   */
+  NO_VIDEO_ACCESS: "Video clips are open only to testers for now. You haven't been charged.",
+  /** The shot's revision isn't the one the page showed (edited in another tab), or what it starts from changed. */
+  SHOT_CHANGED: "This shot changed (another tab?). Reload to see the latest, then try again.",
+  /** Only a ready keyframe generated for this shot can become its approved keyframe. */
+  KEYFRAME_NOT_APPROVABLE: "That image can't be used as this shot's keyframe.",
+  /** Only a ready clip generated for this shot can become its selected take. */
+  TAKE_NOT_SELECTABLE: "That clip can't be used as this shot's take.",
+  /** A shot can be removed only while nothing was ever generated for it (its jobs keep pointing at it). */
+  SHOT_IN_USE: "This shot already has generations, so it can't be removed. Add a new shot instead.",
   STORY_NOT_FOUND: "That story doesn't exist or isn't yours.",
   CHARACTER_NOT_FOUND: "That character doesn't exist or isn't yours.",
   /** The character's name isn't in the story's current cast. */
@@ -82,7 +95,11 @@ export type MediaFailureCode =
   | "PROVIDER_FAILED"
   /** The provider stayed unavailable through every submit attempt. */
   | "PROVIDER_UNAVAILABLE"
-  /** No terminal answer from the provider within the reconciliation horizon. */
+  /**
+   * No terminal answer from the provider: within the reconciliation horizon,
+   * or — for a provider that is never resubmitted (Kling) — two lookups found
+   * no task after a submit whose answer was lost. The task may still run.
+   */
   | "EXPIRED"
   /** A worker stopped in the middle of a synchronous call. */
   | "INTERRUPTED"
@@ -144,7 +161,8 @@ function reasonOf(code: string | null): string {
     case "PROVIDER_UNAVAILABLE":
       return "The generation service was unavailable.";
     case "EXPIRED":
-      return "The provider didn't finish the generation in time.";
+      // Also a submit the provider never confirmed (Kling's two-miss case), not only a task that ran too long.
+      return "The provider didn't confirm or finish the generation in time.";
     case "INTERRUPTED":
       return "The generation was interrupted before it finished.";
     case "SAVE_FAILED":

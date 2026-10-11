@@ -13,11 +13,12 @@ import { logger } from "@/lib/logger";
 import {
   MEDIA_TIMINGS,
   getMediaConfig,
+  isKlingTermsConfirmed,
   type MediaConfig,
   type MediaSpendCaps,
   type MediaUnavailableReason,
 } from "@/lib/media/config";
-import { MediaError, type MediaFailureCode } from "@/lib/media/errors";
+import { MediaError, isMediaError, type MediaErrorCode, type MediaFailureCode } from "@/lib/media/errors";
 import {
   MEDIA_JOB_INPUT_MAX_BYTES,
   MEDIA_JOB_INPUT_VERSION,
@@ -28,18 +29,22 @@ import {
   type MediaJobFileRef,
   type VideoJobInput,
 } from "@/lib/media/job-input";
+import { KLING_PROVIDER_NAME } from "@/lib/media/providers/kling";
 import { SIMULATED_IMAGE_PROVIDER_NAME } from "@/lib/media/providers/simulated-image";
-import type { ImageSize } from "@/lib/media/providers/types";
+import { SIMULATED_VIDEO_PROVIDER_NAME } from "@/lib/media/providers/simulated-video";
+import type { ImageSize, VideoProvider } from "@/lib/media/providers/types";
 import {
   SUBJECT_BUSY,
   createMediaRepository,
   isMediaRuleError,
+  type MediaAccess,
   type MediaAssetRow,
   type MediaCharacterRow,
   type MediaJobRow,
   type MediaJobStatus,
   type MediaRepository,
   type MediaShotRow,
+  type ShotRemoval,
 } from "@/lib/media/repository";
 import { getMediaQuota } from "@/lib/media/quota";
 import { mediaCreditReference, mediaSettlement } from "@/lib/media/settlement";
@@ -48,8 +53,10 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import {
   characterProfileSchema,
   createShotSchema,
+  updateShotSchema,
   type CharacterProfileInput,
   type CreateShotInput,
+  type UpdateShotInput,
 } from "@/lib/validation/media";
 import type { Json } from "@/types/database";
 
@@ -79,19 +86,38 @@ import type { Json } from "@/types/database";
  * the page showed and refuse a stale page (PROFILE_CHANGED) — a save never
  * overwrites, and a paid run never uses, a description the user didn't see.
  *
+ * Shots (P1.3) carry a revision too (media_shots.revision, bumped by the
+ * database whenever the prompt, duration or audio mode changes). Editing a
+ * shot and starting its keyframe or clip take the revision the page showed
+ * and refuse a stale page (SHOT_CHANGED) — a start before its claim and
+ * again right after it — so a clip is never priced or generated from a
+ * direction the user didn't see. A shot's characters are fixed at creation;
+ * it can be removed only while nothing was ever generated for it. Approving
+ * a keyframe and selecting a take are free pointer changes (no-ops report
+ * changed: false).
+ *
+ * Video (decision record D-1, P1.3): clips with any video provider but the
+ * local simulator are open only to video testers (media_access.video_tester)
+ * until that provider's commercial-use terms are confirmed
+ * (`videoTermsConfirmed`; KLING_COMMERCIAL_TERMS_CONFIRMED in production) —
+ * else NO_VIDEO_ACCESS, before anything is claimed and again after the claim.
+ *
  * Starting a job (decision record D-2, D-4, D-5, D-6):
  *
  *   validate → replay (same request id: the same job, nothing charged
  *   again — before the gate) → media available for the kind and the user
- *   invited → ownership (the subject is the user's) → replay again (a twin
- *   claimed meanwhile) → preconditions (a character
- *   reference: the profile is still at the shown revision and describes an
- *   appearance; a keyframe: approved references; a clip: an approved
- *   keyframe; the regeneration limit) → per-user quota (refused before
- *   anything is written) → claim (status claimed: not runnable, not charged;
- *   input, cost and price frozen; one active job per subject) → the
- *   character-reference preconditions again (the claim is undone if the
- *   profile changed meanwhile) → quota confirm → reserve the estimated
+ *   invited (a clip: allowed to use the video provider) → ownership (the
+ *   subject is the user's) → replay again (a twin claimed meanwhile) →
+ *   preconditions (a character reference: the profile is still at the shown
+ *   revision and describes an appearance; a keyframe or clip: the shot is
+ *   still at the shown revision; a keyframe: approved references of its
+ *   characters; a clip: an approved keyframe; the regeneration limit) →
+ *   per-user quota (refused before anything is written) → claim (status
+ *   claimed: not runnable, not charged; input, cost and price frozen; one
+ *   active job per subject) → the preconditions again (the claim is undone
+ *   if the profile or the shot changed meanwhile, what the frozen input
+ *   starts from is no longer what is approved, or the user may no longer
+ *   use the video provider) → quota confirm → reserve the estimated
  *   provider spend under the caps (false or any error: refused, the claim is
  *   undone, nothing charged) → charge with the job's reference
  *   ("media_job:{id}") → queued (runnable). The caller then kicks the worker
@@ -123,7 +149,19 @@ export type StartMediaJobRequest = {
    * nothing claimed or charged) when the profile has been saved since.
    */
   shownRevision?: number;
+  /**
+   * keyframe and video_clip only, and required for them: the shot's revision
+   * the page showed. The run is refused (SHOT_CHANGED, nothing claimed or
+   * charged) when the shot's direction has been edited since.
+   */
+  shotRevision?: number;
 };
+
+/**
+ * What approveKeyframe / selectTake did: the shot as it is now, and whether
+ * the pointer changed (false: it already pointed there — nothing written).
+ */
+export type ShotPointerChange = { shot: MediaShotRow; changed: boolean };
 
 /** Saving a character's visual profile from the story page (see saveCharacterProfile). */
 export type SaveCharacterProfileRequest = {
@@ -143,13 +181,24 @@ export type SaveCharacterProfileRequest = {
 export type ReferenceApproval = { character: MediaCharacterRow; changed: boolean };
 
 /**
- * Whether media (character references) is available to this user: the page
- * shows the section only when it is, and every gated method enforces the
- * same checks. `imageProvider` says whether real images are generated or the
- * local-development simulator draws them (the page then shows a banner).
+ * Whether the user can make video clips (P1.3): no video provider is wired
+ * in, or the user may not use it (a provider whose commercial-use terms
+ * aren't confirmed: video testers only); else which one — the local
+ * simulator draws them (the page then shows a banner).
+ */
+export type MediaVideoAvailability =
+  | { available: true; provider: "kling" | "simulated" }
+  | { available: false; reason: "no_video_provider" | "no_video_access" };
+
+/**
+ * Whether media (character references, shots and keyframes) is available to
+ * this user: the page shows the sections only when it is, and every gated
+ * method enforces the same checks. `imageProvider` says whether real images
+ * are generated or the local-development simulator draws them (the page
+ * then shows a banner); `video` whether clips can be made too.
  */
 export type MediaAvailability =
-  | { available: true; imageProvider: "gemini" | "simulated" }
+  | { available: true; imageProvider: "gemini" | "simulated"; video: MediaVideoAvailability }
   | { available: false; reason: MediaUnavailableReason | "no_image_provider" | "no_access" };
 
 export type MediaServiceDeps = {
@@ -162,6 +211,14 @@ export type MediaServiceDeps = {
   /** The media quota (lib/media/quota.ts in production). */
   quota: AIQuota;
   now: () => Date;
+  /**
+   * Whether the commercial-use terms of the video provider of this name are
+   * confirmed in writing (production: Kling with
+   * KLING_COMMERCIAL_TERMS_CONFIRMED exactly "true"). Until then only video
+   * testers make clips with it. Not needed for the local simulator. Missing,
+   * false or throwing: not confirmed (fail closed).
+   */
+  videoTermsConfirmed?: (provider: string) => boolean;
 };
 
 /** The image size every media image is generated at (9:16 "1K" = 768×1376: above the 720p clip it may start). */
@@ -181,15 +238,17 @@ const OPERATION: Record<MediaJobKind, "image" | "video"> = {
   video_clip: "video",
 };
 
-/** The largest value of an integer column (profile_revision). */
+/** The largest value of an integer column (profile_revision, a shot's revision). */
 const MAX_REVISION = 2_147_483_647;
 
 const guid = z.guid().transform((value) => value.toLowerCase());
+const revision = z.number().int().min(1).max(MAX_REVISION);
 const startSchema = z.object({
   kind: z.enum(MEDIA_JOB_KINDS),
   subjectId: guid,
   requestId: guid,
-  shownRevision: z.number().int().min(1).max(MAX_REVISION).optional(),
+  shownRevision: revision.optional(),
+  shotRevision: revision.optional(),
 });
 const savedRevisionSchema = z.number().int().min(0).max(MAX_REVISION);
 const userIdSchema = guid;
@@ -207,6 +266,29 @@ function profileProblem(
   if (character.appearance.trim() === "") return "APPEARANCE_REQUIRED";
   return null;
 }
+
+/** The two pointers a shot has: its approved keyframe (first frame) and its selected take. */
+type ShotPointer = "keyframe" | "take";
+
+const SHOT_POINTERS = {
+  keyframe: {
+    kind: "keyframe",
+    mimes: ["image/png", "image/jpeg"],
+    refusal: "KEYFRAME_NOT_APPROVABLE",
+    set: "media.keyframe_approved",
+    cleared: "media.keyframe_cleared",
+  },
+  take: {
+    kind: "video_clip",
+    mimes: ["video/mp4"],
+    refusal: "TAKE_NOT_SELECTABLE",
+    set: "media.take_selected",
+    cleared: "media.take_cleared",
+  },
+} as const satisfies Record<
+  ShotPointer,
+  { kind: MediaJobKind; mimes: readonly string[]; refusal: MediaErrorCode; set: string; cleared: string }
+>;
 
 /** Database rule hints (supabase/migrations/*_media.sql) → what the user is told. */
 const SHOT_RULE_ERRORS: Record<string, ConstructorParameters<typeof MediaError>[0]> = {
@@ -247,34 +329,65 @@ export function createMediaService(deps: MediaServiceDeps) {
     return parsed.data;
   }
 
-  /** Whether the user is invited to media generation. A failed lookup is no access (fail closed). */
-  async function hasAccess(user: string): Promise<boolean> {
+  /** The user's invitation (media_access), or null without one. A failed lookup is no access (fail closed). */
+  async function accessOf(user: string): Promise<MediaAccess | null> {
     try {
-      return (await repo.hasMediaAccess(user)) === true;
+      const access = await repo.getMediaAccess(user);
+      return access ? { videoTester: access.videoTester === true } : null;
     } catch (error) {
       logger.error("media.access_check_failed", { userId: user, error });
+      return null;
+    }
+  }
+
+  /** Whether the provider's commercial-use terms are confirmed. Unknown or failing: no (fail closed). */
+  function termsConfirmed(provider: string): boolean {
+    try {
+      return deps.videoTermsConfirmed?.(provider) === true;
+    } catch (error) {
+      logger.error("media.video_terms_check_failed", { provider, error });
       return false;
     }
   }
 
   /**
+   * Whether the invited user may make clips with this video provider: the
+   * local simulator (no provider is called) always; any other only for a
+   * video tester or once its commercial-use terms are confirmed (D-1).
+   */
+  function mayUseVideo(video: VideoProvider, access: MediaAccess): boolean {
+    return video.name === SIMULATED_VIDEO_PROVIDER_NAME || access.videoTester || termsConfirmed(video.name);
+  }
+
+  /**
    * The gate of every method that creates, changes or starts anything: media
    * is enabled with all four spending caps and a provider for `need`
-   * (else MEDIA_UNAVAILABLE), and the user is invited (else NO_MEDIA_ACCESS).
+   * (else MEDIA_UNAVAILABLE), the user is invited (else NO_MEDIA_ACCESS)
+   * and, for video, may use the video provider (else NO_VIDEO_ACCESS).
    */
   async function requireMedia(user: string, need: MediaNeed): Promise<{ config: MediaConfig; caps: MediaSpendCaps }> {
     const config = deps.config();
     const provider = need === "video" ? config.providers.video : config.providers.image;
     if (!config.enabled || !config.spendCaps || !provider) throw new MediaError("MEDIA_UNAVAILABLE");
-    if (!(await hasAccess(user))) throw new MediaError("NO_MEDIA_ACCESS");
+    const access = await accessOf(user);
+    if (!access) throw new MediaError("NO_MEDIA_ACCESS");
+    if (need === "video" && !mayUseVideo(provider as VideoProvider, access)) throw new MediaError("NO_VIDEO_ACCESS");
     return { config, caps: config.spendCaps };
   }
 
+  /** Whether the invited user can make clips, and with which provider (part of getAvailability). */
+  function videoAvailability(config: MediaConfig, access: MediaAccess): MediaVideoAvailability {
+    const video = config.providers.video;
+    if (!video) return { available: false, reason: "no_video_provider" };
+    if (!mayUseVideo(video, access)) return { available: false, reason: "no_video_access" };
+    return { available: true, provider: video.name === SIMULATED_VIDEO_PROVIDER_NAME ? "simulated" : "kling" };
+  }
+
   /**
-   * Whether character references are available to the user (the page's
-   * question; the gated methods enforce the same). Checks the configuration
-   * first, so a page of a deployment with media off reads nothing. Never
-   * throws: anything unexpected is "unavailable".
+   * Whether media is available to the user (the page's question; the gated
+   * methods enforce the same), and whether clips are too. Checks the
+   * configuration first, so a page of a deployment with media off reads
+   * nothing. Never throws: anything unexpected is "unavailable".
    */
   async function getAvailability(userId: string): Promise<MediaAvailability> {
     try {
@@ -284,8 +397,13 @@ export function createMediaService(deps: MediaServiceDeps) {
       const image = config.providers.image;
       if (!image) return { available: false, reason: "no_image_provider" };
       const user = userIdSchema.safeParse(userId);
-      if (!user.success || !(await hasAccess(user.data))) return { available: false, reason: "no_access" };
-      return { available: true, imageProvider: image.name === SIMULATED_IMAGE_PROVIDER_NAME ? "simulated" : "gemini" };
+      const access = user.success ? await accessOf(user.data) : null;
+      if (!access) return { available: false, reason: "no_access" };
+      return {
+        available: true,
+        imageProvider: image.name === SIMULATED_IMAGE_PROVIDER_NAME ? "simulated" : "gemini",
+        video: videoAvailability(config, access),
+      };
     } catch (error) {
       logger.error("media.availability_failed", { error });
       return { available: false, reason: "disabled" };
@@ -486,9 +604,11 @@ export function createMediaService(deps: MediaServiceDeps) {
   /**
    * A shot of one scene of an exact, completed, generated script version
    * (D-9; the database checks the pin again and never lets it change), with
-   * up to three of the story's characters. Gated like every other create
-   * (media available with an image provider — a shot's first job is its
-   * keyframe — and the user invited), before anything is read.
+   * up to three of the story's characters (fixed from now on). Gated like
+   * every other create (media available with an image provider — a shot's
+   * first job is its keyframe — and the user invited), before anything is
+   * read. It goes after the scene's other shots (positions stay unique even
+   * after a shot was removed).
    */
   async function createShot(userId: string, input: CreateShotInput): Promise<MediaShotRow> {
     const user = requireUser(userId);
@@ -510,7 +630,11 @@ export function createMediaService(deps: MediaServiceDeps) {
       throw new MediaError("CHARACTER_NOT_FOUND");
     }
 
-    const position = await repo.countShots(user, version.id, shot.sceneNumber);
+    const shots = await repo.listShots(user, version.id);
+    if (shots.length >= MEDIA_LIMITS.shotsPerVersion) throw new MediaError("SHOT_LIMIT");
+    const position = shots
+      .filter((existing) => existing.scene_number === shot.sceneNumber)
+      .reduce((next, existing) => Math.max(next, existing.position + 1), 0);
     let created: MediaShotRow;
     try {
       created = await repo.insertShot({
@@ -540,6 +664,143 @@ export function createMediaService(deps: MediaServiceDeps) {
       throw new MediaError("SAVE_FAILED", { cause: error });
     }
     return created;
+  }
+
+  /**
+   * Edits a shot's direction (prompt, clip length, sound) from the page: a
+   * compare-and-swap on the revision the page showed (`shotRevision`) — a
+   * stale page is refused (SHOT_CHANGED) instead of overwriting another
+   * tab's edit, and the database moves the revision on. Jobs already started
+   * keep the input they were started with; the approved keyframe and the
+   * selected take stay. Saving the direction it already has writes nothing.
+   */
+  async function updateShot(userId: string, input: UpdateShotInput): Promise<MediaShotRow> {
+    const user = requireUser(userId);
+    await requireMedia(user, "image");
+    const parsed = updateShotSchema.safeParse(input);
+    if (!parsed.success) throw new MediaError("SAVE_FAILED");
+    const { shotId, shotRevision, ...direction } = parsed.data;
+
+    const shot = await repo.findShot(user, shotId);
+    if (!shot) throw new MediaError("SHOT_NOT_FOUND");
+    if (shot.revision !== shotRevision) throw new MediaError("SHOT_CHANGED");
+    if (
+      shot.prompt === direction.prompt &&
+      shot.duration_seconds === direction.durationSeconds &&
+      shot.audio_mode === direction.audioMode
+    ) {
+      return shot;
+    }
+
+    let saved: MediaShotRow | null;
+    try {
+      saved = await repo.updateShot(user, shot.id, shotRevision, direction);
+    } catch (error) {
+      logger.error("media.shot_update_failed", { shotId: shot.id, error });
+      throw new MediaError("SAVE_FAILED", { cause: error });
+    }
+    if (saved) {
+      logger.info("media.shot_updated", { shotId: shot.id, userId: user, revision: saved.revision });
+      return saved;
+    }
+    // Edited concurrently (another tab) between the read and the write — or gone.
+    const now = await repo.findShot(user, shot.id);
+    throw new MediaError(now ? "SHOT_CHANGED" : "SHOT_NOT_FOUND");
+  }
+
+  /**
+   * Removes a shot nothing was ever generated for (no jobs in any state —
+   * else SHOT_IN_USE: its jobs, files and charges keep pointing at it; add
+   * a new shot instead). The database decides a race with a start.
+   */
+  async function removeShot(userId: string, shotId: string): Promise<void> {
+    const user = requireUser(userId);
+    await requireMedia(user, "image");
+    const id = guid.safeParse(shotId);
+    if (!id.success) throw new MediaError("SHOT_NOT_FOUND");
+
+    let removal: ShotRemoval;
+    try {
+      removal = await repo.removeShot(user, id.data);
+    } catch (error) {
+      logger.error("media.shot_remove_failed", { shotId: id.data, error });
+      throw new MediaError("SAVE_FAILED", { cause: error });
+    }
+    if (removal === "not_found") throw new MediaError("SHOT_NOT_FOUND");
+    if (removal === "in_use") throw new MediaError("SHOT_IN_USE");
+    logger.info("media.shot_removed", { shotId: id.data, userId: user });
+  }
+
+  /**
+   * Makes one of the shot's keyframes its approved first frame (clips start
+   * from it), or clears it with null: only a ready keyframe image the user
+   * owns that was generated for this shot (else KEYFRAME_NOT_APPROVABLE; the
+   * database enforces the same). Free; the revision doesn't change. The
+   * keyframe that already is the approved one (or clearing nothing) writes
+   * nothing and reports `changed: false`.
+   */
+  function approveKeyframe(userId: string, shotId: string, assetId: string | null): Promise<ShotPointerChange> {
+    return setShotPointer(userId, shotId, assetId, "keyframe");
+  }
+
+  /**
+   * Makes one of the shot's clips its selected take, or clears it with null:
+   * only a ready clip the user owns that was generated for this shot (else
+   * TAKE_NOT_SELECTABLE). Free; same rules as approveKeyframe.
+   */
+  function selectTake(userId: string, shotId: string, assetId: string | null): Promise<ShotPointerChange> {
+    return setShotPointer(userId, shotId, assetId, "take");
+  }
+
+  async function setShotPointer(
+    userId: string,
+    shotId: string,
+    assetId: string | null,
+    pointer: ShotPointer,
+  ): Promise<ShotPointerChange> {
+    const rule = SHOT_POINTERS[pointer];
+    const user = requireUser(userId);
+    const id = guid.safeParse(shotId);
+    // Only an explicit null clears: anything else must be an asset id.
+    const asset = assetId === null ? null : guid.safeParse(assetId);
+    await requireMedia(user, "image");
+    if (!id.success) throw new MediaError("SHOT_NOT_FOUND");
+    if (asset && !asset.success) throw new MediaError(rule.refusal);
+
+    const shot = await repo.findShot(user, id.data);
+    if (!shot) throw new MediaError("SHOT_NOT_FOUND");
+    let target: string | null = null;
+    if (asset) {
+      const row = await repo.findAsset(user, asset.data);
+      if (
+        !row ||
+        row.user_id !== user ||
+        row.status !== "ready" ||
+        row.kind !== rule.kind ||
+        row.shot_id !== shot.id ||
+        !(rule.mimes as readonly string[]).includes(row.mime)
+      ) {
+        throw new MediaError(rule.refusal);
+      }
+      target = row.id;
+    }
+    const current = pointer === "keyframe" ? shot.keyframe_asset_id : shot.selected_take_asset_id;
+    // Already so (another tab, a double submit): nothing to change.
+    if (current === target) return { shot, changed: false };
+
+    let updated: MediaShotRow | null;
+    try {
+      updated =
+        pointer === "keyframe" ? await repo.approveKeyframe(user, shot.id, target) : await repo.selectTake(user, shot.id, target);
+    } catch (error) {
+      // The asset stopped being usable between the check and the write (e.g. it was deleted).
+      if (isMediaRuleError(error) && error.hint === "media_asset_pointer") throw new MediaError(rule.refusal, { cause: error });
+      logger.error("media.shot_pointer_save_failed", { shotId: shot.id, pointer, error });
+      throw new MediaError("SAVE_FAILED", { cause: error });
+    }
+    if (!updated) throw new MediaError("SHOT_NOT_FOUND");
+    logger.info(target ? rule.set : rule.cleared, { shotId: shot.id, userId: user });
+    return { shot: updated, changed: true };
   }
 
   // ---------------------------------------------------------------- assets
@@ -650,6 +911,54 @@ export function createMediaService(deps: MediaServiceDeps) {
     };
   }
 
+  /**
+   * Right after a keyframe or clip was claimed (its input frozen from the
+   * reads before): the shot is still at the revision the page showed (else
+   * SHOT_CHANGED), it still starts from what the input froze — the same
+   * approved references or keyframe, so planning again gives the same input
+   * and cost (else the planning error, e.g. REFERENCE_REQUIRED /
+   * KEYFRAME_REQUIRED, or SHOT_CHANGED for an approval changed in another
+   * tab) — and, for a clip, the user may still use the video provider (else
+   * NO_VIDEO_ACCESS or the gate's other refusals). Any refusal undoes the
+   * (uncharged) claim; edits after this point don't change the job.
+   */
+  async function recheckShotClaim(
+    user: string,
+    kind: MediaJobKind,
+    shot: MediaShotRow,
+    shotRevision: number,
+    config: MediaConfig,
+    plan: JobPlan,
+    jobId: string,
+  ): Promise<void> {
+    let refusal: MediaError | null = null;
+    try {
+      if (kind === "video_clip") await requireMedia(user, "video");
+      const latest = await repo.findShot(user, shot.id);
+      if (!latest) {
+        refusal = new MediaError("SHOT_NOT_FOUND");
+      } else if (latest.revision !== shotRevision) {
+        refusal = new MediaError("SHOT_CHANGED");
+      } else {
+        const again = kind === "keyframe" ? await planKeyframe(user, config, latest) : await planClip(user, config, latest);
+        if (JSON.stringify(again.input) !== JSON.stringify(plan.input) || again.cost !== plan.cost) {
+          refusal = new MediaError("SHOT_CHANGED");
+        }
+      }
+    } catch (error) {
+      if (isMediaError(error)) {
+        refusal = error;
+      } else {
+        logger.error("media.shot_recheck_failed", { jobId, error });
+        refusal = new MediaError("START_FAILED", { cause: error });
+      }
+    }
+    if (refusal) {
+      await deleteClaim(jobId);
+      throw refusal;
+    }
+  }
+
   /** The plan's frozen input must be what the worker accepts, fit its column, and the estimate must be reservable. */
   function checkPlan(kind: MediaJobKind, plan: JobPlan): void {
     const schema = kind === "video_clip" ? videoJobInputSchema : imageJobInputSchema;
@@ -677,9 +986,12 @@ export function createMediaService(deps: MediaServiceDeps) {
     const parsed = startSchema.safeParse(request);
     if (!parsed.success) throw new MediaError("START_FAILED");
     const { kind, subjectId, requestId } = parsed.data;
-    // A character reference is generated from the profile the page showed: its revision is required.
+    // A character reference is generated from the profile the page showed, a keyframe or clip from the
+    // shot's direction the page showed: the revision is required.
     if (kind === "character_reference" && parsed.data.shownRevision === undefined) throw new MediaError("START_FAILED");
+    if (kind !== "character_reference" && parsed.data.shotRevision === undefined) throw new MediaError("START_FAILED");
     const shownRevision = parsed.data.shownRevision ?? 0;
+    const shotRevision = parsed.data.shotRevision ?? 0;
 
     // The same submission again (double click, retry, a dropped answer): the same job, no second charge.
     // Answered before the gate — it starts nothing, and a retry of a start that was charged must get its
@@ -688,8 +1000,8 @@ export function createMediaService(deps: MediaServiceDeps) {
     const early = await replayed(user, requestId);
     if (early) return early;
 
-    // Available for the kind (enabled, all four spending caps, a provider) and the user invited — fail closed,
-    // before anything else is read or written.
+    // Available for the kind (enabled, all four spending caps, a provider), the user invited and, for a clip,
+    // allowed to use the video provider — fail closed, before anything else is read or written.
     const { config, caps } = await requireMedia(user, kind === "video_clip" ? "video" : "image");
 
     // Ownership: the subject is the user's (non-owners get "not found").
@@ -710,6 +1022,8 @@ export function createMediaService(deps: MediaServiceDeps) {
       const problem = profileProblem(character, shownRevision);
       if (problem) throw new MediaError(problem);
     }
+    // A keyframe or clip of the direction the page showed (not one edited in another tab since).
+    if (shot && shot.revision !== shotRevision) throw new MediaError("SHOT_CHANGED");
 
     const plan =
       kind === "character_reference"
@@ -771,6 +1085,8 @@ export function createMediaService(deps: MediaServiceDeps) {
         throw new MediaError(problem);
       }
     }
+    // The same for a shot: its direction, what the frozen input starts from, and (a clip) the video gate.
+    if (shot) await recheckShotClaim(user, kind, shot, shotRevision, config, plan, jobId);
 
     // Concurrent requests may all have passed admit(); counted with this claim, the limit holds.
     const overLimit = await deps.quota.confirm(user);
@@ -935,6 +1251,10 @@ export function createMediaService(deps: MediaServiceDeps) {
     approveReference,
     clearReference,
     createShot,
+    updateShot,
+    removeShot,
+    approveKeyframe,
+    selectTake,
     getOwnedAsset,
     startJob,
     cancelJob,
@@ -944,9 +1264,23 @@ export function createMediaService(deps: MediaServiceDeps) {
 
 export type MediaService = ReturnType<typeof createMediaService>;
 
+/**
+ * The production terms check (MediaServiceDeps.videoTermsConfirmed): only
+ * Kling has a terms flag (KLING_COMMERCIAL_TERMS_CONFIRMED, parsed strictly
+ * by lib/media/config.ts). Any other provider name — a future adapter
+ * included — has none, so its clips stay with video testers until it gets
+ * its own.
+ */
+export function productionVideoTermsConfirmed(provider: string): boolean {
+  return provider === KLING_PROVIDER_NAME && isKlingTermsConfirmed();
+}
+
 let defaultService: MediaService | null = null;
 
-/** The production media service: service-role DB, credit service, media quota and configuration (its providers included). */
+/**
+ * The production media service: service-role DB, credit service, media quota,
+ * configuration (its providers included) and the Kling terms flag.
+ */
 export function getMediaService(): MediaService {
   if (!defaultService) {
     const admin = createAdminClient();
@@ -958,6 +1292,7 @@ export function getMediaService(): MediaService {
       refundCredits,
       quota: getMediaQuota(),
       now: () => new Date(),
+      videoTermsConfirmed: productionVideoTermsConfirmed,
     });
   }
   return defaultService;

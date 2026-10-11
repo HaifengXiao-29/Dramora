@@ -101,9 +101,14 @@ environment** (Production, Preview, Development) — see **Deployment**.
 | `AI_MODEL`                      | No       | No (server-only)   | Model id used for every AI operation. Defaults to `DEFAULT_MODEL` (`claude-sonnet-5-5`) in `lib/ai/config.ts` and must be one of `SUPPORTED_MODELS` there; any other value disables the AI tools (`ai.config_invalid`). Credit prices assume the default — switching needs a pricing review. Clients can never choose it. |
 | `CRON_SECRET`                   | Prod     | **Never**          | Authorizes the maintenance and media crons (`Authorization: Bearer <CRON_SECRET>`, sent by Vercel Cron). At least 16 characters, no whitespace (e.g. `openssl rand -hex 32`). Missing → the route refuses to run (503, `ops.cron_not_configured`). Production scope. |
 | `RATE_LIMIT_SALT`               | Recommended | **Never**       | Salt for the hashed client-address and email subjects of the rate limiter (raw IPs and emails are never stored). Unset → falls back to `SUPABASE_SERVICE_ROLE_KEY`. Changing it only resets the current windows. |
-| `MEDIA_ENABLED`                 | No       | No (server-only)   | `true` / `false` for image and video generation (M11). Off unless set to `true`, all four spending caps are valid and an image provider is wired in (`GEMINI_API_KEY`, or the local simulator) — and even then only for users invited in the `media_access` table. See **Media generation**. |
+| `MEDIA_ENABLED`                 | No       | No (server-only)   | `true` / `false` for image and video generation (M11). Off unless set to `true`, all four spending caps are valid and a provider is wired in (`GEMINI_API_KEY`, `KLING_API_KEY` + `KLING_RESULT_HOSTS`, or the local simulators) — and even then only for users invited in the `media_access` table, who see media only with an image provider; Kling clips also need `media_access.video_tester` until `KLING_COMMERCIAL_TERMS_CONFIRMED` is `true`. See **Media generation**. |
 | `GEMINI_API_KEY`                | Media    | **Never**          | Google Gemini API key (`AIza…`) of a billing-enabled project, for character reference images (real, **paid** calls; the model has no free tier). Read only by `lib/media/config.ts`, sent only in the `x-goog-api-key` header. **Leave it empty until the PO approves paid use**, then set it in the Production scope only. A value that isn't a plausible key (whitespace inside, or under 20 characters) is ignored (`media.config_invalid`). Tests never need it; no real Gemini call has been made. |
-| `MEDIA_DEV_SIMULATED`           | Dev only | No (server-only)   | `true` replaces the image provider with the **local image simulator** (no provider called, nothing spent; images marked SIMULATED) — honoured only under `npm run dev` (`NODE_ENV=development`) with `VERCEL_ENV` unset and a loopback `NEXT_PUBLIC_SUPABASE_URL`; set anywhere else (or to a value other than `true` / `false`) it wires **no image provider at all**, not even Gemini — asking for the simulator never makes paid calls (`media.config_invalid`, error: `simulated_outside_dev` / `invalid_simulated_flag`). It wins over `GEMINI_API_KEY`. **Must stay unset in every deployment.** See **Media generation → Local simulator**. |
+| `KLING_API_KEY`                 | Media    | **Never**          | Kling API key for video clips (Kling 3.0 Omni image-to-video; real, **paid** calls), sent only as `Authorization: Bearer`, read only by `lib/media/config.ts`. Wired in only together with a valid `KLING_RESULT_HOSTS`. **Leave it empty until the PO approves paid use (the paid spike first)**, then Production scope only; even then Kling clips are for video testers only until `KLING_COMMERCIAL_TERMS_CONFIRMED` is `true`. A value with whitespace or over 512 characters is ignored (`media.config_invalid`). Tests never need it; no real Kling call has been made. |
+| `KLING_RESULT_HOSTS`            | Kling    | No (server-only)   | Comma-separated host names Kling's result videos may be downloaded from (https only; no scheme, port, path or wildcard). Kling doesn't document them — the paid spike records them. Empty or any invalid entry → the Kling adapter is **not wired in at all** (`media.config_invalid` `kling_no_result_hosts` / `invalid_kling_result_hosts`). |
+| `KLING_WEBHOOK_SECRET`          | No       | **Never**          | Kling's callback signing secret (`whsec_…`, Kling console → Webhook). With it and a public https `NEXT_PUBLIC_APP_URL`, tasks call back to `/api/media/callback/kling` (Standard Webhooks signature checked); without it, no `callback_url` is sent (polling only) and that route answers 503. Malformed → ignored (`media.config_invalid`). |
+| `KLING_CONCURRENCY`             | No       | No (server-only)   | Concurrent Kling tasks for all users together: 1–20, default 1; never above the account's package limit (trial packs 5, 180-day packages 20). Anything else → 1 (`media.config_invalid`). |
+| `KLING_COMMERCIAL_TERMS_CONFIRMED` | No (**PO**) | No (server-only) | Exactly `true` (lower case, nothing around it) only once Kling's commercial-use terms are confirmed in writing: then Kling clips are open to every invited media user. Unset → only users with `media_access.video_tester = true`. Any other value (also `TRUE`, `yes`) counts as not confirmed and is logged. `config.status` → `media.klingTermsConfirmed`. |
+| `MEDIA_DEV_SIMULATED`           | Dev only | No (server-only)   | `true` replaces the image and video providers with the **local simulators** (no provider called, nothing spent; images and clips marked SIMULATED) — honoured only under `npm run dev` (`NODE_ENV=development`) with `VERCEL_ENV` unset and a loopback `NEXT_PUBLIC_SUPABASE_URL`; set anywhere else (or to a value other than `true` / `false`) it wires **no provider at all**, not even Gemini or Kling — asking for the simulators never makes paid calls (`media.config_invalid`, error: `simulated_outside_dev` / `invalid_simulated_flag`). It wins over `GEMINI_API_KEY` and `KLING_API_KEY`. **Must stay unset in every deployment.** See **Media generation → Local simulator**. |
 | `MEDIA_SPEND_USER_DAILY_USD` / `MEDIA_SPEND_USER_MONTHLY_USD` / `MEDIA_SPEND_GLOBAL_DAILY_USD` / `MEDIA_SPEND_GLOBAL_MONTHLY_USD` | Media | No (server-only) | Spending caps on provider cost in decimal USD (> 0, ≤ 100000), per user and global, per UTC day and month. One missing or invalid → media off (fails closed). Proposed defaults (PO to confirm): 8 / 40 per user, 20 / 200 global. |
 
 **Must stay unset everywhere:** `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`,
@@ -113,7 +118,7 @@ can't be switched off. The startup `config.status` line names any that are set,
 and `config.anthropic_env_overrides` / `ai.sdk_env_set` warn about them. Dev/test-only:
 `ALLOW_REMOTE_INTEGRATION`, `SUPABASE_JWT_SECRET` (integration tests against a
 non-local stack), `TEST_DB_PORT`, `PG_BIN`, `MEDIA_DEV_SIMULATED` (the local
-image simulator) — never in Vercel.
+image and video simulators) — never in Vercel.
 
 If the Supabase variables are missing, the app still runs: public pages work,
 the dashboard redirects to `/login`, and the auth pages explain what to
@@ -1177,45 +1182,57 @@ ownership, the `dialogue` kind).
 
 Character reference images and image-to-video clips (Milestone 11, Phase 1;
 spec [`docs/milestones/M11-media-phase-1.md`](./docs/milestones/M11-media-phase-1.md),
-decisions D-1…D-13 in
+decisions D-1…D-17 in
 [`docs/milestones/M11-decision-record.md`](./docs/milestones/M11-decision-record.md)).
 
-> **Status: Phase 1.2 — character references; no real provider call yet.**
+> **Status: Phase 1.3 — shots, keyframes, clips and takes; no real provider call yet.**
 > P1.1 built the schema, the job engine (database queue + worker), credits
 > and refunds, spending caps, private storage and delivery, provider
-> callbacks and the maintenance-sweep step. P1.2 adds character visual
+> callbacks and the maintenance-sweep step. P1.2 added character visual
 > profiles, reference images and their approval on the story page,
 > invite-only access (`media_access`), the **Gemini image adapter** and a
-> **local-only image simulator**. Everything is tested against the local
-> stack with fake providers (and the simulator); the Gemini adapter is tested
-> only with a fake `fetch` — **no real Gemini call has been made**, and every
-> Gemini fact is documented only until the separately approved paid test.
-> Without `GEMINI_API_KEY` (or the simulator on a developer machine) media is
+> **local-only image simulator**. P1.3 adds **video shots** on the episode
+> page — a shot per scene of a pinned script version, its keyframe from the
+> characters' approved references, approval, image-to-video clips, takes,
+> preview and download — the **Kling 3.0 Omni adapter**, the video-tester
+> gate and a **local-only video simulator**. Everything is tested against the
+> local stack with fake providers (and the simulators); the Gemini and Kling
+> adapters are tested only with a fake `fetch` — **no real Gemini or Kling
+> call has been made**, and every provider fact is documented only until the
+> separately approved paid tests (for Kling, the paid spike below). Without a
+> provider key (or the simulators on a developer machine) media is
 > unavailable even with `MEDIA_ENABLED=true` (`config.status` →
-> `media.reason: "no_provider"`, `media.imageProvider: "none"`), and when it
-> is available only invited users see it. Next: P1.3 (Kling image-to-video adapter, shots, takes, preview),
-> P1.4 (media overview, hardening, real-provider acceptance — paid tests only
-> with separate PO approval). Kling stays off for real users until its
-> commercial-use terms are confirmed in writing.
+> `media.reason: "no_provider"`, `media.imageProvider` / `media.videoProvider:
+> "none"`), and when it is available only invited users see it. Kling can't
+> be used by real users: no key is set anywhere, it is never wired without
+> `KLING_RESULT_HOSTS` (which the spike has to record), and even then clips
+> are for video testers only until its commercial-use terms are confirmed in
+> writing (`KLING_COMMERCIAL_TERMS_CONFIRMED`). Next: P1.4 (media overview,
+> hardening, real-provider acceptance — paid tests only with separate PO
+> approval).
 
 **Architecture.**
 
 ```text
-story page "Character references" ─▶ server actions (lib/media/actions.ts: session → Zod)
+story page "Character references" / episode page "Video shots"
+   ─▶ server actions (lib/media/actions.ts: session → Zod)
    ─▶ media service (lib/media/service.ts, service role)
    gate (creates/changes/starts only): available (enabled, caps, provider) → invited (media_access)
-   save profile: compare-and-swap on the revision the page showed
-   start: validate → replay (before the gate) → gate → own subject → shown revision + appearance → media quota
+         → clips: a video tester, or the provider's terms confirmed (the simulator: neither needed)
+   save profile / edit shot: compare-and-swap on the revision the page showed
+   start: validate → replay (before the gate) → gate → own subject → shown revision (+ appearance;
+          a keyframe: approved references; a clip: an approved keyframe) → media quota
           → claim (claimed: not runnable, not charged; input, cost, price frozen)
-          → revision check again (claim undone if the profile changed)
+          → checks again (claim undone if the profile / shot changed, or a clip's gate refuses now)
           → reserve spend (media_reserve_spend; refused on false or any error)
           → charge "media_job:{id}" (credit service) → queued → after() kick
-   approve: only a ready reference image of that character (service + database trigger)
-GET /api/cron/media (every minute) / after() kicks ─▶ worker (lib/media/worker.ts)
+   approve / select: only a ready file of that character or shot (service + database trigger)
+GET /api/cron/media (every minute) / after() kicks (starts, callbacks, the shots' polling) ─▶ worker
    media_claim_jobs (FOR UPDATE SKIP LOCKED, provider slots) → per job, guarded by status + lease:
      image:  queued → running → generate → validate → store → succeeded
      clip:   queued → running → submit → provider_processing → poll → fetch → validate → store → succeeded
-     unknown outcome → reconciling: look the task up by job id → adopt | resubmit (same id) after 2 misses
+     unknown outcome → reconciling: look the task up by job id → adopt | after 2 misses: resubmit (same id)
+                       — or, for a provider that can't take it (Kling), EXPIRED + refund
      failures → failed + one refund (createSettlement); tombstones drained
 POST /api/media/callback/<provider> ─▶ verified signature → wake the job (hint only)
 GET /api/media/assets/<id> ─▶ session + owner check → stream from the private bucket (ranges)
@@ -1233,14 +1250,18 @@ GET /api/media/assets/<id> ─▶ session + owner check → stream from the priv
   server's. `20261010134800_media_ops.sql` adds the `media` count to
   `ops_unsettled_users()` and the `ops_media_stalled` / `ops_media_costs_daily`
   views; `20261011004206_media_access.sql` adds the server-only
-  `media_access` table (below).
+  `media_access` table (below); `20261011120806_media_video.sql` adds
+  `media_access.video_tester` and `media_shots.revision` (below).
 - Providers: application code uses only `ImageProvider` / `VideoProvider`
   (`lib/media/providers/types.ts`); each vendor gets one adapter file under
   `lib/media/providers/` and its keys are read only in `lib/media/config.ts`.
-  `getMediaProviders()` wires the local simulator when its gate passes, else
-  the Gemini image adapter when `GEMINI_API_KEY` is set, else no image
-  provider; there is no video adapter yet (P1.3). Fakes live only in
-  `tests/support/fake-media.ts`; no setting can select them.
+  `getMediaProviders()` wires the local simulators when their gate passes,
+  else the Gemini image adapter when `GEMINI_API_KEY` is set and the Kling
+  video adapter when `KLING_API_KEY` is set **and** `KLING_RESULT_HOSTS` is a
+  valid, non-empty list (fail closed: no result host is documented, so none is
+  guessed), else none. A user sees media only with an image provider:
+  keyframes are images, so Kling without Gemini shows nothing. Fakes live only
+  in `tests/support/fake-media.ts`; no setting can select them.
 - **Gemini image adapter** (`lib/media/providers/gemini.ts`,
   `gemini-nano-banana-2.1`, decision D-11): Google's Interactions API
   (`POST https://generativelanguage.googleapis.com/v1beta/interactions`), one
@@ -1256,12 +1277,64 @@ GET /api/media/assets/<id> ─▶ session + owner check → stream from the priv
   image output $30, text and thinking $7.50 per 1M tokens); the spend
   estimate for a 1K reference is 66,600 µ$ (about $0.067). All of this is
   documented by Google but not yet verified by a real call.
+- **Kling video adapter** (`lib/media/providers/kling.ts`, `kling-3.0-omni`,
+  decision D-14): `POST https://api-singapore.klingai.com/omni-video/kling-3.0-omni`
+  with the key only in `Authorization: Bearer`; the shot's approved keyframe
+  goes as `first_frame` (a 1-hour signed URL), with the prompt, `720p`, the
+  clip length, `audio` native or off, `multi_shot: false`, `aspect_ratio:
+  "9:16"` and our job id as `external_task_id` — nothing else. Status by
+  `GET /tasks?task_ids=`, lookups by `?external_task_ids=` (the job id). One
+  call per job, no retries in the adapter; errors are mapped by Kling's
+  integer code before the HTTP status (account problems share 429 with rate
+  limiting; they log `media.provider_alert`); Kling's free-text messages
+  never reach an error, a log or the database. Kling has no cancel, and
+  whether it refuses a duplicate external id or shows a new task to lookups
+  at once isn't documented — so a Kling clip is **never resubmitted**: two
+  lookups that find nothing end it EXPIRED with a refund. Cost from the
+  task's `billing[]` (units × $0.14, exact decimals); the estimate is 0.8 /
+  0.6 units per second with / without sound — $0.56 for 5 s with sound, $0.90
+  for 8 s, $0.42 / $0.67 silent. Clips are validated as MP4, portrait 9:16
+  within 1 %, duration ± 1 s and an audio track when sound is on (the output
+  size isn't documented: provisional until the spike). Documented by Kling
+  (fetched 2026-10-11), not verified by a real call.
+- **Video clips are for video testers** (decision D-15): until Kling's
+  commercial-use terms are confirmed in writing, only invited users with
+  `media_access.video_tester = true` (server-only, set by an operator with
+  SQL) can make clips with it (`NO_VIDEO_ACCESS`, checked before anything is
+  charged and again right after the claim). `KLING_COMMERCIAL_TERMS_CONFIRMED`
+  set to exactly `true` opens Kling clips to every invited user. The local
+  simulator needs neither. Withdrawing the flag stops new clips, never one
+  already started.
+- **Video shots** (episode page, "Video shots" section after the script;
+  decision D-16) — shown only to users who may make clips. Shots belong to a
+  completed generated script version: the one shown, or an edit's generated
+  version (the page says so; an edit itself can't have shots). A shot is one
+  scene (≤ 60 per version) with a prompt (pre-filled from the scene's visual
+  direction and first action lines), a clip length of 5 or 8 s, sound on or
+  off and up to 3 of the story's characters — only characters with an
+  approved reference can be chosen, and they are fixed once the shot is
+  added. Editing the direction is saved only while the shot is still at the
+  revision the page showed ("This shot changed", nothing overwritten); every
+  edit makes a new revision. A **keyframe** (10 credits) is generated from the
+  shot's prompt and its characters' approved references (no characters:
+  scene-only) and must be approved before a **clip** can start from it; a
+  clip costs 20 credits per second with sound, 15 silent (100 / 160, 75 /
+  120). Both starts take the revision the page showed — refused before any
+  charge when the shot changed, and the claim undone when it changes right
+  after — so a clip is charged the price the page showed. Any ready clip can
+  be selected as the shot's **take**, played in the page (`<video>` over the
+  asset route's byte ranges) and downloaded; approving and selecting are
+  free. Up to 5 keyframes and 5 clips count per shot (refunded failures
+  don't). A shot can be removed only while nothing was generated for it. A
+  keyframe or clip still queued and never sent to its provider can be
+  cancelled (refunded); a clip sent to Kling can't (Kling has no cancel).
 - **Invite-only access** (decision D-12): media is shown to and usable by a
   user only when it is available (enabled, caps, an image provider) **and**
   the user has a row in `media_access` — a server-only table (RLS on, no
   policies, nothing granted to `anon` / `authenticated`) that operators fill
-  with SQL. No row, or a failed lookup, means no access. Saving profiles,
-  approving, creating shots and starting are refused without it
+  with SQL (its `video_tester` column opens clips, below). No row, or a
+  failed lookup, means no access. Saving profiles, approving, creating or
+  editing shots and starting are refused without it
   (`NO_MEDIA_ACCESS`) — except a retry of a start that already has a job,
   which gets that job back (replays are never refused). The service never
   gates cancelling, refunds or the user's own files, but uninvited users
@@ -1290,11 +1363,14 @@ GET /api/media/assets/<id> ─▶ session + owner check → stream from the priv
   Refunded once (same reference) on a provider refusal, a permanent provider
   failure, invalid output, a save that failed after its retries, transient
   errors after the last attempt, a cancel before submission, an interrupted
-  image call, or expiry after the 24 h reconciliation horizon. An unknown
-  outcome is reconciled first, never refunded or resubmitted blindly: once a
-  clip's submit was sent with an unknown outcome, only the provider's answer
-  or the horizon settles it (not the submit-attempt cap, not a provider
-  switch). A result that arrives after expiry is delivered free when a
+  image call, or expiry (EXPIRED) after the 24 h reconciliation horizon —
+  or, for a provider that is never resubmitted (Kling), after two lookups a
+  minute apart found no task. An unknown outcome is reconciled first, never
+  refunded or resubmitted blindly: once a clip's submit was sent with an
+  unknown outcome, only the provider's answer, the horizon or (Kling) those
+  two misses settle it (not the submit-attempt cap, not a provider switch);
+  an expired clip's task may still run and bill, so its estimate keeps
+  counting. A result that arrives after expiry is delivered free when a
   verified provider callback names the job (expired jobs aren't polled; no
   callback, no late delivery). A job that ends refunded never keeps a result
   (the database marks one stored meanwhile deleted). A cancel is possible
@@ -1324,8 +1400,12 @@ GET /api/media/assets/<id> ─▶ session + owner check → stream from the priv
 - Callbacks: `POST /api/media/callback/<provider>` (outside the proxy, no
   session) accepts only the wired video provider's name, a body ≤ 64 KiB and
   a valid Standard Webhooks signature (± 5 min); it only wakes the job — the
-  worker re-reads the task from the provider. With no provider wired (P1.1)
-  every callback gets 404.
+  worker re-reads the task from the provider. Any name but the wired video
+  provider's gets 404 (so `kling` too while Kling isn't wired); the wired
+  provider without a valid secret (`KLING_WEBHOOK_SECRET`) gets 503. Kling's
+  new and legacy callback shapes are both understood (task id and job id
+  only). Kling is sent a `callback_url` only with that secret and a public
+  https app URL — locally it is polled.
 - Maintenance: the sweep's media step is database-only (pending refunds, and
   `claimed` jobs a start request left behind for 10 minutes); jobs at a
   provider belong to the worker. It also removes the Storage files of
@@ -1342,9 +1422,15 @@ day / 40 per month, global 20 / 200). One missing or invalid cap → media off.
 `GEMINI_API_KEY` wires the Gemini adapter (secret; real, paid calls — empty
 until the PO approves paid use, then Production only). `MEDIA_DEV_SIMULATED`
 is for developer machines only and must stay unset in every deployment.
-`CRON_SECRET` also authorizes the media cron. The video provider's key and
-callback secret arrive with its adapter (P1.3). `config.status` reports
-`media.imageProvider` (`"gemini"`, `"simulated"` or `"none"`), never a value.
+`KLING_API_KEY` (secret; real, paid calls — empty until the PO approves paid
+use, then Production only) wires the Kling adapter only together with
+`KLING_RESULT_HOSTS`; `KLING_WEBHOOK_SECRET` (secret, optional) enables signed
+callbacks, `KLING_CONCURRENCY` (1–20, default 1) caps concurrent tasks and
+`KLING_COMMERCIAL_TERMS_CONFIRMED` (exactly `true`, a PO decision) opens Kling
+clips beyond video testers. `CRON_SECRET` also authorizes the media cron.
+`config.status` reports `media.imageProvider` (`"gemini"`, `"simulated"` or
+`"none"`), `media.videoProvider` (`"kling"`, `"simulated"` or `"none"`) and
+`media.klingTermsConfirmed` — never a value.
 
 **Local simulator.** To try the whole flow on your machine without a
 provider (nothing is sent anywhere, nothing real is spent; credits are still
@@ -1379,12 +1465,31 @@ where user_id = (select id from auth.users where email = 'you@example.com');
 Open a story whose current version has a generated story bible: the
 "Character references" section appears with the "Simulated images" banner,
 the startup log shows `media.simulated_image_provider` (warn) and
-`config.status` says `media.imageProvider: "simulated"`. Save a description,
-generate (10 credits), and the image — a 768×1376 PNG marked SIMULATED —
-appears once the worker has run: the start action runs it right after the
-response (`after()`). There is no cron locally, so a job sent back to the
-queue only moves on at the next start or a manual tick (below); the page's
-polling doesn't run the worker. `next build && next start` runs with
+`media.simulated_video_provider` (info), and `config.status` says
+`media.imageProvider` / `media.videoProvider: "simulated"`. Save a
+description, generate (10 credits), and the image — a 768×1376 PNG marked
+SIMULATED — appears once the worker has run: the start action runs it right
+after the response (`after()`). There is no cron locally, so on the story
+page a job sent back to the queue only moves on at the next start or a
+manual tick (below); that page's polling doesn't run the worker.
+
+**Local simulated clips.** Open an episode with a generated script (approve
+character references on the story page first if a shot should show its
+characters): the "Video shots" section appears with a "Simulated images and
+clips" banner — the video simulator needs no `video_tester` flag (it isn't
+Kling). Add a shot, generate its keyframe (10 credits), approve it and
+generate a clip (100 credits for 5 s with sound): the simulated task "renders" for
+4 seconds, and while the page is open its polling asks the server to run the
+worker (`refreshMediaAction`, at most 4 times a minute, only while a job
+runs), so the clip arrives by itself — a real MP4 (H.264 360×640, 24 fps,
+exactly 5 or 8 s, a silent AAC track when sound is on) showing SIMULATED,
+"LOCAL DEV ONLY" and "NO PROVIDER CALLED". It plays in the page and
+downloads like any take — check playback in Chrome, Firefox and Safari in
+the smoke test: its I_PCM key frame (about 355 KB) is about twice what H.264
+level 3.0 allows for a first access unit (≈ 176.6 KB, Annex A), which
+AVFoundation accepts but a strict (hardware) decoder may refuse; that is a
+simulator limitation, not a product one. Close the page and the clip waits for the next
+start or a manual tick. `next build && next start` runs with
 `NODE_ENV=production`: the simulator refuses to run there and, with the flag
 still set, no image provider is wired at all (media unavailable) — never
 Gemini. Jobs are bound to the provider that started them: a simulated job
@@ -1411,7 +1516,8 @@ exists, so it is a no-op in the plain-PostgreSQL `npm run test:db`).
 
 **Running the worker locally.** Vercel Cron runs only on Production
 deployments, so locally (and on Preview) call the route yourself with the
-bearer token. Put a `CRON_SECRET` of at least 16 characters in `.env.local`,
+bearer token — or keep the episode page open while a keyframe or clip runs:
+its polling kicks the worker (`refreshMediaAction`, rate-limited). Put a `CRON_SECRET` of at least 16 characters in `.env.local`,
 start the dev server, then:
 
 ```bash
@@ -1435,8 +1541,10 @@ media timings live in `MEDIA_TIMINGS` (`lib/media/config.ts`).
   reconciliation, leases, refunds, access, profile revisions, approval),
   storage adapter, quota, the cron, callback and asset routes, the Gemini
   adapter over a fake `fetch` (exact request body, every error mapping,
-  refusals, cost math), the simulator's PNGs, the server actions, the data
-  reads and the character-reference components.
+  refusals, cost math), the Kling adapter over a fake `fetch` (exact body,
+  every error code, lookups, billing math, Kling's documented callback test
+  vector), the simulators' PNGs and MP4s, the server actions, the data reads,
+  the character-reference and video-shot components and the episode page.
 - `npm run test:db`: `scripts/db/media-test.sql` (RLS, column grants, the
   anonymous guard, lifecycle and pinning triggers, claims, spend caps) and
   `scripts/db/media-concurrency.sh` (leases, provider slots and spending
@@ -1455,9 +1563,17 @@ media timings live in `MEDIA_TIMINGS` (`lib/media/config.ts`).
   undone), `media_access` failing closed (no session can read or write it),
   the approval rules of the service and the database, the page's RLS reads,
   cancel / settle / file access after access is withdrawn, and the
-  simulator's image stored and served. The sweep's media step and the media
-  tables' anonymous guard are covered in `ops-maintenance` and
-  `rls-anonymous`.
+  simulator's image stored and served; and for P1.3 shot → keyframe →
+  approved → clip → take selected with the page's reads, the shot revision
+  (a stale page refused before any charge, an edit right after the claim
+  undoing it, the database owning the revision), `REFERENCE_REQUIRED` /
+  `KEYFRAME_REQUIRED` (also right after a claim), the video-tester gate and
+  the strict terms flag (with a fake provider named `kling` — never the
+  adapter), the no-resubmit rule (EXPIRED and refunded after two misses, one
+  submit), removing a shot only without jobs, the refresh kick's rate limit
+  in `rate_limit_counters`, and the video simulator's MP4 stored and served.
+  The sweep's media step and the media tables' anonymous guard are covered in
+  `ops-maintenance` and `rls-anonymous`.
 
 **Production** (see the checklist): the per-minute media cron needs a Vercel
 plan that allows it (Pro), and Storage in production needs a Supabase paid
@@ -1467,7 +1583,38 @@ enabled until the PO approves paid Gemini use: then `GEMINI_API_KEY` in the
 Production scope, `MEDIA_ENABLED=true` with the caps, and `media_access`
 grants for the invited users (`MEDIA_DEV_SIMULATED` never set). Open PO
 items before real users: an 18+ position (Gemini's terms) and the region
-restriction (decision record §4).
+restriction (decision record §4). Kling comes after that and after the paid
+spike: `KLING_API_KEY`, `KLING_RESULT_HOSTS` (the spike's hosts) and
+`KLING_WEBHOOK_SECRET` in Production, `video_tester` for the testers, and
+`KLING_COMMERCIAL_TERMS_CONFIRMED=true` only once the terms are confirmed in
+writing.
+
+**Kling paid spike (before Kling is enabled, separate PO approval).** No Kling
+call has been made; these gaps in Kling's documentation (decision record §4
+item 15) must be closed by a small paid test first:
+
+1. The answer to a duplicate `external_task_id` (status, code, whether the
+   existing task id comes back).
+2. Lookup consistency: is a task visible through `GET
+   /tasks?external_task_ids=` right after it was created, and what does an
+   unknown id return (an empty `data`, or an error)?
+3. The output for a 9:16 first frame at 720p — container, codec, pixel size,
+   frame rate — with and without `aspect_ratio: "9:16"`, and whether that key
+   is accepted together with `first_frame`.
+4. The result URL host(s) (they become `KLING_RESULT_HOSTS`), whether a plain
+   server-side GET without a Referer downloads, redirects, and the URL
+   lifetime.
+5. Which callback shape (new or legacy) `/omni-video/kling-3.0-omni` sends,
+   how many callbacks per task, and the retries after a non-2xx answer.
+6. `billing[]` on succeeded and failed tasks (is a failed task charged?), and
+   the units charged for 5 s and 8 s.
+7. Whether a signed Supabase URL with a query string works as
+   `first_frame.url`, and when Kling fetches it (our signed URLs live 1 hour).
+8. The external id limits (length, characters): ours is a 36-character
+   lower-case UUID.
+
+Items 1–2 decide whether Kling may ever be resubmitted with the same id (it
+isn't today).
 
 ## Accounts: sign-up, password reset and onboarding
 
@@ -1676,6 +1823,8 @@ cron prunes windows older than two days.
 | `callbackPerClient` | 10 per 10 min | Auth email links per client: `/auth/callback` code exchanges and signup confirmations, counted before Supabase is asked (refused: the normal "link can't be used" answer; the link stays unused) |
 | `sessionRefreshPerClient` | 30 per 5 min | Session refreshes per client, counted by the proxy only for a session cookie about to expire (over budget: signed out for that request, cookies untouched) |
 | `analyticsEvents` | 1,000 per day | Product-analytics rows stored per user (a backstop against loops; events past it are still logged, just not stored; `signup`, `checkout_completed` and `subscription_paid` are never counted or dropped) |
+| `mediaInFlight` / `mediaAttempts` / `mediaFailures` | 2 at once / 30 per day / 10 per day | The media quota (its own instance of the AI quota; see **Media generation**): media jobs running per user, media starts per user, counted media failures (refusals, invalid output, timeouts) |
+| `mediaRefreshKicks` | 4 per minute | Worker runs the episode page's shot polling may start per user (`refreshMediaAction`, only while the user has a job the worker works on; failing open is harmless — jobs are leased) |
 
 - **AI limits** are checked before a run is claimed (and the in-flight limit
   again right after), so a refused run is never charged; a replayed
@@ -2179,6 +2328,14 @@ shadcn/ui; Supabase SSR auth (sign-up, login, logout, email callback);
 - Invite-only access through the server-only `media_access` table (migration `20261011004206_media_access.sql`), checked by the service and failing closed; cancel, refunds and own files never gated
 - "Character references" on the story page: visual profiles saved by compare-and-swap on their revision, reference generation from the shown revision with a required appearance (refused before any charge), approval rules enforced by the service and the database, polling while a job runs
 - Analytics events `media_job_started`, `media_job_start_failed`, `media_reference_approved`; `config.status` reports `media.imageProvider`; the logger redacts Google API keys
+
+**Milestone 11 — Phase 1.3** (in progress; invite-only, no real provider call yet, Kling not usable by real users):
+
+- Kling 3.0 Omni image-to-video adapter (`kling-3.0-omni`, key only in a header, exact create body, no retries in the adapter, integer-code error mapping, cost from `billing[]`), tested only with a fake `fetch`; wired only with a key and `KLING_RESULT_HOSTS`, signed callbacks only with `KLING_WEBHOOK_SECRET` and a public app URL
+- Video clips for video testers only (`media_access.video_tester`, migration `20261011120806_media_video.sql`) until `KLING_COMMERCIAL_TERMS_CONFIRMED` is `true`; `VideoProvider.supportsSameIdResubmit` (Kling: never resubmitted — EXPIRED and refunded after two lookup misses)
+- "Video shots" on the episode page: shots with revisions (compare-and-swap edits, starts refused when the shot changed), keyframes from approved references, keyframe approval, clips from the approved keyframe, takes with in-page playback and download, cancel before submission, polling with a rate-limited worker kick (`refreshMediaAction`, `RATE_LIMITS.mediaRefreshKicks`)
+- Local-only video simulator under the image simulator's gate: real H.264 / AAC MP4s marked SIMULATED, delivered to the worker without a network fetch
+- Analytics events `media_keyframe_approved`, `media_take_selected`; `config.status` reports `media.videoProvider` and `media.klingTermsConfirmed`; the logger's `whsec_` redaction covers base64 secrets
 
 ## Future milestones
 

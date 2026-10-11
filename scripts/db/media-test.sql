@@ -8,7 +8,10 @@
 --     reference
 --   * shots: the version pin (completed, generated, own, same story; never
 --     changes), the scene check, bounds, 60 per version; ≤ 3 characters of
---     the shot's story
+--     the shot's story; the revision (20261011120806_media_video.sql): 1 on
+--     insert, bumped once per update that changes the prompt, duration or
+--     audio mode, owned by the guard (a writer can't set or rewind it), a
+--     compare-and-swap on it matches once
 --   * jobs: created claimed; subject matches kind; request id unique per
 --     user; one active job per kind and subject; input cap; only the legal
 --     status transitions (full matrix); no resubmission once a provider task
@@ -26,13 +29,16 @@
 --     month, idempotency
 --   * media_access (20261011004206_media_access.sql): server-only — no user
 --     reads or writes any row (not even their own), RLS with no policies;
---     the service role grants, changes and revokes; key, bounds, user FK
+--     the service role grants, changes and revokes; key, bounds, user FK;
+--     video_tester (20261011120806_media_video.sql): false by default, set
+--     and cleared only by the service role, never null, unreadable and
+--     unwritable for users
 --   * the media kill switch's operator refund (docs/PRODUCTION_CHECKLIST.md,
 --     verbatim): only never-sent queued jobs are cancelled, their spend
 --     released, and the sweep lists them for their refund
---   * deletion: a shot or character with jobs can't be deleted on its own;
---     deleting the account removes everything (its media access too) and
---     leaves tombstones
+--   * deletion: a shot or character with jobs (also only settled ones) can't
+--     be deleted on its own; deleting the account removes everything (its
+--     media access too) and leaves tombstones
 -- Concurrency (SKIP LOCKED, slots and caps under parallel callers) is in
 -- scripts/db/media-concurrency.sh. Runs in a rolled-back transaction.
 
@@ -426,6 +432,9 @@ begin
   assert (select name_key from public.media_characters where id = 'a0000000-0000-4000-8000-0000000c0001') = 'mei lin';
   assert (select status from public.media_jobs where id = 'a0000000-0000-4000-8000-0000000b0001') = 'succeeded';
   assert (select mime from public.media_assets where id = 'a0000000-0000-4000-8000-0000000fa002') = 'image/jpeg';
+  -- The shot revision the page sends back with a start (a pointer change didn't bump it).
+  assert (select revision from public.media_shots where id = 'a0000000-0000-4000-8000-0000000d0001') = 1,
+    'Alice reads her shot''s revision';
 
   for h in select * from pg_temp.hidden_columns() loop
     perform pg_temp.expect_error(format('Alice reads %s.%s', h.tbl, h.col),
@@ -445,6 +454,15 @@ begin
     update public.media_characters set approved_asset_id = null where id = 'a0000000-0000-4000-8000-0000000c0001' $s$, '42501');
   perform pg_temp.expect_error('edit a shot prompt', $s$
     update public.media_shots set prompt = 'x' where id = 'a0000000-0000-4000-8000-0000000d0001' $s$, '42501');
+  perform pg_temp.expect_error('set a shot revision', $s$
+    update public.media_shots set revision = 1 where id = 'a0000000-0000-4000-8000-0000000d0001' $s$, '42501');
+  perform pg_temp.expect_error('approve a keyframe', $s$
+    update public.media_shots set keyframe_asset_id = null where id = 'a0000000-0000-4000-8000-0000000d0001' $s$, '42501');
+  perform pg_temp.expect_error('select a take', $s$
+    update public.media_shots set selected_take_asset_id = null where id = 'a0000000-0000-4000-8000-0000000d0001' $s$,
+    '42501');
+  perform pg_temp.expect_error('remove a shot', $s$
+    delete from public.media_shots where id = 'a0000000-0000-4000-8000-0000000d0002' $s$, '42501');
   perform pg_temp.expect_error('link a character', $s$
     insert into public.media_shot_characters (shot_id, character_id, user_id)
     values ('a0000000-0000-4000-8000-0000000d0002', 'a0000000-0000-4000-8000-0000000c0002',
@@ -561,6 +579,34 @@ begin
   assert (select count(*) from public.media_access) = 2;
   raise notice 'PASS the service role grants, reads, changes and revokes media access; key, bounds and user hold';
 end $$;
+
+-- Video testers (20261011120806_media_video.sql): an invitation alone isn't
+-- one; the service role sets and clears the flag; it is never null.
+do $$
+declare
+  alice constant uuid := 'a1a1a1a1-0000-4000-8000-000000000001';
+  bob constant uuid := 'b2b2b2b2-0000-4000-8000-000000000002';
+begin
+  assert (select bool_and(not video_tester) from public.media_access), 'an invitation is not a video tester by default';
+  assert (select count(*) from public.media_access) = 2;
+  assert exists (select 1 from pg_attribute a
+                  where a.attrelid = 'public.media_access'::regclass and a.attname = 'video_tester' and a.attnotnull
+                    and pg_get_expr((select d.adbin from pg_attrdef d where d.adrelid = a.attrelid and d.adnum = a.attnum),
+                                    a.attrelid) = 'false'),
+    'video_tester is not null, default false';
+  update public.media_access set video_tester = true where user_id = alice;
+  assert (select video_tester from public.media_access where user_id = alice), 'the service role makes Alice a tester';
+  assert not (select video_tester from public.media_access where user_id = bob), 'Bob stays invited only';
+  perform pg_temp.expect_error('a null flag', format('update public.media_access set video_tester = null where user_id = %L',
+    bob), '23502');
+  -- A new invitation can be a tester from the start; clearing the flag keeps the invitation.
+  delete from public.media_access where user_id = bob;
+  insert into public.media_access (user_id, granted_by, video_tester) values (bob, 'ops: video spike', true);
+  assert (select video_tester from public.media_access where user_id = bob);
+  update public.media_access set video_tester = false where user_id = bob;
+  assert exists (select 1 from public.media_access where user_id = bob and not video_tester), 'still invited';
+  raise notice 'PASS video testers: false by default, never null, set and cleared by the service role';
+end $$;
 reset role;
 
 set local role authenticated;
@@ -581,7 +627,16 @@ begin
   perform pg_temp.expect_error('Alice revokes Bob''s access', $s$
     delete from public.media_access where user_id = 'b2b2b2b2-0000-4000-8000-000000000002' $s$, '42501');
   perform pg_temp.expect_error('Alice empties media access', 'truncate public.media_access', '42501');
-  raise notice 'PASS a signed-in user can''t read or write media access, not even her own row';
+  perform pg_temp.expect_error('Alice reads her video tester flag', $s$
+    select video_tester from public.media_access where user_id = 'a1a1a1a1-0000-4000-8000-000000000001' $s$, '42501');
+  perform pg_temp.expect_error('Bob''s flag through Alice', 'select count(*) from public.media_access where video_tester',
+    '42501');
+  perform pg_temp.expect_error('Alice makes Bob a video tester', $s$
+    update public.media_access set video_tester = true where user_id = 'b2b2b2b2-0000-4000-8000-000000000002' $s$, '42501');
+  perform pg_temp.expect_error('Alice invites herself as a video tester', $s$
+    insert into public.media_access (user_id, video_tester) values ('a1a1a1a1-0000-4000-8000-000000000001', true)
+    on conflict (user_id) do update set video_tester = true $s$, '42501');
+  raise notice 'PASS a signed-in user can''t read or write media access, not even her own row or her video tester flag';
 end $$;
 
 select set_config('request.jwt.claims',
@@ -592,6 +647,8 @@ begin
     '42501');
   perform pg_temp.expect_error('an anonymous session grants itself access', $s$
     insert into public.media_access (user_id) values ('a1a1a1a1-0000-4000-8000-000000000001') $s$, '42501');
+  perform pg_temp.expect_error('an anonymous session makes itself a video tester', $s$
+    update public.media_access set video_tester = true $s$, '42501');
   raise notice 'PASS an anonymous session can''t read or write media access';
 end $$;
 reset role;
@@ -602,6 +659,9 @@ begin
   perform pg_temp.expect_error('anon grants access', $s$
     insert into public.media_access (user_id) values ('a1a1a1a1-0000-4000-8000-000000000001') $s$, '42501');
   perform pg_temp.expect_error('anon revokes access', 'delete from public.media_access', '42501');
+  perform pg_temp.expect_error('anon reads video testers', 'select user_id from public.media_access where video_tester',
+    '42501');
+  perform pg_temp.expect_error('anon makes a video tester', 'update public.media_access set video_tester = true', '42501');
   raise notice 'PASS anon can''t write media access';
 end $$;
 reset role;
@@ -615,6 +675,7 @@ select set_config('request.jwt.claims',
 do $$
 begin
   assert (select count(*) from public.media_access) = 0, 'no policy, no rows';
+  assert (select count(*) from public.media_access where video_tester) = 0, 'not even who the video testers are';
   raise notice 'PASS media access has no policies: a mistaken grant still shows no rows';
 end $$;
 reset role;
@@ -765,9 +826,10 @@ begin
     'a0000000-0000-4000-8000-0000000005a2', s1), 'P0001', 'media_shot_immutable');
   perform pg_temp.expect_error('another owner', format('update public.media_shots set user_id = %L where id = %L',
     'b2b2b2b2-0000-4000-8000-000000000002', s1), 'P0001', 'media_shot_immutable');
-  -- The user's direction can change.
+  -- The user's direction can change (a new revision).
   update public.media_shots set prompt = repeat('x', 2000), duration_seconds = 8, audio_mode = 'off', position = 3
    where id = s1::uuid;
+  assert (select revision from public.media_shots where id = s1::uuid) = 2, 'the edit is revision 2';
   perform pg_temp.expect_error('empty prompt', format($s$update public.media_shots set prompt = '' where id = %L$s$, s1), '23514');
   perform pg_temp.expect_error('blank prompt', format($s$update public.media_shots set prompt = '  ' where id = %L$s$, s1), '23514');
   perform pg_temp.expect_error('2001-character prompt', format(
@@ -799,6 +861,75 @@ begin
     'update public.media_shots set keyframe_asset_id = %L where id = %L', 'a0000000-0000-4000-8000-0000000fa002', s1),
     'P0001', 'media_asset_pointer');
   raise notice 'PASS a shot''s pin, scene, episode, story and owner never change; its direction is bounded; pointers are checked';
+end $$;
+
+-- The shot revision (20261011120806_media_video.sql): starts at 1, goes up by
+-- one with each update that changes the prompt, the duration or the audio
+-- mode, and is the guard's alone — a writer can't set, rewind or skip it, so a
+-- stale page's compare-and-swap never matches again.
+do $$
+declare
+  s uuid;
+  s1 constant uuid := 'a0000000-0000-4000-8000-0000000d0001';
+  rev integer;
+  n integer;
+begin
+  insert into public.media_shots
+    (user_id, story_id, episode_id, episode_version_id, scene_number, prompt, duration_seconds, audio_mode, revision)
+  values ('a1a1a1a1-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-0000000005a1',
+          'a0000000-0000-4000-8000-0000000e0a11', 'a0000000-0000-4000-8000-0000000e5a01', 1, 'Rain', 5, 'native', 7)
+  returning id, revision into s, rev;
+  assert rev = 1, 'a new shot is at revision 1, whatever the insert says';
+  assert exists (select 1 from pg_constraint where conrelid = 'public.media_shots'::regclass and contype = 'c'
+                    and pg_get_constraintdef(oid) = 'CHECK ((revision >= 1))'), 'revisions are positive';
+
+  update public.media_shots set prompt = 'Rain on the glass' where id = s returning revision into rev;
+  assert rev = 2, 'a new prompt bumps it';
+  update public.media_shots set duration_seconds = 8 where id = s returning revision into rev;
+  assert rev = 3, 'a new duration bumps it';
+  update public.media_shots set audio_mode = 'off' where id = s returning revision into rev;
+  assert rev = 4, 'a new audio mode bumps it';
+  update public.media_shots set prompt = 'Thunder', duration_seconds = 5, audio_mode = 'native' where id = s
+  returning revision into rev;
+  assert rev = 5, 'one edit of all three is one revision';
+
+  -- Nothing the price or the clip follows changed: the same revision.
+  update public.media_shots set prompt = 'Thunder', duration_seconds = 5, audio_mode = 'native' where id = s
+  returning revision into rev;
+  assert rev = 5, 'saving the same direction again is no new revision';
+  update public.media_shots set position = 4 where id = s returning revision into rev;
+  assert rev = 5, 'moving a shot is no new revision';
+  select revision into n from public.media_shots where id = s1;
+  update public.media_shots set keyframe_asset_id = null where id = s1;
+  update public.media_shots set keyframe_asset_id = 'a0000000-0000-4000-8000-0000000fa001' where id = s1;
+  assert (select revision from public.media_shots where id = s1) = n, 'clearing or approving a keyframe is no new revision';
+
+  -- The guard owns the number.
+  update public.media_shots set revision = 1 where id = s returning revision into rev;
+  assert rev = 5, 'a writer can''t rewind the revision';
+  update public.media_shots set revision = 99 where id = s returning revision into rev;
+  assert rev = 5, 'nor skip ahead';
+  update public.media_shots set prompt = 'Hail', revision = 1 where id = s returning revision into rev;
+  assert rev = 6, 'an edit that names a revision still moves on by one from the stored one';
+
+  -- A compare-and-swap on the revision the page showed matches exactly once.
+  update public.media_shots set prompt = 'Snow' where id = s and revision = 6;
+  get diagnostics n = row_count;
+  assert n = 1, 'the page that showed revision 6 saves';
+  update public.media_shots set prompt = 'Fog' where id = s and revision = 6;
+  get diagnostics n = row_count;
+  assert n = 0, 'a second page that showed revision 6 matches nothing';
+  assert (select prompt = 'Snow' and revision = 7 from public.media_shots where id = s), 'the first save stands';
+
+  -- A refused edit leaves the revision as it was.
+  perform pg_temp.expect_error('an edit of the pinned scene', format(
+    'update public.media_shots set prompt = %L, scene_number = 2 where id = %L', 'Sleet', s), 'P0001', 'media_shot_immutable');
+  perform pg_temp.expect_error('a 7-second clip', format('update public.media_shots set duration_seconds = 7 where id = %L', s),
+    '23514');
+  assert (select revision from public.media_shots where id = s) = 7, 'refused edits change nothing';
+
+  delete from public.media_shots where id = s;
+  raise notice 'PASS a shot''s revision starts at 1 and moves on once per edit of its prompt, duration or audio, owned by the guard';
 end $$;
 
 -- 60 shots per script version (counted within one statement, too).
@@ -1751,11 +1882,17 @@ declare
   v_shot uuid := (select shot_id from public.media_jobs where id = v_job);
   v_char_job uuid := pg_temp.job_at('failed');
   v_char uuid := (select character_id from public.media_jobs where id = v_char_job);
+  v_failed_job uuid := pg_temp.job_at('failed', 'video_clip');
+  v_failed_shot uuid := (select shot_id from public.media_jobs where id = v_failed_job);
   v_shot2 uuid;
 begin
   -- A shot or character that still has jobs can't go on its own (checked at commit).
   perform pg_temp.expect_error('delete a shot with a job', format(
     'delete from public.media_shots where id = %L; set constraints media_jobs_shot_owner_fk immediate', v_shot), '23503');
+  -- Settled jobs count too (the ledger and the job history keep pointing at the shot).
+  perform pg_temp.expect_error('delete a shot whose only job failed', format(
+    'delete from public.media_shots where id = %L; set constraints media_jobs_shot_owner_fk immediate', v_failed_shot),
+    '23503');
   perform pg_temp.expect_error('delete a character with a job', format(
     'delete from public.media_characters where id = %L; set constraints media_jobs_character_owner_fk immediate', v_char),
     '23503');

@@ -652,6 +652,19 @@ export class FakeVideoProvider implements VideoProvider {
   readonly statusCalls: string[] = [];
   /** What a submit with a job id that already has a task does (external task ids are unique per account). */
   duplicateJobId: "reject" | "create" = "reject";
+  /**
+   * VideoProvider.supportsSameIdResubmit: true (the default, like P1.1's
+   * engine assumed) lets the worker resubmit with the same job id after two
+   * lookup misses; false behaves like Kling (never resubmitted: EXPIRED +
+   * refund after the misses).
+   */
+  supportsSameIdResubmit: boolean;
+  /**
+   * VideoProvider.downloadResult (the local simulator's hook): unset by
+   * default, like every real provider. Assign one to serve "simulated:"
+   * result URLs.
+   */
+  downloadResult?: (resultUrl: string, signal: AbortSignal) => Promise<Uint8Array>;
   latencyMs = 0;
   private submitSteps: SubmitStep[] = [];
   private taskScripts: TaskScript[] = [];
@@ -659,8 +672,9 @@ export class FakeVideoProvider implements VideoProvider {
   private lookupFailures = 0;
   private sequence = 0;
 
-  constructor(name = FAKE_VIDEO_PROVIDER) {
+  constructor(name = FAKE_VIDEO_PROVIDER, options: { supportsSameIdResubmit?: boolean } = {}) {
     this.name = name;
+    this.supportsSameIdResubmit = options.supportsSameIdResubmit ?? true;
   }
 
   estimateUsdMicros(request: { durationSeconds: number; audio: VideoAudio }): number {

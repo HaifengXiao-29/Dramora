@@ -215,7 +215,7 @@ select pg_temp.expect_none('authenticated can read exactly the intended columns'
                                    'created_at', 'updated_at']),
         ('media_shots', array['id', 'user_id', 'story_id', 'episode_id', 'episode_version_id', 'scene_number', 'position',
                               'prompt', 'duration_seconds', 'audio_mode', 'aspect', 'resolution', 'keyframe_asset_id',
-                              'selected_take_asset_id', 'created_at', 'updated_at']),
+                              'selected_take_asset_id', 'revision', 'created_at', 'updated_at']),
         ('media_shot_characters', array['shot_id', 'character_id', 'user_id']),
         ('media_jobs', array['id', 'user_id', 'kind', 'character_id', 'shot_id', 'status', 'credits_refunded',
                              'credits_charged', 'submitted_at', 'completed_at', 'error_code', 'error_retryable',

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   MEDIA_CALLBACK_MAX_BYTES,
   WEBHOOK_TOLERANCE_SECONDS,
+  isUsableWebhookSecret,
   parseCallbackHint,
   verifyStandardWebhook,
 } from "@/lib/media/callbacks";
@@ -193,5 +194,87 @@ describe("parseCallbackHint", () => {
     }
     const oversized = JSON.stringify({ task_id: "task_6", pad: "x".repeat(MEDIA_CALLBACK_MAX_BYTES) });
     expect(parseCallbackHint(oversized)).toEqual({});
+  });
+});
+
+describe("Kling's callbacks (callbacks page, read 2026-10-11)", () => {
+  /** The documented test vector: secret, webhook-id, webhook-timestamp, body and expected signature. */
+  const VECTOR = {
+    secret: "whsec_dGVzdHNlY3JldHRlc3RzZWNyZXR0ZXN0c2VjcmV0MTI=",
+    id: "9876543210",
+    timestamp: "1781080794",
+    body: '{"id":"1234567890","status":"succeeded","message":"","create_time":1781080778802,"update_time":1781080794151}',
+    signature: "v1,UsKlJP00XoQyOn410NM9xv34sP+Gl0jnOO9Lcpr7NJ4=",
+  };
+  const headers = (overrides: Record<string, string> = {}) =>
+    new Headers({ "webhook-id": VECTOR.id, "webhook-timestamp": VECTOR.timestamp, "webhook-signature": VECTOR.signature, ...overrides });
+  // 2026-06-10T08:39:54Z: far outside ±300 s of today, so `now` is the vector's own time.
+  const AT = new Date(Number(VECTOR.timestamp) * 1000);
+
+  it("verifies Kling's documented test vector (its secret is standard base64 with + / = after whsec_)", () => {
+    expect(verifyStandardWebhook({ rawBody: VECTOR.body, headers: headers(), secrets: [VECTOR.secret], now: AT })).toEqual({ ok: true });
+    expect(verifyStandardWebhook({ rawBody: Buffer.from(VECTOR.body), headers: headers(), secrets: [VECTOR.secret], now: AT })).toEqual({ ok: true });
+    // Headers are case-insensitive (Headers normalizes them).
+    const upper = new Headers({ "Webhook-Id": VECTOR.id, "WEBHOOK-TIMESTAMP": VECTOR.timestamp, "Webhook-Signature": VECTOR.signature });
+    expect(verifyStandardWebhook({ rawBody: VECTOR.body, headers: upper, secrets: [VECTOR.secret], now: AT })).toEqual({ ok: true });
+    // During a rotation the header lists several signatures; any one matching is enough.
+    const rotated = headers({ "webhook-signature": `v1,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= ${VECTOR.signature}` });
+    expect(verifyStandardWebhook({ rawBody: VECTOR.body, headers: rotated, secrets: [VECTOR.secret], now: AT })).toEqual({ ok: true });
+  });
+
+  it("refuses the vector tampered with, signed with another secret, or replayed outside ±5 minutes", () => {
+    const verify = (overrides: Partial<Parameters<typeof verifyStandardWebhook>[0]>) =>
+      verifyStandardWebhook({ rawBody: VECTOR.body, headers: headers(), secrets: [VECTOR.secret], now: AT, ...overrides });
+    expect(verify({ rawBody: VECTOR.body.replace("succeeded", "failed") })).toEqual({ ok: false, reason: "invalid_signature" });
+    expect(verify({ headers: headers({ "webhook-id": "9876543211" }) })).toEqual({ ok: false, reason: "invalid_signature" });
+    expect(verify({ secrets: [OTHER_SECRET] })).toEqual({ ok: false, reason: "invalid_signature" });
+    expect(verify({ now: new Date(AT.getTime() + (WEBHOOK_TOLERANCE_SECONDS + 1) * 1000) })).toEqual({ ok: false, reason: "stale_timestamp" });
+    expect(verify({ now: new Date() })).toEqual({ ok: false, reason: "stale_timestamp" });
+    // Without a Webhook Secret, Kling sends no signature headers at all.
+    expect(verify({ headers: new Headers({ "content-type": "application/json; charset=utf-8" }) })).toEqual({ ok: false, reason: "missing_headers" });
+  });
+
+  it("reads the new-API shape: top-level id → task id, external_id → job id (lower-cased)", () => {
+    expect(parseCallbackHint(VECTOR.body)).toEqual({ taskId: "1234567890" });
+    const update = { id: "913827032734642185", status: "processing", external_id: JOB_ID.toUpperCase(), outputs: [], message: "anything" };
+    expect(parseCallbackHint(JSON.stringify(update))).toEqual({ jobId: JOB_ID, taskId: "913827032734642185" });
+    // Kling's console test callback names no job: unmatched (the route answers 200 and does nothing).
+    const test = '{"id":"913827032734642185","status":"submitted","outputs":[],"message":"","create_time":1785901861504,"update_time":1785901861504}';
+    expect(parseCallbackHint(test)).toEqual({ taskId: "913827032734642185" });
+    // An empty or malformed external_id is no job id; the task id still counts.
+    expect(parseCallbackHint({ id: "t1", external_id: "" })).toEqual({ taskId: "t1" });
+    expect(parseCallbackHint({ id: "t 1", external_id: "not-a-uuid" })).toEqual({});
+  });
+
+  it("returns only ids from a new-shape callback — never its status, outputs (URLs) or billing", () => {
+    const body = {
+      id: "t2",
+      status: "succeeded",
+      external_id: JOB_ID,
+      outputs: [{ type: "video", url: "https://evil.example/v.mp4", watermark_url: "https://evil.example/w.mp4" }],
+      billing: [{ charge_type: "unit", amount: "0" }],
+    };
+    const hint = parseCallbackHint(JSON.stringify(body));
+    expect(hint).toEqual({ jobId: JOB_ID, taskId: "t2" });
+    expect(Object.keys(hint).sort()).toEqual(["jobId", "taskId"]);
+  });
+
+  it("keeps reading the legacy shape, and prefers the new fields when a body has both", () => {
+    const legacy = { task_id: "t3", task_status: "succeed", task_info: { external_task_id: JOB_ID } };
+    expect(parseCallbackHint(legacy)).toEqual({ jobId: JOB_ID, taskId: "t3" });
+    const other = "11111111-1111-4111-8111-111111111111";
+    expect(parseCallbackHint({ ...legacy, id: "t4", external_id: other })).toEqual({ jobId: other, taskId: "t4" });
+    expect(parseCallbackHint({ data: { task_id: "t5", task_info: { external_task_id: JOB_ID } }, id: "t6" })).toEqual({ jobId: JOB_ID, taskId: "t6" });
+  });
+});
+
+describe("isUsableWebhookSecret", () => {
+  it("accepts what verification can use (16–128-byte base64 keys, with or without whsec_) and nothing else", () => {
+    expect(isUsableWebhookSecret("whsec_dGVzdHNlY3JldHRlc3RzZWNyZXR0ZXN0c2VjcmV0MTI=")).toBe(true);
+    expect(isUsableWebhookSecret(SECRET)).toBe(true);
+    expect(isUsableWebhookSecret(SECRET.slice("whsec_".length))).toBe(true);
+    for (const secret of ["", "whsec_", "whsec_c2hvcnQ=", "whsec_not base64!", `whsec_${Buffer.alloc(129).toString("base64")}`, 42 as unknown as string]) {
+      expect(isUsableWebhookSecret(secret), String(secret)).toBe(false);
+    }
   });
 });

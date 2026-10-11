@@ -30,6 +30,8 @@ const SAMPLES: { [E in AnalyticsEventName]: AnalyticsProperties<E> } = {
   media_job_started: { kind: "character_reference" },
   media_job_start_failed: { kind: "character_reference", reason: "INSUFFICIENT_CREDITS" },
   media_reference_approved: {},
+  media_keyframe_approved: {},
+  media_take_selected: {},
   credits_used: { amount: 10, type: "generation", feature: "analyzer", operation: "analyze_drama" },
   credits_refunded: { amount: 10, feature: "story" },
   checkout_started: { plan: "pro" },
@@ -52,6 +54,8 @@ const REQUIRED_EVENTS = [
   "media_job_started",
   "media_job_start_failed",
   "media_reference_approved",
+  "media_keyframe_approved",
+  "media_take_selected",
   "credits_used",
   "checkout_started",
   "checkout_completed",
@@ -192,6 +196,15 @@ describe("media events", () => {
     });
     expect(parseEventProperties("media_reference_approved", {}).success).toBe(true);
     expect(parseEventProperties("media_reference_approved", { asset_id: "a" })).toEqual({ success: false, fields: ["asset_id"] });
+  });
+
+  it("record an approved keyframe and a selected take with no properties (no ids, prompts or files)", () => {
+    for (const event of ["media_keyframe_approved", "media_take_selected"] as const) {
+      expect(parseEventProperties(event, {}).success, event).toBe(true);
+      expect(parseEventProperties(event, { shot_id: "s" }), event).toEqual({ success: false, fields: ["shot_id"] });
+      expect(parseEventProperties(event, { asset_id: "a", prompt: "p" }), event).toEqual({ success: false, fields: ["asset_id", "prompt"] });
+      expect(isUserEventName(event), event).toBe(true);
+    }
   });
 
   it("use every media error code (and INTERNAL) as a start failure reason, never a message", () => {

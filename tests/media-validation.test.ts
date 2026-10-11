@@ -2,16 +2,20 @@ import { describe, expect, it } from "vitest";
 
 import { MEDIA_LIMITS } from "@/lib/config/media";
 import {
+  approveKeyframeSchema,
   approveReferenceSchema,
   assetIdSchema,
   cancelMediaJobSchema,
   characterProfileSchema,
   clearReferenceSchema,
   createShotSchema,
+  removeShotSchema,
   saveCharacterProfileSchema,
+  selectTakeSchema,
   startCharacterReferenceSchema,
   startKeyframeSchema,
   startVideoClipSchema,
+  updateShotSchema,
 } from "@/lib/validation/media";
 
 const ID = "6f9619ff-8b86-4d01-b42d-00c04fc964ff";
@@ -39,14 +43,20 @@ describe("start and cancel schemas", () => {
       characterId: ID2,
       shownRevision: 3,
     });
-    expect(startKeyframeSchema.parse({ requestId: ID.toUpperCase(), shotId: ID2 })).toEqual({ requestId: ID, shotId: ID2 });
-    expect(startVideoClipSchema.parse({ requestId: ID, shotId: ID2 })).toEqual({ requestId: ID, shotId: ID2 });
+    expect(startKeyframeSchema.parse({ requestId: ID.toUpperCase(), shotId: ID2, shotRevision: 1 })).toEqual({
+      requestId: ID,
+      shotId: ID2,
+      shotRevision: 1,
+    });
+    expect(startVideoClipSchema.parse({ requestId: ID, shotId: ID2, shotRevision: "4" })).toEqual({ requestId: ID, shotId: ID2, shotRevision: 4 });
     expect(cancelMediaJobSchema.parse({ jobId: ID })).toEqual({ jobId: ID });
   });
 
   it("refuse missing or malformed ids with a user message", () => {
-    expect(messages(startKeyframeSchema.safeParse({ requestId: "x", shotId: ID }))).toEqual(["requestId: Please reload the page and try again."]);
-    expect(messages(startVideoClipSchema.safeParse({ requestId: ID, shotId: "../etc" }))).toEqual(["shotId: Shot not found."]);
+    expect(messages(startKeyframeSchema.safeParse({ requestId: "x", shotId: ID, shotRevision: 1 }))).toEqual([
+      "requestId: Please reload the page and try again.",
+    ]);
+    expect(messages(startVideoClipSchema.safeParse({ requestId: ID, shotId: "../etc", shotRevision: 1 }))).toEqual(["shotId: Shot not found."]);
     expect(messages(startCharacterReferenceSchema.safeParse({ requestId: ID, shownRevision: 1 }))).toEqual(["characterId: Character not found."]);
     expect(messages(cancelMediaJobSchema.safeParse({ jobId: 7 }))).toEqual(["jobId: Generation not found."]);
   });
@@ -55,6 +65,7 @@ describe("start and cancel schemas", () => {
     const parsed = startVideoClipSchema.parse({
       requestId: ID,
       shotId: ID2,
+      shotRevision: 2,
       cost: 0,
       credits: 1,
       model: "expensive",
@@ -62,7 +73,7 @@ describe("start and cancel schemas", () => {
       userId: ID3,
       estimateUsdMicros: 0,
     });
-    expect(parsed).toEqual({ requestId: ID, shotId: ID2 });
+    expect(parsed).toEqual({ requestId: ID, shotId: ID2, shotRevision: 2 });
   });
 });
 
@@ -228,5 +239,97 @@ describe("assetIdSchema", () => {
     for (const value of ["", "1", `${ID}.png`, `${ID}/../x`, "6f9619ff8b864d01b42d00c04fc964ff", null]) {
       expect(assetIdSchema.safeParse(value).success, String(value)).toBe(false);
     }
+  });
+});
+
+// ====================================================================== P1.3
+
+describe("the shown shot revision of a keyframe or clip start", () => {
+  it.each([
+    ["startKeyframeSchema", startKeyframeSchema],
+    ["startVideoClipSchema", startVideoClipSchema],
+  ] as const)("%s requires a whole number of at least 1, from JSON or a form", (_name, schema) => {
+    const base = { requestId: ID, shotId: ID2 };
+    expect(schema.parse({ ...base, shotRevision: 1 }).shotRevision).toBe(1);
+    expect(schema.parse({ ...base, shotRevision: " 12 " }).shotRevision).toBe(12);
+    expect(schema.parse({ ...base, shotRevision: 2_147_483_647 }).shotRevision).toBe(2_147_483_647);
+    for (const shotRevision of [undefined, null, 0, -1, 1.5, "1.5", "", "x", "1e3", 2_147_483_648, "99999999999", Number.NaN]) {
+      expect(messages(schema.safeParse({ ...base, shotRevision })), String(shotRevision)).toEqual([
+        "shotRevision: Please reload the page and try again.",
+      ]);
+    }
+  });
+});
+
+describe("updateShotSchema", () => {
+  const UPDATE = { shotId: ID, shotRevision: 3, prompt: "Rain on the glass.", durationSeconds: 8, audioMode: "off" };
+
+  it("takes the shot, the shown revision and the direction (from JSON or a form), lower-casing the id", () => {
+    expect(updateShotSchema.parse({ ...UPDATE, shotId: ID.toUpperCase() })).toEqual(UPDATE);
+    expect(updateShotSchema.parse({ ...UPDATE, shotRevision: "3", durationSeconds: " 5 ", audioMode: "native" })).toEqual({
+      ...UPDATE,
+      durationSeconds: 5,
+      audioMode: "native",
+    });
+  });
+
+  it("bounds the direction exactly like createShotSchema", () => {
+    expect(updateShotSchema.parse({ ...UPDATE, prompt: "  a\u0000b\r\nc  " }).prompt).toBe("ab\nc");
+    expect(messages(updateShotSchema.safeParse({ ...UPDATE, prompt: "p".repeat(MEDIA_LIMITS.promptMaxChars + 1) }))).toEqual([
+      "prompt: Keep the prompt under 2,000 characters.",
+    ]);
+    expect(messages(updateShotSchema.safeParse({ ...UPDATE, prompt: " " }))).toEqual(["prompt: Write the prompt."]);
+    expect(messages(updateShotSchema.safeParse({ ...UPDATE, prompt: "bad \ud800" }))).toEqual(["prompt: Use plain text without special characters."]);
+    expect(messages(updateShotSchema.safeParse({ ...UPDATE, durationSeconds: 6 }))).toEqual(["durationSeconds: Choose a clip length."]);
+    expect(messages(updateShotSchema.safeParse({ ...UPDATE, audioMode: "loud" }))).toEqual(["audioMode: Choose whether the clip has sound."]);
+  });
+
+  it("refuses a missing or unusable shot or revision with a user message", () => {
+    expect(messages(updateShotSchema.safeParse({ ...UPDATE, shotId: "../x" }))).toEqual(["shotId: Shot not found."]);
+    for (const shotRevision of [undefined, 0, -2, 2.5, "x"]) {
+      expect(messages(updateShotSchema.safeParse({ ...UPDATE, shotRevision })), String(shotRevision)).toEqual([
+        "shotRevision: Please reload the page and try again.",
+      ]);
+    }
+  });
+
+  it("never takes the pin, the characters, pointers, cost or ownership from the client", () => {
+    const parsed = updateShotSchema.parse({
+      ...UPDATE,
+      episodeVersionId: ID2,
+      sceneNumber: 4,
+      characterIds: [ID3],
+      keyframeAssetId: ID4,
+      revision: 99,
+      aspect: "16:9",
+      cost: 0,
+      userId: ID3,
+    });
+    expect(Object.keys(parsed).sort()).toEqual(["audioMode", "durationSeconds", "prompt", "shotId", "shotRevision"]);
+  });
+});
+
+describe("removeShotSchema", () => {
+  it("takes only the shot id (lower-cased)", () => {
+    expect(removeShotSchema.parse({ shotId: ID.toUpperCase(), force: true, userId: ID2 })).toEqual({ shotId: ID });
+    expect(messages(removeShotSchema.safeParse({}))).toEqual(["shotId: Shot not found."]);
+    expect(messages(removeShotSchema.safeParse({ shotId: "x" }))).toEqual(["shotId: Shot not found."]);
+  });
+});
+
+describe("approveKeyframeSchema and selectTakeSchema", () => {
+  it.each([
+    ["approveKeyframeSchema", approveKeyframeSchema, "Image not found."],
+    ["selectTakeSchema", selectTakeSchema, "Clip not found."],
+  ] as const)("%s takes the shot and an asset id, or null (an empty form field) to clear", (_name, schema, notFound) => {
+    expect(schema.parse({ shotId: ID.toUpperCase(), assetId: ID2.toUpperCase(), userId: ID3 })).toEqual({ shotId: ID, assetId: ID2 });
+    expect(schema.parse({ shotId: ID, assetId: null })).toEqual({ shotId: ID, assetId: null });
+    expect(schema.parse({ shotId: ID, assetId: "" })).toEqual({ shotId: ID, assetId: null });
+    // Clearing is never implied: a missing asset is invalid.
+    expect(messages(schema.safeParse({ shotId: ID }))).toEqual([`assetId: ${notFound}`]);
+    for (const assetId of ["../x", " ", 5, "null", `${ID}.mp4`]) {
+      expect(messages(schema.safeParse({ shotId: ID, assetId })), String(assetId)).toEqual([`assetId: ${notFound}`]);
+    }
+    expect(messages(schema.safeParse({ shotId: "x", assetId: ID }))).toEqual(["shotId: Shot not found."]);
   });
 });

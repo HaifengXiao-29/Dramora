@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ContentRejectedError } from "@/lib/ai/paid-operation";
+import { MEDIA_LIMITS } from "@/lib/config/media";
 import {
   MediaRuleError,
   SUBJECT_BUSY,
@@ -272,18 +273,26 @@ describe("the media repository's claims, spend and assets", () => {
   it("checks media access by the user's media_access row, fresh; any error throws (the service fails closed)", async () => {
     const { db, repo } = setup();
     db.respond(
-      { data: { user_id: USER }, error: null },
+      { data: { user_id: USER, video_tester: false }, error: null },
+      { data: { user_id: USER, video_tester: true }, error: null },
       { data: null, error: null },
+      { data: { user_id: USER, video_tester: "true" }, error: null },
+      { data: { user_id: USER }, error: null },
       { data: null, error: { code: "42501", message: "permission denied for table media_access" } },
     );
-    await expect(repo.hasMediaAccess(USER)).resolves.toBe(true);
+    await expect(repo.getMediaAccess(USER)).resolves.toEqual({ videoTester: false });
     const calls = db.last("media_access");
-    expect(has(calls, "select", "user_id")).toBe(true);
+    expect(has(calls, "select", "user_id, video_tester")).toBe(true);
     expect(has(calls, "eq", "user_id", USER)).toBe(true);
     expect(has(calls, "maybeSingle")).toBe(true);
     expect(calls.some((call) => call.method === "abortSignal" && call.args[0] instanceof AbortSignal)).toBe(true);
-    await expect(repo.hasMediaAccess(USER)).resolves.toBe(false);
-    await expect(repo.hasMediaAccess(USER)).rejects.toThrow(/hasMediaAccess failed: 42501/);
+    // A video tester (P1.3): only an explicit true.
+    await expect(repo.getMediaAccess(USER)).resolves.toEqual({ videoTester: true });
+    // No row: no access.
+    await expect(repo.getMediaAccess(USER)).resolves.toBeNull();
+    await expect(repo.getMediaAccess(USER)).resolves.toEqual({ videoTester: false });
+    await expect(repo.getMediaAccess(USER)).resolves.toEqual({ videoTester: false });
+    await expect(repo.getMediaAccess(USER)).rejects.toThrow(/getMediaAccess failed: 42501/);
   });
 
   it("sets or clears the approved reference of the user's own character only; the database's pointer rule is a MediaRuleError", async () => {
@@ -328,5 +337,126 @@ describe("the media repository's claims, spend and assets", () => {
     expect(has(calls, "update", { actual_usd_micros: 5 })).toBe(true);
     expect(has(calls, "in", "status", ["succeeded", "failed", "cancelled"])).toBe(true);
     expect(has(calls, "is", "actual_usd_micros", null)).toBe(true);
+  });
+});
+
+describe("the media repository's shots (P1.3)", () => {
+  const SHOT = "77777777-7777-4777-8777-777777777777";
+  const VERSION = "88888888-8888-4888-8888-888888888888";
+  const ASSET = "99999999-9999-4999-8999-999999999999";
+  const DIRECTION = { prompt: "Rain on the glass.", durationSeconds: 8, audioMode: "off" as const };
+
+  it("reads shots with their revision, fresh, by owner; lists a version's shots bounded and in order", async () => {
+    const { db, repo } = setup();
+    await repo.findShot(USER, SHOT);
+    let calls = db.last("media_shots");
+    expect((calls.find((call) => call.method === "select")?.args[0] as string).split(", ")).toContain("revision");
+    expect(has(calls, "eq", "user_id", USER)).toBe(true);
+    expect(calls.some((call) => call.method === "abortSignal")).toBe(true);
+
+    db.respond({ data: [{ id: SHOT, revision: 2 }], error: null });
+    await expect(repo.listShots(USER, VERSION)).resolves.toEqual([{ id: SHOT, revision: 2 }]);
+    calls = db.last("media_shots");
+    expect((calls.find((call) => call.method === "select")?.args[0] as string).split(", ")).toContain("revision");
+    expect(has(calls, "eq", "user_id", USER)).toBe(true);
+    expect(has(calls, "eq", "episode_version_id", VERSION)).toBe(true);
+    expect(calls.filter((call) => call.method === "order").map((call) => call.args[0])).toEqual(["scene_number", "position", "created_at"]);
+    expect(has(calls, "limit", MEDIA_LIMITS.shotsPerVersion)).toBe(true);
+    expect(calls.some((call) => call.method === "abortSignal")).toBe(true);
+    db.respond({ data: null, error: { code: "08006", message: "down" } });
+    await expect(repo.listShots(USER, VERSION)).rejects.toThrow(/listShots failed: 08006/);
+  });
+
+  it("saves a shot's direction as a compare-and-swap on the shown revision of the user's own shot, never the revision itself", async () => {
+    const { db, repo } = setup();
+    db.respond({ data: [{ id: SHOT, revision: 4 }], error: null }, { data: [], error: null }, { data: null, error: { code: "23514", message: "check" } });
+    await expect(repo.updateShot(USER, SHOT, 3, DIRECTION)).resolves.toEqual({ id: SHOT, revision: 4 });
+    const calls = db.last("media_shots");
+    // Only the direction: the database owns the revision; the pin, the characters and the pointers stay.
+    expect(calls.find((call) => call.method === "update")?.args[0]).toEqual({ prompt: DIRECTION.prompt, duration_seconds: 8, audio_mode: "off" });
+    expect(has(calls, "eq", "user_id", USER)).toBe(true);
+    expect(has(calls, "eq", "id", SHOT)).toBe(true);
+    expect(has(calls, "eq", "revision", 3)).toBe(true);
+    expect((calls.find((call) => call.method === "select")?.args[0] as string).split(", ")).toContain("revision");
+    // Edited meanwhile (or not the user's): nothing matched.
+    await expect(repo.updateShot(USER, SHOT, 3, DIRECTION)).resolves.toBeNull();
+    await expect(repo.updateShot(USER, SHOT, 3, DIRECTION)).rejects.toThrow(/updateShot failed: 23514/);
+  });
+
+  it.each([
+    ["approveKeyframe", "keyframe_asset_id"],
+    ["selectTake", "selected_take_asset_id"],
+  ] as const)("%s sets or clears only %s of the user's own shot; the pointer rule is a MediaRuleError", async (method, column) => {
+    const { db, repo } = setup();
+    db.respond(
+      { data: [{ id: SHOT, [column]: ASSET }], error: null },
+      { data: [], error: null },
+      { data: [{ id: SHOT, [column]: null }], error: null },
+      { data: null, error: { code: "P0001", hint: "media_asset_pointer", message: "must be a ready asset of this shot" } },
+      { data: null, error: { code: "08006", message: "down" } },
+    );
+    await expect(repo[method](USER, SHOT, ASSET)).resolves.toEqual({ id: SHOT, [column]: ASSET });
+    let calls = db.last("media_shots");
+    expect(calls.find((call) => call.method === "update")?.args[0]).toEqual({ [column]: ASSET });
+    expect(has(calls, "eq", "user_id", USER)).toBe(true);
+    expect(has(calls, "eq", "id", SHOT)).toBe(true);
+    await expect(repo[method](USER, SHOT, ASSET)).resolves.toBeNull();
+    await expect(repo[method](USER, SHOT, null)).resolves.toEqual({ id: SHOT, [column]: null });
+    calls = db.last("media_shots");
+    expect(calls.find((call) => call.method === "update")?.args[0]).toEqual({ [column]: null });
+    const rule = await repo[method](USER, SHOT, ASSET).catch((error: unknown) => error);
+    expect(rule).toBeInstanceOf(MediaRuleError);
+    expect((rule as MediaRuleError).hint).toBe("media_asset_pointer");
+    const outage = await repo[method](USER, SHOT, ASSET).catch((error: unknown) => error);
+    expect(outage).not.toBeInstanceOf(MediaRuleError);
+    expect(outage).toBeInstanceOf(Error);
+  });
+
+  it("removes the user's shot only without jobs; a job claimed meanwhile (the deferred key at commit) is 'in_use'", async () => {
+    const { db, repo } = setup();
+    db.respond(
+      // No jobs → deleted.
+      { data: [], error: null },
+      { data: [{ id: SHOT }], error: null },
+      // A job → kept, no delete sent.
+      { data: [{ id: JOB }], error: null },
+      // No jobs, but nothing deleted (not the user's, or gone).
+      { data: [], error: null },
+      { data: [], error: null },
+      // A job claimed between the check and the delete.
+      { data: [], error: null },
+      {
+        data: null,
+        error: {
+          code: "23503",
+          message: 'update or delete on table "media_shots" violates foreign key constraint "media_jobs_shot_owner_fk" on table "media_jobs"',
+        },
+      },
+      // Any other failure throws.
+      { data: [], error: null },
+      { data: null, error: { code: "08006", message: "down" } },
+      { data: null, error: { code: "08006", message: "down" } },
+    );
+
+    await expect(repo.removeShot(USER, SHOT)).resolves.toBe("removed");
+    const jobs = db.queries.filter((query) => query.table === "media_jobs").at(-1)?.calls ?? [];
+    expect(has(jobs, "eq", "user_id", USER)).toBe(true);
+    expect(has(jobs, "eq", "shot_id", SHOT)).toBe(true);
+    // Any job counts, whatever its status.
+    expect(jobs.some((call) => call.method === "in" || (call.method === "eq" && call.args[0] === "status"))).toBe(false);
+    expect(jobs.some((call) => call.method === "abortSignal")).toBe(true);
+    const shots = db.last("media_shots");
+    expect(has(shots, "delete")).toBe(true);
+    expect(has(shots, "eq", "user_id", USER)).toBe(true);
+    expect(has(shots, "eq", "id", SHOT)).toBe(true);
+
+    const before = db.queries.filter((query) => query.table === "media_shots").length;
+    await expect(repo.removeShot(USER, SHOT)).resolves.toBe("in_use");
+    expect(db.queries.filter((query) => query.table === "media_shots")).toHaveLength(before);
+
+    await expect(repo.removeShot(USER, SHOT)).resolves.toBe("not_found");
+    await expect(repo.removeShot(USER, SHOT)).resolves.toBe("in_use");
+    await expect(repo.removeShot(USER, SHOT)).rejects.toThrow(/removeShot failed: 08006/);
+    await expect(repo.removeShot(USER, SHOT)).rejects.toThrow(/removeShot failed: 08006/);
   });
 });

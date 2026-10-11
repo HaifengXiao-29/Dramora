@@ -24,9 +24,10 @@ import { getMediaWorkerDeps, handleMediaCallback, runMediaWorker, type MediaWork
  * decides a status, URL or cost, so duplicate or replayed callbacks do no
  * more than an extra status read.
  *
- *   404  the provider isn't the wired video provider (P1.1 wires none, so
- *        every provider is unknown)
- *   503  its callback secret isn't configured, or the worker can't run
+ *   404  the provider isn't the wired video provider (`kling` once
+ *        KLING_API_KEY and KLING_RESULT_HOSTS wire it)
+ *   503  its callback secret isn't configured (a valid KLING_WEBHOOK_SECRET),
+ *        or the worker can't run
  *   413  body over MEDIA_CALLBACK_MAX_BYTES (refused before verifying)
  *   400  unreadable body, or the signature doesn't verify
  *   200  { ok: true } for every verified callback, whether or not a job

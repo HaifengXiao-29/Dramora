@@ -62,6 +62,7 @@ describe("consumeRateLimit", () => {
       callbackPerClient: "callback_per_client",
       sessionRefreshPerClient: "session_refresh_per_client",
       resetPerEmail: "reset_per_email",
+      mediaRefreshKicks: "media_refresh_kicks",
     });
     // Distinct limits never share a bucket.
     expect(new Set(Object.values(buckets)).size).toBe(Object.keys(RATE_LIMITS).length);
@@ -73,6 +74,13 @@ describe("consumeRateLimit", () => {
     mocks.rpc.mockRejectedValueOnce(new Error("network"));
     expect(await consumeRateLimit("signupPerClient", "c:abc")).toBe(true);
     expect(logger.error).toHaveBeenCalledWith("rate_limit.unavailable", expect.objectContaining({ limit: "signupPerClient" }));
+  });
+});
+
+describe("media refresh kicks", () => {
+  it("allow the page's polling about one worker run every 15 s per user (lib/media/actions.ts refreshMediaAction)", () => {
+    expect(RATE_LIMITS.mediaRefreshKicks).toEqual({ limit: 4, windowSeconds: 60 });
+    expect(RATE_LIMITS.mediaRefreshKicks.windowSeconds / RATE_LIMITS.mediaRefreshKicks.limit).toBe(15);
   });
 });
 

@@ -63,6 +63,11 @@ function signingKey(secret: string): Buffer | null {
   return key.length >= MIN_KEY_BYTES && key.length <= MAX_KEY_BYTES ? key : null;
 }
 
+/** Whether a configured secret is a usable signing key (what verifyStandardWebhook would accept). Never logs it. */
+export function isUsableWebhookSecret(secret: string): boolean {
+  return typeof secret === "string" && signingKey(secret) !== null;
+}
+
 /** The v1 signatures of the header (other versions are ignored), decoded; null when there are too many. */
 function v1Signatures(header: string): Buffer[] | null {
   const entries = header.trim().split(/\s+/).filter(Boolean);
@@ -132,21 +137,33 @@ const jobId = z.guid().transform((value) => value.toLowerCase());
 
 const optional = <T extends z.ZodType>(schema: T) => schema.optional().catch(undefined);
 
-/** The task fields, wherever the provider's payload shape puts them (tolerant: unknown fields are ignored). */
+/** The legacy task fields, wherever a payload shape puts them (tolerant: unknown fields are ignored). */
 const taskShape = z.object({
   task_id: optional(taskId),
   external_task_id: optional(jobId),
   task_info: optional(z.object({ external_task_id: optional(jobId) })),
 });
 
-/** Current shape: { …, data: { task_id, task_info: { external_task_id } } }; legacy: the task fields at the top level. */
-const callbackShape = taskShape.extend({ data: optional(taskShape) });
+/**
+ * Kling's callback shapes (callbacks page, read 2026-10-11):
+ *   new API: the task object itself — { id, status, external_id, outputs, … }
+ *            (`id` is Kling's task id, `external_id` our job id; the test
+ *            callback has no external_id);
+ *   legacy:  { task_id, task_status, task_info: { external_task_id }, … };
+ * and, as P1.1 assumed, the legacy fields inside a `data` wrapper.
+ */
+const callbackShape = taskShape.extend({
+  id: optional(taskId),
+  external_id: optional(jobId),
+  data: optional(taskShape),
+});
 
 /**
  * The ids a callback names, for waking the job: only `{ jobId?, taskId? }`,
  * never a status, URL or anything else from the body (the worker reads the
- * task from the provider). Tolerant of the provider's current and legacy
- * payload shapes; anything unparseable or oversized is `{}`.
+ * task from the provider). Tolerant of the provider's new and legacy payload
+ * shapes (the new shape's fields win when both appear); anything
+ * unparseable or oversized is `{}`.
  */
 export function parseCallbackHint(body: string | unknown): { jobId?: string; taskId?: string } {
   let data: unknown = body;
@@ -162,11 +179,12 @@ export function parseCallbackHint(body: string | unknown): { jobId?: string; tas
   if (!parsed.success) return {};
   const value = parsed.data;
   const resolvedJobId =
+    value.external_id ??
     value.data?.task_info?.external_task_id ??
     value.data?.external_task_id ??
     value.task_info?.external_task_id ??
     value.external_task_id;
-  const resolvedTaskId = value.data?.task_id ?? value.task_id;
+  const resolvedTaskId = value.id ?? value.data?.task_id ?? value.task_id;
   return {
     ...(resolvedJobId ? { jobId: resolvedJobId } : {}),
     ...(resolvedTaskId ? { taskId: resolvedTaskId } : {}),

@@ -43,7 +43,7 @@ const EMAIL = /[^\s@<>()[\]",;:]+@[^\s@<>()[\]",;:]+\.[a-z]{2,}/gi;
 // Key-shaped secrets that SDK or driver messages could echo back.
 const SECRETS = [
   /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]+/g, // Stripe keys
-  /\bwhsec_[A-Za-z0-9]+/g, // Stripe webhook secrets
+  /\bwhsec_[A-Za-z0-9+/=]+/g, // Standard Webhooks secrets (Stripe; Kling's are standard base64: + / =)
   /\bsk-ant-[A-Za-z0-9_-]+/g, // Anthropic keys
   /\bsb_(?:secret|publishable)_[A-Za-z0-9_-]+/g, // Supabase keys
   /AIza[0-9A-Za-z_-]{35}/g, // Google API keys (Gemini), even glued to other text

@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
- * The character reference server actions (lib/media/actions.ts): the user
- * comes from the session (never input), inputs are validated before the
- * service is called, media refusals show their own message and anything
- * else a generic one (logged, never leaked), the page is revalidated, a new
- * start kicks the worker after the response (never throwing into it), and
- * analytics skip replays and refusals that started nothing.
+ * The media server actions (lib/media/actions.ts) — character references
+ * (P1.2) and shots, keyframes, clips and takes (P1.3): the user comes from
+ * the session (never input), inputs are validated before the service is
+ * called, media refusals show their own message and anything else a generic
+ * one (logged, never leaked), the page is revalidated, a new start kicks the
+ * worker after the response (never throwing into it), analytics skip replays
+ * and refusals that started nothing, and the polling's refresh kicks the
+ * worker only for a user with a running job, rate-limited.
  */
 
 const USER = "3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b";
@@ -16,6 +18,9 @@ const CHARACTER = "6d4b2c3e-8f9a-4b0c-9d2e-3f4a5b6c7d8e";
 const ASSET = "7e5c3d4f-9a0b-4c1d-8e3f-4a5b6c7d8e9f";
 const JOB = "8f6d4e5a-0b1c-4d2e-9f4a-5b6c7d8e9fa0";
 const REQUEST = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+const SHOT = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e";
+const VERSION = "4d5e6f7a-8b9c-4d0e-8f1a-2b3c4d5e6f7a";
+const EPISODE_PAGES = "/dashboard/stories/[id]/episodes/[number]";
 
 const mocks = vi.hoisted(() => ({
   getAuthContext: vi.fn(),
@@ -30,7 +35,15 @@ const mocks = vi.hoisted(() => ({
     approveReference: vi.fn(),
     clearReference: vi.fn(),
     cancelJob: vi.fn(),
+    createShot: vi.fn(),
+    updateShot: vi.fn(),
+    removeShot: vi.fn(),
+    approveKeyframe: vi.fn(),
+    selectTake: vi.fn(),
   },
+  hasActiveMediaJob: vi.fn(),
+  consumeRateLimit: vi.fn(),
+  getMediaConfig: vi.fn(),
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
@@ -42,14 +55,30 @@ vi.mock("@/lib/analytics", () => ({ track: mocks.track }));
 vi.mock("@/lib/logger", () => ({ logger: mocks.logger }));
 vi.mock("@/lib/media/service", () => ({ getMediaService: () => mocks.service }));
 vi.mock("@/lib/media/worker", () => ({ getMediaWorkerDeps: mocks.getMediaWorkerDeps, runMediaWorker: mocks.runMediaWorker }));
+vi.mock("@/lib/db/media", () => ({ hasActiveMediaJob: mocks.hasActiveMediaJob }));
+vi.mock("@/lib/media/config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/media/config")>()),
+  getMediaConfig: mocks.getMediaConfig,
+}));
+vi.mock("@/lib/rate-limit", () => ({ consumeRateLimit: mocks.consumeRateLimit, userSubject: (id: string) => `u:${id}` }));
 
 import {
+  approveKeyframeAction,
   approveReferenceAction,
   cancelMediaJobAction,
   clearReferenceAction,
+  createShotAction,
+  refreshMediaAction,
+  removeShotAction,
   saveCharacterProfileAction,
+  selectTakeAction,
   startCharacterReferenceAction,
+  startClipAction,
+  startKeyframeAction,
+  updateShotAction,
+  type CreateShotState,
   type SaveCharacterProfileState,
+  type UpdateShotState,
 } from "@/lib/media/actions";
 import { ERROR_MESSAGES } from "@/lib/errors";
 import { MEDIA_TIMINGS } from "@/lib/media/config";
@@ -106,6 +135,29 @@ const outcome = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
+function shotRow(extra: Record<string, unknown> = {}) {
+  return {
+    id: SHOT,
+    user_id: USER,
+    story_id: STORY,
+    episode_id: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+    episode_version_id: VERSION,
+    scene_number: 2,
+    position: 0,
+    prompt: "Handheld close-up on the ledger",
+    duration_seconds: 5,
+    audio_mode: "native",
+    aspect: "9:16",
+    resolution: "720p",
+    keyframe_asset_id: null,
+    selected_take_asset_id: null,
+    revision: 4,
+    created_at: "2026-10-11T10:00:00.000Z",
+    updated_at: "2026-10-11T10:00:00.000Z",
+    ...extra,
+  };
+}
+
 /** The after() callbacks the actions scheduled. */
 const scheduled = () => mocks.after.mock.calls.map(([callback]) => callback as () => Promise<void>);
 
@@ -120,6 +172,14 @@ beforeEach(() => {
   mocks.service.approveReference.mockResolvedValue({ character: character({ approved_asset_id: ASSET }), changed: true });
   mocks.service.clearReference.mockResolvedValue(character());
   mocks.service.cancelJob.mockResolvedValue(outcome({ status: "cancelled" }));
+  mocks.service.createShot.mockResolvedValue(shotRow());
+  mocks.service.updateShot.mockResolvedValue(shotRow({ revision: 5, prompt: "Close on the ledger", duration_seconds: 8, audio_mode: "off" }));
+  mocks.service.removeShot.mockResolvedValue(undefined);
+  mocks.service.approveKeyframe.mockResolvedValue({ shot: shotRow({ keyframe_asset_id: ASSET }), changed: true });
+  mocks.service.selectTake.mockResolvedValue({ shot: shotRow({ selected_take_asset_id: ASSET }), changed: true });
+  mocks.hasActiveMediaJob.mockResolvedValue(true);
+  mocks.consumeRateLimit.mockResolvedValue(true);
+  mocks.getMediaConfig.mockReturnValue({ enabled: true });
 });
 
 afterEach(() => {
@@ -501,5 +561,499 @@ describe("cancelMediaJobAction", () => {
     expect(mocks.logger.error).toHaveBeenCalledWith("media.cancel_job_action_failed", expect.anything());
     mocks.getAuthContext.mockResolvedValue(null);
     expect(await cancelMediaJobAction({ jobId: JOB })).toMatchObject({ message: MEDIA_ERROR_MESSAGES.UNAUTHORIZED });
+  });
+});
+
+// ---------------------------------------------------------------- shots (P1.3)
+
+const idleShot: CreateShotState = { status: "idle" };
+const idleUpdate: UpdateShotState = { status: "idle" };
+
+function shotForm(fields: Record<string, string | string[]> = {}) {
+  const data = new FormData();
+  const values: Record<string, string | string[]> = {
+    episodeVersionId: VERSION,
+    sceneNumber: "2",
+    prompt: "Handheld close-up on the ledger",
+    durationSeconds: "5",
+    audioMode: "native",
+    characterIds: [CHARACTER],
+    ...fields,
+  };
+  for (const [key, value] of Object.entries(values)) {
+    for (const item of Array.isArray(value) ? value : [value]) data.append(key, item);
+  }
+  return data;
+}
+
+function directionForm(fields: Record<string, string> = {}) {
+  const data = new FormData();
+  const values = {
+    shotId: SHOT,
+    shotRevision: "4",
+    prompt: "Close on the ledger",
+    durationSeconds: "8",
+    audioMode: "off",
+    ...fields,
+  };
+  for (const [key, value] of Object.entries(values)) data.set(key, value);
+  return data;
+}
+
+describe("createShotAction", () => {
+  it("refuses a signed-out request before anything else", async () => {
+    mocks.getAuthContext.mockResolvedValue(null);
+    expect(await createShotAction(idleShot, shotForm())).toEqual({ status: "error", message: MEDIA_ERROR_MESSAGES.UNAUTHORIZED });
+    expect(mocks.service.createShot).not.toHaveBeenCalled();
+  });
+
+  it("adds the validated shot as the session's user, revalidates the episode pages and records nothing", async () => {
+    const form = shotForm({
+      episodeVersionId: VERSION.toUpperCase(),
+      prompt: "  Handheld close-up\r\non the ledger  ",
+      characterIds: [CHARACTER.toUpperCase(), ASSET],
+      userId: OTHER_USER,
+      cost: "1",
+    });
+    const state = await createShotAction(idleShot, form);
+
+    expect(mocks.service.createShot).toHaveBeenCalledTimes(1);
+    expect(mocks.service.createShot).toHaveBeenCalledWith(USER, {
+      episodeVersionId: VERSION,
+      sceneNumber: 2,
+      prompt: "Handheld close-up\non the ledger",
+      durationSeconds: 5,
+      audioMode: "native",
+      characterIds: [CHARACTER, ASSET],
+    });
+    expect(state).toEqual({
+      status: "success",
+      message: "Shot added. Generate its keyframe next.",
+      created: { shotId: SHOT, sceneNumber: 2 },
+    });
+    expect(JSON.stringify(state)).not.toContain(USER);
+    expect(mocks.revalidatePath).toHaveBeenCalledWith(EPISODE_PAGES, "page");
+    expect(mocks.track).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+
+  it("adds a scene-only shot (no characters)", async () => {
+    const data = shotForm();
+    data.delete("characterIds");
+    await createShotAction(idleShot, data);
+    expect(mocks.service.createShot.mock.calls[0][1]).toMatchObject({ characterIds: [] });
+  });
+
+  it.each([
+    ["an empty prompt", { prompt: "   " }, "prompt", "Write the prompt."],
+    ["a prompt over its limit", { prompt: "x".repeat(2001) }, "prompt", "Keep the prompt under 2,000 characters."],
+    ["a clip length the tool doesn't offer", { durationSeconds: "6" }, "durationSeconds", "Choose a clip length."],
+    ["an unknown sound setting", { audioMode: "loud" }, "audioMode", "Choose whether the clip has sound."],
+    ["a scene out of range", { sceneNumber: "13" }, "sceneNumber", "Choose a scene."],
+    ["four characters", { characterIds: [CHARACTER, ASSET, JOB, REQUEST] }, "characterIds", "Choose at most 3 characters."],
+    ["a character twice", { characterIds: [CHARACTER, CHARACTER] }, "characterIds", "Choose each character once."],
+    ["a bad character id", { characterIds: ["nope"] }, "characterIds", "Character not found."],
+  ])("returns a field error for %s, keeping what was typed, without saving", async (_label, fields, field, message) => {
+    const state = await createShotAction(idleShot, shotForm(fields));
+    expect(state.status).toBe("error");
+    expect(state.fieldErrors?.[field as keyof NonNullable<CreateShotState["fieldErrors"]>]?.[0]).toBe(message);
+    expect(state.values?.sceneNumber).toBe("sceneNumber" in fields ? fields.sceneNumber : "2");
+    expect(mocks.service.createShot).not.toHaveBeenCalled();
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("lifts a bad script version id (a hidden field) to the form message", async () => {
+    const state = await createShotAction(idleShot, shotForm({ episodeVersionId: "not-a-version" }));
+    expect(state).toMatchObject({ status: "error", message: "Script version not found." });
+    expect(mocks.service.createShot).not.toHaveBeenCalled();
+  });
+
+  it.each<[MediaErrorCode, boolean]>([
+    ["EPISODE_VERSION_NOT_FOUND", false],
+    ["EPISODE_VERSION_NOT_ELIGIBLE", false],
+    ["SCENE_NOT_FOUND", false],
+    ["CHARACTER_NOT_FOUND", false],
+    ["TOO_MANY_CHARACTERS", false],
+    ["SHOT_LIMIT", false],
+    ["NO_MEDIA_ACCESS", false],
+    ["MEDIA_UNAVAILABLE", false],
+    ["SAVE_FAILED", true],
+  ])("shows the media message for %s (retryable: %s), keeping the values, without revalidating", async (code, retryable) => {
+    mocks.service.createShot.mockRejectedValue(new MediaError(code));
+    const state = await createShotAction(idleShot, shotForm());
+    expect(state).toMatchObject({ status: "error", message: MEDIA_ERROR_MESSAGES[code], retryable });
+    expect(state.values?.prompt).toBe("Handheld close-up on the ledger");
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
+    expect(mocks.logger.error).not.toHaveBeenCalled();
+  });
+
+  it("logs an unexpected error and shows the generic message, never the error's own", async () => {
+    mocks.service.createShot.mockRejectedValue(new Error("duplicate key value violates media_shots_pkey"));
+    const state = await createShotAction(idleShot, shotForm());
+    expect(state).toMatchObject({ status: "error", message: MEDIA_ERROR_MESSAGES.SAVE_FAILED, retryable: true });
+    expect(JSON.stringify(state)).not.toContain("media_shots_pkey");
+    expect(mocks.logger.error).toHaveBeenCalledWith("media.create_shot_action_failed", expect.objectContaining({ userId: USER }));
+  });
+});
+
+describe("updateShotAction", () => {
+  it("refuses a signed-out request before anything else", async () => {
+    mocks.getAuthContext.mockResolvedValue(null);
+    expect(await updateShotAction(idleUpdate, directionForm())).toEqual({ status: "error", message: MEDIA_ERROR_MESSAGES.UNAUTHORIZED });
+    expect(mocks.service.updateShot).not.toHaveBeenCalled();
+  });
+
+  it("saves the direction as the session's user, with the revision the page showed, and returns what was saved", async () => {
+    const state = await updateShotAction(idleUpdate, directionForm({ shotId: SHOT.toUpperCase(), prompt: " Close on the ledger\r\n" }));
+    expect(mocks.service.updateShot).toHaveBeenCalledWith(USER, {
+      shotId: SHOT,
+      shotRevision: 4,
+      prompt: "Close on the ledger",
+      durationSeconds: 8,
+      audioMode: "off",
+    });
+    expect(state).toEqual({
+      status: "success",
+      message: "Direction saved.",
+      saved: { shotId: SHOT, revision: 5, prompt: "Close on the ledger", durationSeconds: 8, audioMode: "off" },
+    });
+    expect(JSON.stringify(state)).not.toContain(USER);
+    expect(mocks.revalidatePath).toHaveBeenCalledWith(EPISODE_PAGES, "page");
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["shotRevision", "0", RELOAD],
+    ["shotRevision", "abc", RELOAD],
+    ["shotRevision", "", RELOAD],
+    ["shotId", "nope", "Shot not found."],
+  ])("lifts a bad hidden field (%s = %j) to the form message", async (field, value, message) => {
+    const state = await updateShotAction(idleUpdate, directionForm({ [field]: value }));
+    expect(state).toMatchObject({ status: "error", message });
+    expect(mocks.service.updateShot).not.toHaveBeenCalled();
+  });
+
+  it("returns field errors for the direction without saving", async () => {
+    const state = await updateShotAction(idleUpdate, directionForm({ prompt: "", durationSeconds: "10" }));
+    expect(state.fieldErrors?.prompt?.[0]).toBe("Write the prompt.");
+    expect(state.fieldErrors?.durationSeconds?.[0]).toBe("Choose a clip length.");
+    expect(mocks.service.updateShot).not.toHaveBeenCalled();
+  });
+
+  it.each<[MediaErrorCode, boolean]>([
+    ["SHOT_CHANGED", false],
+    ["SHOT_NOT_FOUND", false],
+    ["NO_MEDIA_ACCESS", false],
+    ["SAVE_FAILED", true],
+  ])("shows %s (retryable: %s), keeping the edits, without revalidating", async (code, retryable) => {
+    mocks.service.updateShot.mockRejectedValue(new MediaError(code));
+    const state = await updateShotAction(idleUpdate, directionForm());
+    expect(state).toMatchObject({ status: "error", message: MEDIA_ERROR_MESSAGES[code], retryable });
+    expect(state.values?.prompt).toBe("Close on the ledger");
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("logs an unexpected error and shows the generic message", async () => {
+    mocks.service.updateShot.mockRejectedValue(new Error("statement timeout on media_shots"));
+    const state = await updateShotAction(idleUpdate, directionForm());
+    expect(state).toMatchObject({ message: MEDIA_ERROR_MESSAGES.SAVE_FAILED, retryable: true });
+    expect(JSON.stringify(state)).not.toContain("statement timeout");
+    expect(mocks.logger.error).toHaveBeenCalledWith("media.update_shot_action_failed", expect.objectContaining({ userId: USER }));
+  });
+});
+
+describe("removeShotAction", () => {
+  it("removes as the session's user and revalidates the episode pages", async () => {
+    expect(await removeShotAction({ shotId: SHOT.toUpperCase(), userId: OTHER_USER } as Parameters<typeof removeShotAction>[0])).toEqual({
+      status: "ok",
+      message: "Shot removed.",
+    });
+    expect(mocks.service.removeShot).toHaveBeenCalledWith(USER, SHOT);
+    expect(mocks.revalidatePath).toHaveBeenCalledWith(EPISODE_PAGES, "page");
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+
+  it("explains a shot that already has generations, and doesn't revalidate", async () => {
+    mocks.service.removeShot.mockRejectedValue(new MediaError("SHOT_IN_USE"));
+    expect(await removeShotAction({ shotId: SHOT })).toEqual({ status: "error", message: MEDIA_ERROR_MESSAGES.SHOT_IN_USE, retryable: false });
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("validates, hides unexpected errors and refuses signed-out requests", async () => {
+    expect(await removeShotAction({ shotId: "x" })).toMatchObject({ status: "error", message: "Shot not found." });
+    expect(mocks.service.removeShot).not.toHaveBeenCalled();
+    mocks.service.removeShot.mockRejectedValueOnce(new Error("fk violation"));
+    expect(await removeShotAction({ shotId: SHOT })).toMatchObject({ message: MEDIA_ERROR_MESSAGES.SAVE_FAILED, retryable: true });
+    expect(mocks.logger.error).toHaveBeenCalledWith("media.remove_shot_action_failed", expect.anything());
+    mocks.getAuthContext.mockResolvedValue(null);
+    expect(await removeShotAction({ shotId: SHOT })).toMatchObject({ message: MEDIA_ERROR_MESSAGES.UNAUTHORIZED });
+  });
+});
+
+/** Every shot start refusal that started nothing (lib/media/actions.ts MEDIA_START_PRE_CLAIM). */
+const SHOT_PRE_CLAIM: MediaErrorCode[] = [
+  "UNAUTHORIZED",
+  "NO_MEDIA_ACCESS",
+  "NO_VIDEO_ACCESS",
+  "MEDIA_UNAVAILABLE",
+  "SHOT_NOT_FOUND",
+  "SHOT_CHANGED",
+  "REFERENCE_REQUIRED",
+  "KEYFRAME_REQUIRED",
+  "GENERATION_IN_PROGRESS",
+  "REGENERATION_LIMIT",
+  "RUNNING_LIMIT",
+  "FAILURE_LIMIT",
+  "ATTEMPT_LIMIT",
+  "SPEND_LIMIT",
+];
+
+describe.each([
+  {
+    name: "startKeyframeAction",
+    action: startKeyframeAction,
+    kind: "keyframe" as const,
+    log: "media.start_keyframe_action_failed",
+    message: "Generating the keyframe. It appears here when it's ready.",
+  },
+  {
+    name: "startClipAction",
+    action: startClipAction,
+    kind: "video_clip" as const,
+    log: "media.start_clip_action_failed",
+    message: "The clip is on its way. Clips take several minutes; it appears here when it's ready.",
+  },
+])("$name", ({ action, kind, log, message }) => {
+  const startShot = (extra: Record<string, unknown> = {}) =>
+    action({ requestId: REQUEST, shotId: SHOT, shotRevision: 4, ...extra } as Parameters<typeof action>[0]);
+
+  beforeEach(() => {
+    mocks.service.startJob.mockResolvedValue(outcome({ kind }));
+  });
+
+  it("refuses a signed-out request before anything else", async () => {
+    mocks.getAuthContext.mockResolvedValue(null);
+    expect(await startShot()).toEqual({ status: "error", message: MEDIA_ERROR_MESSAGES.UNAUTHORIZED, retryable: false });
+    expect(mocks.service.startJob).not.toHaveBeenCalled();
+  });
+
+  it("starts the shot's job as the session's user, with the revision the page showed (never a kind, cost or user from input)", async () => {
+    const result = await startShot({ shotId: SHOT.toUpperCase(), userId: OTHER_USER, kind: "character_reference", cost: 1 });
+    expect(result).toEqual({ status: "ok", message });
+    expect(mocks.service.startJob).toHaveBeenCalledWith(USER, { kind, subjectId: SHOT, requestId: REQUEST, shotRevision: 4 });
+    expect(mocks.track).toHaveBeenCalledTimes(1);
+    expect(mocks.track).toHaveBeenCalledWith("media_job_started", { userId: USER, properties: { kind } });
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/dashboard", "layout");
+    expect(mocks.after).toHaveBeenCalledTimes(1);
+    await scheduled()[0]();
+    expect(mocks.runMediaWorker).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a missing revision", { shotRevision: undefined }, RELOAD],
+    ["revision 0", { shotRevision: 0 }, RELOAD],
+    ["a fractional revision", { shotRevision: 2.5 }, RELOAD],
+    ["a bad request id", { requestId: "nope" }, RELOAD],
+    ["a bad shot id", { shotId: "nope" }, "Shot not found."],
+  ])("refuses %s without calling the service", async (_label, extra, text) => {
+    expect(await startShot(extra)).toEqual({ status: "error", message: text, retryable: false });
+    expect(mocks.service.startJob).not.toHaveBeenCalled();
+    expect(mocks.track).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+
+  it.each(SHOT_PRE_CLAIM)("records nothing for %s (refused before anything started) and shows its message", async (code) => {
+    mocks.service.startJob.mockRejectedValue(new MediaError(code));
+    expect(await startShot()).toEqual({ status: "error", message: MEDIA_ERROR_MESSAGES[code], retryable: false });
+    expect(mocks.track).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/dashboard", "layout");
+  });
+
+  it.each<[MediaErrorCode, boolean]>([
+    ["INSUFFICIENT_CREDITS", false],
+    ["START_FAILED", true],
+  ])("records %s as a failed start of this kind", async (code, retryable) => {
+    mocks.service.startJob.mockRejectedValue(new MediaError(code));
+    expect(await startShot()).toEqual({ status: "error", message: MEDIA_ERROR_MESSAGES[code], retryable });
+    expect(mocks.track).toHaveBeenCalledWith("media_job_start_failed", { userId: USER, properties: { kind, reason: code } });
+  });
+
+  it("records an unexpected error as INTERNAL of this kind, logs it and shows the generic message only", async () => {
+    mocks.service.startJob.mockRejectedValue(new Error("kling said: secret-key-123"));
+    const result = await startShot();
+    expect(result).toEqual({ status: "error", message: MEDIA_ERROR_MESSAGES.START_FAILED, retryable: true });
+    expect(JSON.stringify(result)).not.toContain("secret-key");
+    expect(mocks.track).toHaveBeenCalledWith("media_job_start_failed", { userId: USER, properties: { kind, reason: "INTERNAL" } });
+    expect(mocks.logger.error).toHaveBeenCalledWith(log, expect.objectContaining({ userId: USER }));
+  });
+
+  it("neither records nor kicks again for a replayed request", async () => {
+    mocks.service.startJob.mockResolvedValue(outcome({ kind, replayed: true, status: "provider_processing" }));
+    expect(await startShot()).toEqual({ status: "ok", message: "This generation was already started. Its status is shown below." });
+    expect(mocks.track).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+});
+
+describe.each([
+  {
+    name: "approveKeyframeAction",
+    action: approveKeyframeAction,
+    service: () => mocks.service.approveKeyframe,
+    event: "media_keyframe_approved",
+    set: "Keyframe approved: this shot's clips start from it.",
+    cleared: "This shot has no approved keyframe now.",
+    refusal: "KEYFRAME_NOT_APPROVABLE" as MediaErrorCode,
+    badAsset: "Image not found.",
+    log: "media.approve_keyframe_action_failed",
+  },
+  {
+    name: "selectTakeAction",
+    action: selectTakeAction,
+    service: () => mocks.service.selectTake,
+    event: "media_take_selected",
+    set: "Take selected.",
+    cleared: "This shot has no selected take now.",
+    refusal: "TAKE_NOT_SELECTABLE" as MediaErrorCode,
+    badAsset: "Clip not found.",
+    log: "media.select_take_action_failed",
+  },
+])("$name", ({ action, service, event, set, cleared, refusal, badAsset, log }) => {
+  it("points the shot at the asset as the session's user, records it once and revalidates the episode pages", async () => {
+    const result = await action({ shotId: SHOT, assetId: ASSET.toUpperCase(), userId: OTHER_USER } as Parameters<typeof action>[0]);
+    expect(result).toEqual({ status: "ok", message: set });
+    expect(service()).toHaveBeenCalledWith(USER, SHOT, ASSET);
+    expect(mocks.track).toHaveBeenCalledTimes(1);
+    expect(mocks.track).toHaveBeenCalledWith(event, { userId: USER });
+    expect(mocks.revalidatePath).toHaveBeenCalledWith(EPISODE_PAGES, "page");
+  });
+
+  it("records nothing for a no-op (it already pointed there: another tab, a double submit)", async () => {
+    service().mockResolvedValue({ shot: shotRow(), changed: false });
+    expect(await action({ shotId: SHOT, assetId: ASSET })).toEqual({ status: "ok", message: set });
+    expect(mocks.track).not.toHaveBeenCalled();
+    expect(mocks.revalidatePath).toHaveBeenCalledWith(EPISODE_PAGES, "page");
+  });
+
+  it("clears with null (or an empty field), recording nothing", async () => {
+    expect(await action({ shotId: SHOT, assetId: null })).toEqual({ status: "ok", message: cleared });
+    expect(await action({ shotId: SHOT, assetId: "" })).toEqual({ status: "ok", message: cleared });
+    expect(service().mock.calls).toEqual([
+      [USER, SHOT, null],
+      [USER, SHOT, null],
+    ]);
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+
+  it("never treats a missing asset as a clear, and validates ids", async () => {
+    expect(await action({ shotId: SHOT } as Parameters<typeof action>[0])).toEqual({ status: "error", message: badAsset, retryable: false });
+    expect(await action({ shotId: SHOT, assetId: "nope" })).toMatchObject({ message: badAsset });
+    expect(await action({ shotId: "nope", assetId: ASSET })).toMatchObject({ message: "Shot not found." });
+    expect(service()).not.toHaveBeenCalled();
+  });
+
+  it.each<MediaErrorCode>([refusal, "SHOT_NOT_FOUND", "NO_MEDIA_ACCESS", "MEDIA_UNAVAILABLE"])(
+    "shows %s, records nothing and doesn't revalidate",
+    async (code) => {
+      service().mockRejectedValue(new MediaError(code));
+      expect(await action({ shotId: SHOT, assetId: ASSET })).toEqual({ status: "error", message: MEDIA_ERROR_MESSAGES[code], retryable: false });
+      expect(mocks.track).not.toHaveBeenCalled();
+      expect(mocks.revalidatePath).not.toHaveBeenCalled();
+    },
+  );
+
+  it("logs an unexpected error, shows the generic save message and refuses signed-out requests", async () => {
+    service().mockRejectedValueOnce(new Error("pg: deadlock"));
+    expect(await action({ shotId: SHOT, assetId: ASSET })).toEqual({ status: "error", message: MEDIA_ERROR_MESSAGES.SAVE_FAILED, retryable: true });
+    expect(mocks.logger.error).toHaveBeenCalledWith(log, expect.anything());
+    mocks.getAuthContext.mockResolvedValue(null);
+    expect(await action({ shotId: SHOT, assetId: ASSET })).toMatchObject({ message: MEDIA_ERROR_MESSAGES.UNAUTHORIZED });
+  });
+});
+
+describe("cancelMediaJobAction for a shot's job", () => {
+  it("cancels a keyframe or clip job by its id only (the service decides whether it was sent)", async () => {
+    mocks.service.cancelJob.mockResolvedValue(outcome({ kind: "video_clip", status: "cancelled" }));
+    expect(await cancelMediaJobAction({ jobId: JOB })).toMatchObject({ status: "ok" });
+    expect(mocks.service.cancelJob).toHaveBeenCalledWith(USER, JOB);
+    mocks.service.cancelJob.mockRejectedValue(new MediaError("NOT_CANCELLABLE"));
+    expect(await cancelMediaJobAction({ jobId: JOB })).toEqual({
+      status: "error",
+      message: MEDIA_ERROR_MESSAGES.NOT_CANCELLABLE,
+      retryable: false,
+    });
+  });
+});
+
+describe("refreshMediaAction", () => {
+  it("does nothing for a signed-out request: no read, no limiter, no worker", async () => {
+    mocks.getAuthContext.mockResolvedValue(null);
+    expect(await refreshMediaAction()).toEqual({ kicked: false });
+    expect(mocks.hasActiveMediaJob).not.toHaveBeenCalled();
+    expect(mocks.consumeRateLimit).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+
+  it("doesn't kick (or read anything) while media is off: like the cron tick, queued jobs wait until it is back on", async () => {
+    mocks.getMediaConfig.mockReturnValue({ enabled: false, reason: "disabled" });
+    expect(await refreshMediaAction()).toEqual({ kicked: false });
+    expect(mocks.hasActiveMediaJob).not.toHaveBeenCalled();
+    expect(mocks.consumeRateLimit).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+
+  it("doesn't kick (or use up the limit) when the user has nothing the worker works on", async () => {
+    mocks.hasActiveMediaJob.mockResolvedValue(false);
+    expect(await refreshMediaAction()).toEqual({ kicked: false });
+    expect(mocks.consumeRateLimit).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+
+  it("kicks one worker run after the response for a user with a running job, counted per user", async () => {
+    let now = 2_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    expect(await refreshMediaAction()).toEqual({ kicked: true });
+    expect(mocks.consumeRateLimit).toHaveBeenCalledTimes(1);
+    expect(mocks.consumeRateLimit).toHaveBeenCalledWith("mediaRefreshKicks", `u:${USER}`);
+    expect(mocks.after).toHaveBeenCalledTimes(1);
+
+    now += 1_000;
+    await scheduled()[0]();
+    expect(mocks.runMediaWorker).toHaveBeenCalledTimes(1);
+    const [deps, options] = mocks.runMediaWorker.mock.calls[0];
+    expect(deps).toEqual({ deps: true });
+    expect(options.workerId).toMatch(/^action-[0-9a-f-]{36}$/);
+    expect(options.budgetMs).toBe(MEDIA_TIMINGS.workerBudgetMs - 1_000);
+    expect(options.deadlineMs).toBe(MEDIA_TIMINGS.workerDeadlineMs - 1_000);
+    // It changes nothing itself: no service call, no revalidation, no analytics.
+    for (const method of Object.values(mocks.service)) expect(method).not.toHaveBeenCalled();
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+
+  it("doesn't kick once the user's kicks for the window are used up", async () => {
+    mocks.consumeRateLimit.mockResolvedValue(false);
+    expect(await refreshMediaAction()).toEqual({ kicked: false });
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+
+  it("never throws: a failed read is logged and nothing is kicked", async () => {
+    mocks.hasActiveMediaJob.mockRejectedValue(new Error("permission denied for table media_jobs"));
+    await expect(refreshMediaAction()).resolves.toEqual({ kicked: false });
+    expect(mocks.after).not.toHaveBeenCalled();
+    expect(mocks.logger.error).toHaveBeenCalledWith("media.refresh_action_failed", expect.objectContaining({ userId: USER }));
+  });
+
+  it("never throws from the kick (outside a request scope, or a failing worker)", async () => {
+    mocks.after.mockImplementationOnce(() => {
+      throw new Error("`after` was called outside a request scope.");
+    });
+    expect(await refreshMediaAction()).toEqual({ kicked: true });
+    expect(mocks.logger.error).toHaveBeenCalledWith("media.worker_kick_failed", expect.objectContaining({ userId: USER, source: "refresh" }));
+
+    mocks.runMediaWorker.mockRejectedValue(new Error("boom"));
+    await refreshMediaAction();
+    await expect(scheduled()[1]()).resolves.toBeUndefined();
   });
 });

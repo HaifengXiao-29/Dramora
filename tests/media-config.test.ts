@@ -14,18 +14,27 @@ import {
   VIDEO_DURATIONS,
   VIDEO_RESOLUTION,
 } from "@/lib/config/media";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+
 import { RATE_LIMITS } from "@/lib/config/rate-limits";
 import { logger } from "@/lib/logger";
 import {
   DEFAULT_VIDEO_PROVIDER_SLOTS,
   GEMINI_IMAGE_CONFIG,
+  KLING_CALLBACK_PATH,
+  KLING_CONCURRENCY_MAX,
   MAX_SPEND_CAP_USD,
   MEDIA_TIMINGS,
   NO_MEDIA_PROVIDERS,
   getMediaConfig,
   getMediaImageProviderKind,
   getMediaProviders,
+  getMediaVideoProviderKind,
+  isKlingTermsConfirmed,
+  parseKlingConcurrency,
   parseMediaEnabled,
+  parseResultHosts,
   parseUsdMicros,
 } from "@/lib/media/config";
 import { FakeImageProvider, FakeVideoProvider, fakeMediaProviders, jpegBytes } from "@/tests/support/fake-media";
@@ -38,7 +47,13 @@ const CAPS = {
 };
 /** A dummy Gemini key (never a real one; no test calls the network). */
 const DUMMY_KEY = "test-gemini-key-not-real-0123456789";
-const NAMES = ["MEDIA_ENABLED", ...Object.keys(CAPS), "GEMINI_API_KEY", "MEDIA_DEV_SIMULATED"];
+/** Dummy Kling settings (never real ones; no test calls the network). */
+const KLING_KEY = "test-kling-key-not-real-0123456789";
+const KLING_HOSTS = "results.kling.test-cdn.com, Cdn2.Kling-Results.com";
+/** Kling's documented test secret (callbacks page), not a real one. */
+const KLING_SECRET = "whsec_dGVzdHNlY3JldHRlc3RzZWNyZXR0ZXN0c2VjcmV0MTI=";
+const KLING_NAMES = ["KLING_API_KEY", "KLING_RESULT_HOSTS", "KLING_WEBHOOK_SECRET", "KLING_CONCURRENCY", "KLING_COMMERCIAL_TERMS_CONFIRMED"];
+const NAMES = ["MEDIA_ENABLED", ...Object.keys(CAPS), "GEMINI_API_KEY", "MEDIA_DEV_SIMULATED", ...KLING_NAMES, "NEXT_PUBLIC_APP_URL"];
 
 function setEnv(values: Record<string, string>) {
   for (const name of NAMES) vi.stubEnv(name, values[name] ?? "");
@@ -471,5 +486,320 @@ describe("MEDIA_TIMINGS", () => {
     expect(MEDIA_TIMINGS.saveMaxAttempts).toBe(5);
     expect(longest / 2).toBeGreaterThanOrEqual(30 * 60_000);
     expect(longest).toBeLessThanOrEqual(90 * 60_000);
+  });
+});
+
+describe("the Kling video provider wiring", () => {
+  const KLING = { KLING_API_KEY: KLING_KEY, KLING_RESULT_HOSTS: KLING_HOSTS };
+
+  it("wires the Kling adapter in only with a key AND result hosts, without calling anything", () => {
+    const fetch = vi.fn(async () => {
+      throw new Error("no network in tests");
+    });
+    vi.stubGlobal("fetch", fetch);
+    setEnv({ MEDIA_ENABLED: "true", ...CAPS, ...KLING });
+    expect(getMediaVideoProviderKind()).toBe("kling");
+    expect(getMediaImageProviderKind()).toBe("none");
+    const providers = getMediaProviders();
+    expect(providers.video).toMatchObject({ name: "kling", model: "kling-3.0-omni", priceVersion: "kling-pricing-2026-10-11", supportsSameIdResubmit: false });
+    expect(providers.image).toBeNull();
+    // Normalized: trimmed, lower-cased, de-duplicated.
+    expect(providers.resultHosts).toEqual({ kling: ["results.kling.test-cdn.com", "cdn2.kling-results.com"] });
+    expect(providers.callbackSecrets).toEqual({});
+    expect(Object.isFrozen(providers)).toBe(true);
+    expect(Object.isFrozen(providers.resultHosts.kling)).toBe(true);
+    // Its concurrency slots reach the worker's claim (default 1); video alone is enough for media to be on.
+    expect(getMediaConfig()).toMatchObject({ enabled: true, providerSlots: { kling: DEFAULT_VIDEO_PROVIDER_SLOTS }, providers: { video: { name: "kling" } } });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it("wires Gemini and Kling side by side", () => {
+    setEnv({ MEDIA_ENABLED: "true", ...CAPS, GEMINI_API_KEY: DUMMY_KEY, ...KLING });
+    expect([getMediaImageProviderKind(), getMediaVideoProviderKind()]).toEqual(["gemini", "kling"]);
+    expect(getMediaConfig()).toMatchObject({ enabled: true, providers: { image: { name: "gemini" }, video: { name: "kling" } } });
+  });
+
+  it("fails closed without result hosts: no Kling adapter, logged once by name (no result host is documented, none is guessed)", async () => {
+    vi.resetModules();
+    const fresh = await import("@/lib/media/config");
+    const { logger: freshLogger } = await import("@/lib/logger");
+    setEnv({ MEDIA_ENABLED: "true", ...CAPS, KLING_API_KEY: KLING_KEY });
+    expect(fresh.getMediaVideoProviderKind()).toBe("none");
+    expect(fresh.getMediaProviders()).toBe(fresh.NO_MEDIA_PROVIDERS);
+    expect(fresh.getMediaConfig()).toMatchObject({ enabled: false, reason: "no_provider", providerSlots: {} });
+    vi.stubEnv("KLING_RESULT_HOSTS", " , ,");
+    expect(fresh.getMediaVideoProviderKind()).toBe("none");
+    expect(freshLogger.warn).toHaveBeenCalledTimes(1);
+    expect(freshLogger.warn).toHaveBeenCalledWith("media.config_invalid", { reason: "kling_no_result_hosts", variables: ["KLING_RESULT_HOSTS"] });
+    expect(JSON.stringify(vi.mocked(freshLogger.warn).mock.calls)).not.toContain(KLING_KEY);
+  });
+
+  it.each([
+    "https://results.kling.test-cdn.com",
+    "results.kling.test-cdn.com:443",
+    "results.kling.test-cdn.com/path",
+    "*.kling.test-cdn.com",
+    "localhost",
+    "singlelabelhost",
+    "203.0.113.7",
+    "[2001:db8::1]",
+    "results..kling.com",
+    "-results.kling.com",
+    "results.kling.com.",
+    "results.kling.com, evil host.com",
+    "user@results.kling.com",
+    "results.kling.123",
+  ])("refuses the whole list when an entry isn't a host name: %j", async (hosts) => {
+    vi.resetModules();
+    const fresh = await import("@/lib/media/config");
+    const { logger: freshLogger } = await import("@/lib/logger");
+    setEnv({ MEDIA_ENABLED: "true", ...CAPS, KLING_API_KEY: KLING_KEY, KLING_RESULT_HOSTS: hosts });
+    expect(fresh.getMediaVideoProviderKind()).toBe("none");
+    expect(fresh.getMediaProviders().video).toBeNull();
+    expect(freshLogger.warn).toHaveBeenCalledWith("media.config_invalid", { reason: "invalid_kling_result_hosts", variables: ["KLING_RESULT_HOSTS"] });
+    expect(JSON.stringify(vi.mocked(freshLogger.warn).mock.calls)).not.toContain(hosts);
+  });
+
+  it("parses result hosts strictly but tolerates spacing, case, duplicates and empty entries", () => {
+    expect(parseResultHosts("a.example.com")).toEqual({ hosts: ["a.example.com"] });
+    expect(parseResultHosts(" A.Example.com ,b-1.example.co.uk,, a.example.com ")).toEqual({ hosts: ["a.example.com", "b-1.example.co.uk"] });
+    expect(parseResultHosts(null)).toEqual({ hosts: null, reason: "kling_no_result_hosts" });
+    expect(parseResultHosts(Array.from({ length: 33 }, (_, i) => `h${i}.example.com`).join(","))).toEqual({ hosts: null, reason: "invalid_kling_result_hosts" });
+    expect(parseResultHosts(`${"a".repeat(64)}.example.com`)).toEqual({ hosts: null, reason: "invalid_kling_result_hosts" });
+  });
+
+  it.each([
+    ["too long", "k".repeat(513)],
+    ["with a space inside", "test-kling key-not-real"],
+    ["with a tab inside", "test-kling\tkey-not-real"],
+    ["non-ASCII", "test-kling-ключ"],
+  ])("ignores a key that is %s (no Kling adapter) and warns once, naming the variable only", async (_, key) => {
+    vi.resetModules();
+    const fresh = await import("@/lib/media/config");
+    const { logger: freshLogger } = await import("@/lib/logger");
+    setEnv({ MEDIA_ENABLED: "true", ...CAPS, KLING_API_KEY: key, KLING_RESULT_HOSTS: KLING_HOSTS });
+    expect(fresh.getMediaVideoProviderKind()).toBe("none");
+    expect(fresh.getMediaProviders()).toBe(fresh.NO_MEDIA_PROVIDERS);
+    expect(freshLogger.warn).toHaveBeenCalledTimes(1);
+    expect(freshLogger.warn).toHaveBeenCalledWith("media.config_invalid", { reason: "invalid_kling_key", variables: ["KLING_API_KEY"] });
+    expect(JSON.stringify(vi.mocked(freshLogger.warn).mock.calls)).not.toContain(key);
+  });
+
+  it("does nothing with result hosts or a secret alone (no key: no adapter, no warning)", () => {
+    setEnv({ MEDIA_ENABLED: "true", ...CAPS, KLING_RESULT_HOSTS: KLING_HOSTS, KLING_WEBHOOK_SECRET: KLING_SECRET, KLING_CONCURRENCY: "5" });
+    expect(getMediaVideoProviderKind()).toBe("none");
+    expect(getMediaProviders()).toBe(NO_MEDIA_PROVIDERS);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it("takes KLING_CONCURRENCY (1–20) as the provider's slots; anything else → 1, logged by name", async () => {
+    for (const [value, slots] of [
+      ["5", 5],
+      ["20", 20],
+      ["1", 1],
+      [" 7 ", 7],
+      ["", 1],
+    ] as const) {
+      setEnv({ MEDIA_ENABLED: "true", ...CAPS, ...KLING, KLING_CONCURRENCY: value });
+      expect(getMediaConfig().providerSlots, JSON.stringify(value)).toEqual({ kling: slots });
+    }
+    expect(KLING_CONCURRENCY_MAX).toBe(20);
+    for (const value of ["0", "21", "-1", "2.5", "abc", "1e1", "100"]) expect(parseKlingConcurrency(value), value).toBeNull();
+    vi.resetModules();
+    const fresh = await import("@/lib/media/config");
+    const { logger: freshLogger } = await import("@/lib/logger");
+    setEnv({ MEDIA_ENABLED: "true", ...CAPS, ...KLING, KLING_CONCURRENCY: "21" });
+    expect(fresh.getMediaConfig().providerSlots).toEqual({ kling: 1 });
+    expect(freshLogger.warn).toHaveBeenCalledWith("media.config_invalid", { reason: "invalid_kling_concurrency", variables: ["KLING_CONCURRENCY"] });
+    // Injected providers (the service's deps) keep their own slots.
+    expect(fresh.getMediaConfig({ providers: fakeMediaProviders() }).providerSlots).toEqual({ "fake-video": DEFAULT_VIDEO_PROVIDER_SLOTS });
+  });
+
+  it("sends a callback URL only with a valid KLING_WEBHOOK_SECRET AND a public https app URL; the secret verifies callbacks", async () => {
+    const submit = async () => {
+      const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        void input;
+        void init;
+        return new Response(JSON.stringify({ code: 0, request_id: "r", data: { id: "893605946402811985", status: "submitted" } }), { status: 200 });
+      });
+      vi.stubGlobal("fetch", fetch);
+      const video = getMediaProviders().video!;
+      await video.submit(
+        { jobId: "6f9619ff-8b86-4d01-b42d-00c04fc964ff", prompt: "p", firstFrameUrl: "https://ref.supabase.co/k.png", durationSeconds: 5, audio: "native" },
+        new AbortController().signal,
+      );
+      const [url, init] = fetch.mock.calls[0];
+      expect(url).toBe("https://api-singapore.klingai.com/omni-video/kling-3.0-omni");
+      expect(init?.headers).toMatchObject({ Authorization: `Bearer ${KLING_KEY}` });
+      return JSON.parse(init?.body as string).options as Record<string, unknown>;
+    };
+
+    setEnv({ ...KLING, KLING_WEBHOOK_SECRET: KLING_SECRET, NEXT_PUBLIC_APP_URL: "https://www.dramora-prod.com" });
+    expect(getMediaProviders().callbackSecrets).toEqual({ kling: KLING_SECRET });
+    expect(KLING_CALLBACK_PATH).toBe("/api/media/callback/kling");
+    expect(await submit()).toMatchObject({ callback_url: "https://www.dramora-prod.com/api/media/callback/kling" });
+
+    // No secret: Kling would send unsigned callbacks (refused by the route) — polling only.
+    setEnv({ ...KLING, NEXT_PUBLIC_APP_URL: "https://www.dramora-prod.com" });
+    expect(getMediaProviders().callbackSecrets).toEqual({});
+    expect(await submit()).not.toHaveProperty("callback_url");
+
+    // A secret but no public https origin (local, a preview without a domain): polling only; the secret still verifies.
+    for (const appUrl of ["", "http://localhost:3000", "https://localhost:3000", "http://www.dramora-prod.com", "https://127.0.0.1", "https://app.test"]) {
+      setEnv({ ...KLING, KLING_WEBHOOK_SECRET: KLING_SECRET, NEXT_PUBLIC_APP_URL: appUrl });
+      expect(getMediaProviders().callbackSecrets, appUrl).toEqual({ kling: KLING_SECRET });
+      expect(await submit(), appUrl).not.toHaveProperty("callback_url");
+    }
+  });
+
+  it("ignores a malformed webhook secret (no callbacks at all) and logs it by name only", async () => {
+    for (const secret of ["whsec_", "whsec_c2hvcnQ=", "whsec_not base64!", "dGVzdHNlY3JldHRlc3RzZWNyZXR0ZXN0c2VjcmV0MTI=", "sk_live_whatever"]) {
+      vi.resetModules();
+      const fresh = await import("@/lib/media/config");
+      const { logger: freshLogger } = await import("@/lib/logger");
+      setEnv({ ...KLING, KLING_WEBHOOK_SECRET: secret, NEXT_PUBLIC_APP_URL: "https://www.dramora-prod.com" });
+      expect(fresh.getMediaVideoProviderKind(), secret).toBe("kling");
+      expect(fresh.getMediaProviders().callbackSecrets, secret).toEqual({});
+      expect(freshLogger.warn).toHaveBeenCalledWith("media.config_invalid", { reason: "invalid_kling_webhook_secret", variables: ["KLING_WEBHOOK_SECRET"] });
+      expect(JSON.stringify(vi.mocked(freshLogger.warn).mock.calls)).not.toContain(secret.slice(6) || "never");
+    }
+    vi.resetModules();
+    const fresh = await import("@/lib/media/config");
+    const { logger: freshLogger } = await import("@/lib/logger");
+    setEnv({ ...KLING, KLING_WEBHOOK_SECRET: KLING_SECRET, NEXT_PUBLIC_APP_URL: "http://localhost:3000" });
+    fresh.getMediaProviders();
+    expect(freshLogger.warn).toHaveBeenCalledWith("media.config_invalid", { reason: "kling_callback_url_not_public", variables: ["NEXT_PUBLIC_APP_URL"] });
+    expect(JSON.stringify(vi.mocked(freshLogger.warn).mock.calls)).not.toContain("dGVzdHNlY3JldH");
+  });
+
+  it("rebuilds when any Kling setting changes (memoized per snapshot)", () => {
+    setEnv({ ...KLING });
+    const first = getMediaProviders();
+    expect(getMediaProviders()).toBe(first);
+    for (const [name, value] of [
+      ["KLING_RESULT_HOSTS", "other.example.com"],
+      ["KLING_WEBHOOK_SECRET", KLING_SECRET],
+      ["KLING_CONCURRENCY", "3"],
+      ["NEXT_PUBLIC_APP_URL", "https://www.dramora-prod.com"],
+      ["KLING_API_KEY", `${KLING_KEY}-2`],
+    ]) {
+      const before = getMediaProviders();
+      vi.stubEnv(name, value);
+      expect(getMediaProviders(), name).not.toBe(before);
+    }
+    expect(getMediaProviders().resultHosts).toEqual({ kling: ["other.example.com"] });
+    vi.stubEnv("KLING_API_KEY", "");
+    expect(getMediaProviders()).toBe(NO_MEDIA_PROVIDERS);
+    expect(getMediaVideoProviderKind()).toBe("none");
+  });
+
+  it("never wires Kling when the simulator flag is set but refused (fail closed: no paid fall-through)", async () => {
+    vi.resetModules();
+    const fresh = await import("@/lib/media/config");
+    const { logger: freshLogger } = await import("@/lib/logger");
+    // NODE_ENV is "test" here: the simulators can't run.
+    setEnv({ MEDIA_ENABLED: "true", ...CAPS, ...KLING, GEMINI_API_KEY: DUMMY_KEY, MEDIA_DEV_SIMULATED: "true" });
+    expect([fresh.getMediaImageProviderKind(), fresh.getMediaVideoProviderKind()]).toEqual(["none", "none"]);
+    expect(fresh.getMediaProviders()).toBe(fresh.NO_MEDIA_PROVIDERS);
+    expect(freshLogger.error).toHaveBeenCalledWith("media.config_invalid", {
+      reason: "simulated_outside_dev",
+      variables: expect.arrayContaining(["NODE_ENV"]),
+      geminiKeyIgnored: true,
+      klingKeyIgnored: true,
+    });
+    for (const flag of ["1", "yes", "TRUE!"]) {
+      setEnv({ ...KLING, MEDIA_DEV_SIMULATED: flag });
+      expect(fresh.getMediaVideoProviderKind(), flag).toBe("none");
+    }
+    for (const flag of ["", "false"]) {
+      setEnv({ ...KLING, MEDIA_DEV_SIMULATED: flag });
+      expect(fresh.getMediaVideoProviderKind(), JSON.stringify(flag)).toBe("kling");
+    }
+  });
+
+  it("wires the video simulator (not Kling) in local development, under the image simulator's exact gate", async () => {
+    vi.resetModules();
+    const fresh = await import("@/lib/media/config");
+    const { logger: freshLogger } = await import("@/lib/logger");
+    const local = { MEDIA_DEV_SIMULATED: "true", NODE_ENV: "development", VERCEL_ENV: "", NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321" };
+    setEnv({ MEDIA_ENABLED: "true", ...CAPS, ...KLING, KLING_WEBHOOK_SECRET: KLING_SECRET });
+    for (const [name, value] of Object.entries(local)) vi.stubEnv(name, value);
+    expect([fresh.getMediaImageProviderKind(), fresh.getMediaVideoProviderKind()]).toEqual(["simulated", "simulated"]);
+    const providers = fresh.getMediaProviders();
+    expect(providers.video).toMatchObject({ name: "simulated-video", model: "simulated", supportsSameIdResubmit: true });
+    expect(typeof providers.video?.downloadResult).toBe("function");
+    // Nothing of Kling's: no result hosts, no callback secret, no Kling slots.
+    expect(providers.resultHosts).toEqual({});
+    expect(providers.callbackSecrets).toEqual({});
+    expect(fresh.getMediaConfig()).toMatchObject({ enabled: true, providerSlots: { "simulated-video": DEFAULT_VIDEO_PROVIDER_SLOTS } });
+    expect(freshLogger.info).toHaveBeenCalledWith("media.simulated_video_provider", { klingKeyIgnored: true });
+    expect(JSON.stringify(vi.mocked(freshLogger.info).mock.calls)).not.toContain(KLING_KEY);
+
+    for (const [name, value] of [
+      ["NODE_ENV", "production"],
+      ["VERCEL_ENV", "preview"],
+      ["NEXT_PUBLIC_SUPABASE_URL", "https://abcdefghijklmnop.supabase.co"],
+    ]) {
+      vi.stubEnv(name, value);
+      expect(fresh.getMediaVideoProviderKind(), name).toBe("none");
+      vi.stubEnv(name, local[name as keyof typeof local]);
+    }
+    expect(fresh.getMediaVideoProviderKind()).toBe("simulated");
+  });
+
+  it("creates the Kling adapter only in lib/media/config.ts", () => {
+    const root = join(__dirname, "..");
+    const files = (dir: string): string[] =>
+      readdirSync(dir).flatMap((name) => {
+        const full = join(dir, name);
+        if (statSync(full).isDirectory()) return files(full);
+        return /\.(ts|tsx)$/.test(name) ? [full] : [];
+      });
+    const callers = ["app", "lib", "components"]
+      .flatMap((dir) => files(join(root, dir)))
+      .filter((file) => /createKlingVideoProvider\(/.test(readFileSync(file, "utf8")))
+      .map((file) => file.slice(root.length + 1));
+    expect(callers.sort()).toEqual(["lib/media/config.ts", "lib/media/providers/kling.ts"]);
+  });
+});
+
+describe("isKlingTermsConfirmed (KLING_COMMERCIAL_TERMS_CONFIRMED, strict)", () => {
+  it("is true only for exactly \"true\"", () => {
+    vi.stubEnv("KLING_COMMERCIAL_TERMS_CONFIRMED", "true");
+    expect(isKlingTermsConfirmed()).toBe(true);
+    for (const value of ["", "   "]) {
+      vi.stubEnv("KLING_COMMERCIAL_TERMS_CONFIRMED", value);
+      expect(isKlingTermsConfirmed(), JSON.stringify(value)).toBe(false);
+    }
+    vi.unstubAllEnvs();
+    delete process.env.KLING_COMMERCIAL_TERMS_CONFIRMED;
+    expect(isKlingTermsConfirmed()).toBe(false);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it.each(["TRUE", "True", " true", "true ", "yes", "1", "on", "false", "confirmed", '"true"'])(
+    "treats %j as not confirmed and logs it once, by name only",
+    async (value) => {
+      vi.resetModules();
+      const fresh = await import("@/lib/media/config");
+      const { logger: freshLogger } = await import("@/lib/logger");
+      vi.stubEnv("KLING_COMMERCIAL_TERMS_CONFIRMED", value);
+      expect(fresh.isKlingTermsConfirmed()).toBe(false);
+      expect(fresh.isKlingTermsConfirmed()).toBe(false);
+      expect(freshLogger.warn).toHaveBeenCalledTimes(1);
+      expect(freshLogger.warn).toHaveBeenCalledWith("media.config_invalid", {
+        reason: "invalid_kling_terms_flag",
+        variables: ["KLING_COMMERCIAL_TERMS_CONFIRMED"],
+      });
+    },
+  );
+
+  it("doesn't wire or unwire anything: the media service decides per user (video testers)", () => {
+    setEnv({ MEDIA_ENABLED: "true", ...CAPS, KLING_API_KEY: KLING_KEY, KLING_RESULT_HOSTS: KLING_HOSTS });
+    const wired = getMediaProviders();
+    vi.stubEnv("KLING_COMMERCIAL_TERMS_CONFIRMED", "true");
+    expect(getMediaProviders()).toBe(wired);
+    expect(getMediaVideoProviderKind()).toBe("kling");
   });
 });

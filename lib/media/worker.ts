@@ -10,6 +10,7 @@ import { MEDIA_TIMINGS, getMediaConfig, type MediaConfig } from "@/lib/media/con
 import type { MediaFailureCode } from "@/lib/media/errors";
 import { imageJobInputSchema, videoJobInputSchema, type ImageJobInput, type VideoJobInput } from "@/lib/media/job-input";
 import {
+  SIMULATED_RESULT_SCHEME,
   isMediaProviderError,
   type ImageProvider,
   type MediaUsage,
@@ -70,15 +71,19 @@ import { isMediaValidationError, readCapped, validateImage, validateVideo } from
  *   reconciling (the outcome is unknown, never a blind resubmit):
  *     look the task up by job id; found → adopt it (provider_processing);
  *     absent in two lookups reconcileLookupGapMs apart → queued, resubmitted
- *     with the SAME job id; lookups failing → keep trying until the horizon,
+ *     with the SAME job id — only for a provider that supports that
+ *     (supportsSameIdResubmit); for any other (Kling) → EXPIRED + refund,
+ *     never resubmitted; lookups failing → keep trying until the horizon,
  *     then EXPIRED + refund. A running clip whose worker died → reconciling
  *     (no task id) or provider_processing (task id). A clip past its deadline
  *     → reconciling (polled until the horizon).
  *
  *   Once a submit was sent with an unknown outcome (submitted_at is set),
- *   the task may exist and bill: the job is never settled before its
- *   reconciliation horizon except by the provider's own answer — not by the
- *   submit-attempt cap, not because its provider isn't wired in any more.
+ *   the task may exist and bill: the job is settled only by the provider's
+ *   own answer, by its reconciliation horizon or — for a provider without
+ *   supportsSameIdResubmit (Kling) — by the two lookup misses (both EXPIRED;
+ *   its task may still run and bill, so its estimate keeps counting) — never
+ *   by the submit-attempt cap, nor because its provider isn't wired in any more.
  *   A resubmit refused as a duplicate (the task exists) or one that used up
  *   the attempts ends the resubmitting: the job keeps being looked up until
  *   the horizon (attempts ≥ submitMaxAttempts marks "no more submits").
@@ -86,6 +91,10 @@ import { isMediaValidationError, readCapped, validateImage, validateVideo } from
  *   A result that shows up after EXPIRED is delivered free when a verified
  *   provider callback names the job (deliverLateResult; expired jobs aren't
  *   polled), and its cost recorded.
+ *
+ *   Results are downloaded only over https from the provider's allow-listed
+ *   hosts — except a "simulated:" result URL of a provider that defines
+ *   downloadResult (the local video simulator), whose bytes come from it.
  *
  * Every failure settles through the shared createSettlement with a
  * lease-bound store (lib/media/settlement.ts): guarded fail → one refund →
@@ -343,6 +352,25 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
     );
   }
 
+  /**
+   * The local simulator's result (a "simulated:" URL): its bytes come from
+   * the provider's downloadResult, within the result-fetch timeout (the clip
+   * byte cap is validateVideo's, as for every result). Never a network fetch.
+   */
+  async function downloadSimulated(download: NonNullable<VideoProvider["downloadResult"]>, resultUrl: string): Promise<FetchResult> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), t.resultFetchTimeoutMs);
+    try {
+      const bytes = await download(resultUrl, controller.signal);
+      if (!(bytes instanceof Uint8Array)) return { ok: false, reason: "unavailable", error: new Error("simulated result unreadable") };
+      return { ok: true, bytes };
+    } catch (error) {
+      return { ok: false, reason: "unavailable", error };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** Downloads a provider result: https, allow-listed hosts only, redirects followed only onto the list, capped while streaming. */
   async function fetchResult(job: MediaJobRow, resultUrl: string): Promise<FetchResult> {
     const hosts = config.providers.resultHosts[job.provider] ?? [];
@@ -353,6 +381,10 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
       logger.warn("media.result_url_refused", { jobId: job.id, reason: "invalid" });
       return { ok: false, reason: "refused" };
     }
+    // Only the provider that made the job, and only if it serves "simulated:" results itself; every other URL is
+    // held to the https allow-list below (which refuses this scheme).
+    const simulator = url.protocol === SIMULATED_RESULT_SCHEME ? sameProvider(config.providers.video, job) : null;
+    if (simulator?.downloadResult) return downloadSimulated(simulator.downloadResult.bind(simulator), resultUrl);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), t.resultFetchTimeoutMs);
     try {
@@ -706,10 +738,11 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
     const provider: VideoProvider | null = wired ? sameProvider(config.providers.video, job) : null;
     if (!neverSubmitted(job)) {
       // Sent before with an unknown outcome: the task may exist and bill. Never settled by the
-      // attempt cap or a missing provider — only reconciled — and never resubmitted past the horizon.
-      if (nowMs() >= horizonOf(job)) return expire(job);
+      // attempt cap or a missing provider — only reconciled — and never resubmitted past the horizon,
+      // nor to a provider that can't take the same id again.
+      if (nowMs() >= horizonOf(job)) return expire(job, "horizon");
       if (!provider) return reconcileFromQueue(job, {});
-      if (job.attempts >= t.submitMaxAttempts) return reconcileFromQueue(job, { noMoreSubmits: true });
+      if (job.attempts >= t.submitMaxAttempts || !provider.supportsSameIdResubmit) return reconcileFromQueue(job, { noMoreSubmits: true });
     }
     if (!provider) return fail(job, "PROVIDER_UNAVAILABLE", { release: true });
     const parsed = videoJobInputSchema.safeParse(job.input);
@@ -822,9 +855,14 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
     return reconcile({ ...job, status: "reconciling", submitted_at: submittedAt, reconcile_until: patch.reconcile_until ?? null, deadline_at: null });
   }
 
-  /** Past the reconciliation horizon without a terminal answer: EXPIRED + refund (a later result is delivered free on a verified callback). */
-  async function expire(job: MediaJobRow): Promise<Outcome> {
-    logger.warn("media.expired", { jobId: job.id, hasTask: job.provider_task_id !== null });
+  /**
+   * EXPIRED + refund, without a terminal answer from the provider: past the reconciliation horizon ("horizon"), or
+   * — for a provider that can't take the same job id again — after two lookups reconcileLookupGapMs apart found no
+   * task ("absent_no_resubmit", right after media.resubmit_unsupported). Either way the task may still run and bill:
+   * its estimate keeps counting, and a later result is delivered free on a verified callback.
+   */
+  async function expire(job: MediaJobRow, reason: "horizon" | "absent_no_resubmit"): Promise<Outcome> {
+    logger.warn("media.expired", { jobId: job.id, hasTask: job.provider_task_id !== null, reason });
     return fail(job, "EXPIRED");
   }
 
@@ -926,7 +964,7 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
   /** The task is still running: poll again later; past the deadline → reconciling; past the horizon → EXPIRED. */
   async function waitForTask(job: MediaJobRow): Promise<Outcome> {
     if (job.status === "reconciling") {
-      if (nowMs() >= horizonOf(job)) return expire(job);
+      if (nowMs() >= horizonOf(job)) return expire(job, "horizon");
       await release(job, { next_run_at: iso(nowMs() + pollDelay(job)) });
       return "reconciling";
     }
@@ -967,7 +1005,7 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
   /** The lookup itself failed: keep reconciling with backoff until the horizon. */
   async function lookupFailed(job: MediaJobRow, error: unknown): Promise<Outcome> {
     logger.warn("media.lookup_failed", { jobId: job.id, code: isMediaProviderError(error) ? error.code : "UNKNOWN" });
-    if (nowMs() >= horizonOf(job)) return expire(job);
+    if (nowMs() >= horizonOf(job)) return expire(job, "horizon");
     await release(job, { next_run_at: iso(nowMs() + pollDelay(job)) });
     return "reconciling";
   }
@@ -1009,7 +1047,7 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
     }
 
     // No task for this job id.
-    if (nowMs() >= horizonOf(job)) return expire(job);
+    if (nowMs() >= horizonOf(job)) return expire(job, "horizon");
     const firstMiss = job.deadline_at ? Date.parse(job.deadline_at) : null;
     if (firstMiss === null) {
       await release(job, { deadline_at: iso(nowMs()), next_run_at: iso(nowMs() + t.reconcileLookupGapMs) });
@@ -1020,6 +1058,13 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
         // No more submits (the task is known to exist, or the attempts are used up): only looked up, until the horizon.
         await release(job, { next_run_at: iso(nowMs() + pollDelay(job)) });
         return "reconciling";
+      }
+      if (!provider.supportsSameIdResubmit) {
+        // The provider can't safely take the same id again (decision record §4 item 9): absent twice → EXPIRED and
+        // refunded, never resubmitted. Its estimate keeps counting (the task may exist); a late result is still
+        // delivered free on a verified callback (deliverLateResult).
+        logger.warn("media.resubmit_unsupported", { jobId: job.id, attempts: job.attempts });
+        return expire(job, "absent_no_resubmit");
       }
       // Absent in two lookups far enough apart: never created. Submitted again, with the same job id.
       logger.warn("media.resubmit", { jobId: job.id, attempts: job.attempts });

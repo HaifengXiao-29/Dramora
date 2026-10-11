@@ -33,7 +33,18 @@ const CAPS = {
   MEDIA_SPEND_GLOBAL_DAILY_USD: "20",
   MEDIA_SPEND_GLOBAL_MONTHLY_USD: "200",
 };
-const GATE_NAMES = ["MEDIA_DEV_SIMULATED", "NODE_ENV", "VERCEL_ENV", "NEXT_PUBLIC_SUPABASE_URL", "GEMINI_API_KEY", "MEDIA_ENABLED", ...Object.keys(CAPS)];
+const GATE_NAMES = [
+  "MEDIA_DEV_SIMULATED",
+  "NODE_ENV",
+  "VERCEL_ENV",
+  "NEXT_PUBLIC_SUPABASE_URL",
+  "GEMINI_API_KEY",
+  "MEDIA_ENABLED",
+  // Kept empty so the video slot is decided by the simulator gate alone (P1.3 wires the video simulator under it).
+  "KLING_API_KEY",
+  "KLING_RESULT_HOSTS",
+  ...Object.keys(CAPS),
+];
 
 function setEnv(values: Record<string, string>) {
   for (const name of GATE_NAMES) vi.stubEnv(name, values[name] ?? "");
@@ -365,7 +376,8 @@ describe("when the simulator is wired in (MEDIA_DEV_SIMULATED gate)", () => {
               expect(getMediaImageProviderKind(), label).toBe(expected);
               const image = getMediaProviders().image;
               expect(image?.name ?? null, label).toBe(allowed ? "simulated-image" : expected === "gemini" ? "gemini" : null);
-              expect(getMediaProviders().video, label).toBeNull();
+              // The video simulator follows the same gate (P1.3); no Kling key is set here.
+              expect(getMediaProviders().video?.name ?? null, label).toBe(allowed ? "simulated-video" : null);
               if (allowed) simulated++;
             }
           }
@@ -379,7 +391,7 @@ describe("when the simulator is wired in (MEDIA_DEV_SIMULATED gate)", () => {
 
   it("reaches the media config (and so the service and the worker) only in local development", () => {
     setEnv({ ...LOCAL_DEV, MEDIA_ENABLED: "true", ...CAPS });
-    expect(getMediaConfig()).toMatchObject({ enabled: true, providers: { image: { name: "simulated-image" }, video: null } });
+    expect(getMediaConfig()).toMatchObject({ enabled: true, providers: { image: { name: "simulated-image" }, video: { name: "simulated-video" } } });
 
     for (const [name, value] of [
       ["NODE_ENV", "production"],

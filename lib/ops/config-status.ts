@@ -18,8 +18,11 @@ import { logger } from "@/lib/logger";
 import {
   getMediaConfig,
   getMediaImageProviderKind,
+  getMediaVideoProviderKind,
+  isKlingTermsConfirmed,
   type MediaImageProviderKind,
   type MediaUnavailableReason,
+  type MediaVideoProviderKind,
 } from "@/lib/media/config";
 import { getCronSecret } from "@/lib/ops/cron-auth";
 
@@ -86,9 +89,13 @@ export type ConfigStatus = {
   /**
    * Image and video generation (lib/media/config.ts): whether it is
    * available and why not, whether all four MEDIA_SPEND_* caps are valid
-   * (never their amounts), whether any provider adapter is wired in, and
-   * which image provider: "gemini" (GEMINI_API_KEY), "simulated" (the local
-   * development simulator, which wins over a key) or "none".
+   * (never their amounts), whether any provider adapter is wired in, which
+   * image provider ("gemini" with GEMINI_API_KEY, "simulated" — the local
+   * development simulator, which wins over a key — or "none"), which video
+   * provider ("kling" with KLING_API_KEY and KLING_RESULT_HOSTS, "simulated"
+   * or "none"), and whether Kling's commercial terms are confirmed
+   * (KLING_COMMERCIAL_TERMS_CONFIRMED exactly "true"; until then Kling clips
+   * are for video testers only).
    */
   media: {
     enabled: boolean;
@@ -96,6 +103,8 @@ export type ConfigStatus = {
     spendCapsConfigured: boolean;
     providers: "none" | "configured";
     imageProvider: MediaImageProviderKind;
+    videoProvider: MediaVideoProviderKind;
+    klingTermsConfirmed: boolean;
   };
 };
 
@@ -125,6 +134,8 @@ function mediaStatus(): ConfigStatus["media"] {
     spendCapsConfigured: media.spendCaps !== null,
     providers: media.providers.image || media.providers.video ? "configured" : "none",
     imageProvider: getMediaImageProviderKind(),
+    videoProvider: getMediaVideoProviderKind(),
+    klingTermsConfirmed: isKlingTermsConfirmed(),
   };
 }
 
@@ -150,7 +161,15 @@ export function getConfigStatus(): ConfigStatus {
     cronSecret: probe(() => getCronSecret() !== null, false),
     rateLimitSalt: isSet("RATE_LIMIT_SALT"),
     anthropicEnvOverrides: FORBIDDEN_ANTHROPIC_ENV.filter((name) => isSet(name)),
-    media: probe(mediaStatus, { enabled: false, reason: "disabled", spendCapsConfigured: false, providers: "none", imageProvider: "none" }),
+    media: probe(mediaStatus, {
+      enabled: false,
+      reason: "disabled",
+      spendCapsConfigured: false,
+      providers: "none",
+      imageProvider: "none",
+      videoProvider: "none",
+      klingTermsConfirmed: false,
+    }),
   };
 }
 

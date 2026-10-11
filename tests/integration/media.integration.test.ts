@@ -17,6 +17,20 @@
  * page's RLS reads (lib/db/media.ts) with a real session, and cancelling,
  * settling and serving files for a user whose access was withdrawn.
  *
+ * P1.3 adds shots, keyframes, clips and takes: a shot of a pinned script
+ * version → its keyframe from the characters' approved references → approved
+ * → a clip from it (the fake video provider; once, the local video simulator)
+ * → the take selected, with the page's RLS reads; the shot's revision (a stale
+ * page refused before any charge, an edit right after the claim undoing it);
+ * REFERENCE_REQUIRED / KEYFRAME_REQUIRED; video clips for video testers only
+ * until the provider's terms are confirmed (media_access.video_tester and the
+ * production terms check, KLING_COMMERCIAL_TERMS_CONFIRMED — always with a
+ * fake under Kling's name, never the Kling adapter); a provider that can't
+ * take the same job id again (Kling's rule) failing EXPIRED and refunded
+ * after two lookup misses with exactly one submit; removing a shot only while
+ * it has no jobs; and the page's polling kick (refreshMediaAction) with its
+ * rate limit in rate_limit_counters.
+ *
  * Delivery goes through the real route handler (GET /api/media/assets/[id])
  * with real session cookies: users sign in through the app's own server
  * client (lib/supabase/server.ts → @supabase/ssr), the cookies it writes are
@@ -38,8 +52,16 @@ import { inflateSync } from "node:zlib";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Next.js's request scope, for the route handler and the server Supabase client.
-const request = vi.hoisted(() => ({ cookies: new Map<string, string>(), headers: new Headers() }));
+// Next.js's request scope, for the route handler and the server Supabase client. While `collectAfter` is set (the
+// refresh action's calls), `after` tasks are only collected — never run: they would start the production worker over
+// the whole local database; otherwise `after` is Next.js's own (outside a request it throws, so e.g. analytics record
+// at once, as before).
+const request = vi.hoisted(() => ({
+  cookies: new Map<string, string>(),
+  headers: new Headers(),
+  collectAfter: false,
+  afterTasks: [] as unknown[],
+}));
 vi.mock("next/headers", () => ({
   cookies: async () => ({
     getAll: () => [...request.cookies].map(([name, value]) => ({ name, value })),
@@ -53,20 +75,47 @@ vi.mock("next/headers", () => ({
   }),
   headers: async () => request.headers,
 }));
-vi.mock("next/server", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("next/server")>()),
-  connection: async () => undefined,
-}));
+vi.mock("next/server", async (importOriginal) => {
+  const original = await importOriginal<typeof import("next/server")>();
+  return {
+    ...original,
+    connection: async () => undefined,
+    after: (task: Parameters<typeof original.after>[0]) => {
+      if (!request.collectAfter) return original.after(task);
+      request.afterTasks.push(task);
+    },
+  };
+});
 
 import { GET as getAssetRoute } from "@/app/api/media/assets/[id]/route";
 import { sessionCookieName } from "@/lib/auth/stored-session";
 import { MEDIA_CREDIT_COSTS, mediaJobCost } from "@/lib/config/credits";
 import { MEDIA_LIMITS, MEDIA_MIME } from "@/lib/config/media";
-import { listStoryCharacterMedia } from "@/lib/db/media";
-import { MEDIA_TIMINGS, getMediaConfig, getMediaImageProviderKind, getMediaProviders } from "@/lib/media/config";
+import { RATE_LIMITS } from "@/lib/config/rate-limits";
+import { listStoryCharacterMedia, listVersionShots } from "@/lib/db/media";
+import { refreshMediaAction } from "@/lib/media/actions";
+import {
+  MEDIA_TIMINGS,
+  getMediaConfig,
+  getMediaImageProviderKind,
+  getMediaProviders,
+  getMediaVideoProviderKind,
+  isKlingTermsConfirmed,
+} from "@/lib/media/config";
 import { MediaError, type MediaErrorCode, type MediaFailureCode } from "@/lib/media/errors";
+import { KLING_PROVIDER_NAME } from "@/lib/media/providers/kling";
 import { SIMULATED_IMAGE_PROVIDER_NAME, createSimulatedImageProvider } from "@/lib/media/providers/simulated-image";
+import {
+  SIMULATED_VIDEO_HEIGHT,
+  SIMULATED_VIDEO_PROVIDER_NAME,
+  SIMULATED_VIDEO_RENDER_MS,
+  SIMULATED_VIDEO_WIDTH,
+  createSimulatedVideoProvider,
+  parseSimulatedTaskId,
+  renderSimulatedMp4,
+} from "@/lib/media/providers/simulated-video";
 import { isMediaRuleError } from "@/lib/media/repository";
+import { productionVideoTermsConfirmed } from "@/lib/media/service";
 import { MEDIA_BUCKET, MediaStorageError, isMediaStorageError, mediaPath } from "@/lib/media/storage";
 import { validateImage, validateVideo } from "@/lib/media/validate";
 import { deliverLateResult, handleMediaCallback } from "@/lib/media/worker";
@@ -78,6 +127,7 @@ import {
   FAKE_IMAGE_PRICES,
   FAKE_RESULT_HOST,
   FAKE_VIDEO_PRICES_PER_SECOND,
+  FakeImageProvider,
   FakeVideoProvider,
   NOT_MEDIA,
   mp4Bytes,
@@ -103,6 +153,15 @@ import {
 
 const IMAGE_COST = MEDIA_CREDIT_COSTS.IMAGE;
 const CLIP_COST = mediaJobCost({ kind: "video_clip", durationSeconds: 5, audioMode: "native" });
+
+/**
+ * getAvailability().video for an invited video tester with a fake video
+ * provider: available — the service reports every video provider but the
+ * local simulator as "kling" (the only real adapter) — and for an invited
+ * user who isn't a tester: refused until the provider's terms are confirmed.
+ */
+const VIDEO_FOR_TESTER = { available: true, provider: "kling" } as const;
+const VIDEO_NOT_FOR_INVITEE = { available: false, reason: "no_video_access" } as const;
 
 /** One HS256 access token for `sub`, shaped like Supabase Auth's (the local stack's JWT secret). */
 function mintToken(sub: string, claims: Record<string, unknown>): string {
@@ -180,6 +239,8 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
     vi.unstubAllEnvs();
     request.cookies = new Map();
     request.headers = new Headers();
+    request.collectAfter = false;
+    request.afterTasks = [];
   });
 
   afterAll(async () => {
@@ -197,8 +258,11 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
   /** A reference of the profile at `shownRevision` (the revision the page showed; seedCharacter's profiles are at 1). */
   const startRef = (r: Rig, user: TestUser, characterId: string, requestId = randomUUID(), shownRevision = 1) =>
     r.service.startJob(user.id, { kind: "character_reference", subjectId: characterId, requestId, shownRevision });
-  const startClip = (r: Rig, user: TestUser, shotId: string, requestId = randomUUID()) =>
-    r.service.startJob(user.id, { kind: "video_clip", subjectId: shotId, requestId });
+  /** A clip / keyframe of the shot at `shotRevision` (the revision the page showed; seeded shots are at 1). */
+  const startClip = (r: Rig, user: TestUser, shotId: string, requestId = randomUUID(), shotRevision = 1) =>
+    r.service.startJob(user.id, { kind: "video_clip", subjectId: shotId, requestId, shotRevision });
+  const startKeyframe = (r: Rig, user: TestUser, shotId: string, requestId = randomUUID(), shotRevision = 1) =>
+    r.service.startJob(user.id, { kind: "keyframe", subjectId: shotId, requestId, shotRevision });
 
   async function expectMediaError(promise: Promise<unknown>, code: MediaErrorCode) {
     const error = await promise.then(
@@ -392,7 +456,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       });
       expect(shot).toMatchObject({ episode_version_id: versionId, scene_number: 2, aspect: "9:16", resolution: "720p" });
 
-      const keyStart = await r.service.startJob(user.id, { kind: "keyframe", subjectId: shot.id, requestId: randomUUID() });
+      const keyStart = await startKeyframe(r, user, shot.id, randomUUID(), shot.revision);
       expect(keyStart).toMatchObject({ status: "queued", creditsCharged: IMAGE_COST });
       await r.untilSettled(keyStart.jobId);
       expect(await fx.job(keyStart.jobId)).toMatchObject({ status: "succeeded", output_asset_id: keyStart.jobId });
@@ -1430,10 +1494,16 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       expect(await fx.balanceOf(user.id)).toBe(startBalance);
     }
 
-    it("the suite never wires a real provider: no Gemini key, no simulator", () => {
+    it("the suite never wires a real provider: no Gemini or Kling key, no simulator, Kling's terms unconfirmed", () => {
       expect(process.env.GEMINI_API_KEY).toBe("");
+      expect(process.env.KLING_API_KEY).toBe("");
+      expect(process.env.KLING_RESULT_HOSTS).toBe("");
+      expect(process.env.MEDIA_DEV_SIMULATED).toBe("");
       expect(getMediaImageProviderKind()).toBe("none");
-      expect(getMediaProviders().image).toBeNull();
+      expect(getMediaVideoProviderKind()).toBe("none");
+      expect(getMediaProviders()).toMatchObject({ image: null, video: null });
+      expect(isKlingTermsConfirmed()).toBe(false);
+      expect(productionVideoTermsConfirmed(KLING_PROVIDER_NAME)).toBe(false);
     });
 
     it("save a profile → generate a reference from the shown revision → stored → approved; edits keep the approval; the page reads it through RLS", async () => {
@@ -1443,7 +1513,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       const startBalance = await fx.balanceOf(user.id);
       const { storyId, storyVersionId } = await fx.seedStory(user);
 
-      expect(await r.service.getAvailability(user.id)).toEqual({ available: true, imageProvider: "gemini" });
+      expect(await r.service.getAvailability(user.id)).toEqual({ available: true, imageProvider: "gemini", video: VIDEO_FOR_TESTER });
 
       // A name that isn't in the story's current bible: refused, nothing created.
       await expectMediaError(save(r, user, storyId, "Nobody Atall", PROFILE, 0), "CHARACTER_NOT_IN_STORY");
@@ -1721,8 +1791,8 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       const invited = await fx.createUser("media-access-error");
       const broken = rig(invited, {
         repo: {
-          hasMediaAccess: async () => {
-            throw new Error("media repository hasMediaAccess failed: 08006 connection failure");
+          getMediaAccess: async () => {
+            throw new Error("media repository getMediaAccess failed: 08006 connection failure");
           },
         },
       });
@@ -1735,11 +1805,15 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       await expectNothingCharged(invited, invitedBalance);
       expect(await fx.charactersOf(invited.id)).toHaveLength(1);
       // The same user with a working lookup is available (control).
-      expect(await rig(invited).service.getAvailability(invited.id)).toEqual({ available: true, imageProvider: "gemini" });
+      expect(await rig(invited).service.getAvailability(invited.id)).toEqual({
+        available: true,
+        imageProvider: "gemini",
+        video: VIDEO_FOR_TESTER,
+      });
 
       // An operator grants access: available at once, and the same start goes through (control).
       await fx.grantMediaAccess(user);
-      expect(await r.service.getAvailability(user.id)).toEqual({ available: true, imageProvider: "gemini" });
+      expect(await r.service.getAvailability(user.id)).toEqual({ available: true, imageProvider: "gemini", video: VIDEO_NOT_FOR_INVITEE });
       const started = await startRef(r, user, character.id);
       expect(started).toMatchObject({ status: "queued", creditsCharged: IMAGE_COST });
       expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "succeeded" });
@@ -1781,7 +1855,11 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       expect(granted.error).toBeNull();
       expect(granted.data).toMatchObject({ user_id: outsider.id, granted_by: "ops-ticket-42" });
       expect(Date.parse(granted.data!.granted_at)).toBeGreaterThan(Date.now() - 60_000);
-      expect(await r.service.getAvailability(outsider.id)).toEqual({ available: true, imageProvider: "gemini" });
+      expect(await r.service.getAvailability(outsider.id)).toEqual({
+        available: true,
+        imageProvider: "gemini",
+        video: VIDEO_NOT_FOR_INVITEE,
+      });
       const twice = await admin.from("media_access").insert({ user_id: outsider.id });
       expect(twice.error?.code).toBe("23505");
       const noted = await admin.from("media_access").update({ granted_by: "ops-ticket-43" }).eq("user_id", outsider.id).select("granted_by");
@@ -1976,7 +2054,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       const character = await fx.seedCharacter(user, storyId);
       const startBalance = await fx.balanceOf(user.id);
 
-      expect(await r.service.getAvailability(user.id)).toEqual({ available: true, imageProvider: "simulated" });
+      expect(await r.service.getAvailability(user.id)).toEqual({ available: true, imageProvider: "simulated", video: VIDEO_FOR_TESTER });
       const started = await startRef(r, user, character.id);
       expect(started).toMatchObject({ status: "queued", creditsCharged: IMAGE_COST });
       expect(await r.untilSettled(started.jobId)).toMatchObject({
@@ -2002,6 +2080,779 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       // Credits are still charged (and refunded on failure) in the local ledger.
       expect(await fx.mediaLedgerOf(user.id)).toEqual([{ type: "generation", amount: -IMAGE_COST }]);
       expect(await fx.balanceOf(user.id)).toBe(startBalance - IMAGE_COST);
+    });
+  });
+
+  // ======================================================================
+  // Shots, keyframes, clips and takes (P1.3)
+  // ======================================================================
+
+  describe("shots, keyframes, clips and takes (P1.3)", () => {
+    type Direction = { prompt: string; durationSeconds: 5 | 8; audioMode: "native" | "off" };
+    const DIRECTION: Direction = { prompt: "Mara climbs the lighthouse stairs, ledger under her arm.", durationSeconds: 5, audioMode: "native" };
+
+    /** A shot of `sceneNumber` of the version through the service, with these characters. */
+    const addShot = (r: Rig, user: TestUser, versionId: string, characterIds: string[], options: Partial<Direction> & { sceneNumber?: number } = {}) =>
+      r.service.createShot(user.id, {
+        episodeVersionId: versionId,
+        sceneNumber: options.sceneNumber ?? 1,
+        prompt: options.prompt ?? DIRECTION.prompt,
+        durationSeconds: options.durationSeconds ?? DIRECTION.durationSeconds,
+        audioMode: options.audioMode ?? DIRECTION.audioMode,
+        characterIds,
+      });
+
+    /** Nothing of a refused start was written: no job, no media charge, no spend reserved, the balance unchanged. */
+    async function expectNothingCharged(user: TestUser, startBalance: number) {
+      expect(await fx.jobsOf(user.id)).toEqual([]);
+      expect(await fx.mediaLedgerOf(user.id)).toEqual([]);
+      expect(await fx.reservationsOf(user.id)).toEqual([]);
+      expect(await fx.balanceOf(user.id)).toBe(startBalance);
+    }
+
+    /** The claim is gone (undone, never charged). */
+    async function expectClaimUndone(jobId: string) {
+      const { data, error } = await admin.from("media_jobs").select("id").eq("id", jobId);
+      expect(error).toBeNull();
+      expect(data).toEqual([]);
+      expect(await fx.reservation(jobId)).toBeNull();
+    }
+
+    /** A rig whose claims are recorded, with `afterClaim` run right after each claim (another tab acting meanwhile). */
+    function claimRig(user: TestUser, options: RigOptions = {}) {
+      const claims: string[] = [];
+      const hook: { afterClaim: (() => Promise<void>) | null } = { afterClaim: null };
+      const r: Rig = rig(user, {
+        ...options,
+        repo: {
+          ...options.repo,
+          claimJob: async (job) => {
+            const claimed = await r.base.claimJob(job);
+            if (claimed && typeof claimed === "object") claims.push(claimed.id);
+            if (hook.afterClaim) await hook.afterClaim();
+            return claimed;
+          },
+        },
+      });
+      return { r, claims, hook };
+    }
+
+    it("a shot of the pinned script → keyframe from the approved reference → approved → clip → take selected: real ledger rows and files, the page's RLS reads, owner-only delivery", async () => {
+      const user = await fx.createUser("media-shot-flow");
+      const stranger = await fx.createUser("media-shot-stranger");
+      const r = rig(user);
+      const startBalance = await fx.balanceOf(user.id);
+      const { storyId } = await fx.seedStory(user);
+      const { versionId } = await fx.seedScript(user, storyId);
+      const mara = await fx.seedCharacter(user, storyId, "Mara Quinn");
+      const { asset: reference } = await fx.seedAsset(user, { kind: "character_reference", storyId, characterId: mara.id });
+      expect(await r.service.approveReference(user.id, mara.id, reference.id)).toMatchObject({ changed: true });
+
+      // ------------------------------------------------ shots: pinned to the version, revision 1, positions per scene
+      const shot = await addShot(r, user, versionId, [mara.id], { sceneNumber: 2 });
+      expect(shot).toMatchObject({
+        user_id: user.id,
+        story_id: storyId,
+        episode_version_id: versionId,
+        scene_number: 2,
+        position: 0,
+        revision: 1,
+        keyframe_asset_id: null,
+        selected_take_asset_id: null,
+      });
+      expect(await fx.shotCharactersOf(shot.id)).toEqual([mara.id]);
+      const second = await addShot(r, user, versionId, [], { sceneNumber: 2, prompt: "The lamp room at dusk." });
+      expect(second).toMatchObject({ scene_number: 2, position: 1, revision: 1 });
+
+      // ------------------------------------------------ the direction is edited: a new revision (the database bumps it)
+      const edited = await r.service.updateShot(user.id, {
+        shotId: shot.id,
+        shotRevision: 1,
+        prompt: "Mara climbs the stairs slowly, ledger pressed to her chest.",
+        durationSeconds: 8,
+        audioMode: "off",
+      });
+      expect(edited).toMatchObject({ revision: 2, duration_seconds: 8, audio_mode: "off" });
+      // A page still showing revision 1 can't overwrite it.
+      await expectMediaError(
+        r.service.updateShot(user.id, { shotId: shot.id, shotRevision: 1, prompt: "Something else.", durationSeconds: 5, audioMode: "native" }),
+        "SHOT_CHANGED",
+      );
+      // Saving the direction it already has writes nothing.
+      expect(
+        await r.service.updateShot(user.id, { shotId: shot.id, shotRevision: 2, prompt: edited.prompt, durationSeconds: 8, audioMode: "off" }),
+      ).toMatchObject({ revision: 2 });
+      expect(await fx.shot(shot.id)).toMatchObject({ revision: 2, prompt: edited.prompt, duration_seconds: 8, audio_mode: "off" });
+
+      // ------------------------------------------------ the keyframe, from the direction the page shows and Mara's approved reference
+      await expectMediaError(startKeyframe(r, user, shot.id, randomUUID(), 1), "SHOT_CHANGED");
+      expect(await fx.jobsOf(user.id)).toEqual([]);
+      const keyStart = await startKeyframe(r, user, shot.id, randomUUID(), 2);
+      expect(keyStart).toMatchObject({ kind: "keyframe", status: "queued", creditsCharged: IMAGE_COST, replayed: false });
+      expect(await r.untilSettled(keyStart.jobId)).toMatchObject({ status: "succeeded", output_asset_id: keyStart.jobId });
+      expect(r.image.requests).toHaveLength(1);
+      expect(r.image.requests[0].prompt).toContain(edited.prompt);
+      // The approved reference, read back from the bucket byte for byte.
+      expect(r.image.requests[0].referenceImages.map((image) => sha256(image.bytes))).toEqual([reference.sha256]);
+      const keyframe = (await fx.assetsOf(user.id)).find((asset) => asset.id === keyStart.jobId)!;
+      expect(keyframe).toMatchObject({ kind: "keyframe", shot_id: shot.id, mime: MEDIA_MIME.png, width: 768, height: 1376, status: "ready" });
+
+      // Not approved by itself: a clip needs an approved keyframe (refused before anything is claimed).
+      expect((await fx.shot(shot.id))?.keyframe_asset_id).toBeNull();
+      await expectMediaError(startClip(r, user, shot.id, randomUUID(), 2), "KEYFRAME_REQUIRED");
+      expect(await fx.jobsOf(user.id)).toHaveLength(1);
+      // Approve it (free; the revision stays); approving it again writes nothing.
+      expect(await r.service.approveKeyframe(user.id, shot.id, keyframe.id)).toMatchObject({
+        shot: { keyframe_asset_id: keyframe.id, revision: 2 },
+        changed: true,
+      });
+      expect(await r.service.approveKeyframe(user.id, shot.id, keyframe.id)).toMatchObject({ changed: false });
+
+      // ------------------------------------------------ the clip: priced from the length and sound the page showed (8 s, silent)
+      const clipCost = mediaJobCost({ kind: "video_clip", durationSeconds: 8, audioMode: "off" });
+      expect(clipCost).toBe(MEDIA_CREDIT_COSTS.VIDEO_PER_SECOND_SILENT * 8);
+      const clipStart = await startClip(r, user, shot.id, randomUUID(), 2);
+      expect(clipStart).toMatchObject({ kind: "video_clip", status: "queued", creditsCharged: clipCost, replayed: false });
+      expect(await fx.reservation(clipStart.jobId)).toMatchObject({ estimate_micros: FAKE_VIDEO_PRICES_PER_SECOND.off * 8 });
+      expect(await r.untilSettled(clipStart.jobId)).toMatchObject({
+        status: "succeeded",
+        output_asset_id: clipStart.jobId,
+        actual_usd_micros: FAKE_VIDEO_PRICES_PER_SECOND.off * 8,
+        credits_refunded: false,
+      });
+      const submits = r.video.submitsFor(clipStart.jobId);
+      expect(submits).toHaveLength(1);
+      expect(submits[0]).toMatchObject({ durationSeconds: 8, audio: "off", outcome: "accepted" });
+      expect(submits[0].prompt).toContain(edited.prompt);
+      // The first frame the provider fetches: a working signed URL of exactly the approved keyframe.
+      const frame = await fetch(submits[0].firstFrameUrl);
+      expect(frame.status).toBe(200);
+      expect(sha256(new Uint8Array(await frame.arrayBuffer()))).toBe(keyframe.sha256);
+      const take = (await fx.assetsOf(user.id)).find((asset) => asset.id === clipStart.jobId)!;
+      expect(take).toMatchObject({
+        kind: "video_clip",
+        shot_id: shot.id,
+        mime: MEDIA_MIME.mp4,
+        width: 720,
+        height: 1280,
+        duration_ms: 8_000,
+        has_audio: false,
+        video_codec: "avc1",
+        status: "ready",
+      });
+      const takeBytes = await fx.download(take.path);
+      expect(sha256(takeBytes!)).toBe(take.sha256);
+
+      // ------------------------------------------------ the take: selected, again (no-op), cleared, selected again — free
+      expect(await r.service.selectTake(user.id, shot.id, take.id)).toMatchObject({
+        shot: { selected_take_asset_id: take.id, keyframe_asset_id: keyframe.id, revision: 2 },
+        changed: true,
+      });
+      expect(await r.service.selectTake(user.id, shot.id, take.id)).toMatchObject({ changed: false });
+      expect(await r.service.selectTake(user.id, shot.id, null)).toMatchObject({ shot: { selected_take_asset_id: null }, changed: true });
+      expect(await r.service.selectTake(user.id, shot.id, null)).toMatchObject({ changed: false });
+      expect(await r.service.selectTake(user.id, shot.id, take.id)).toMatchObject({ changed: true });
+      // Only the right kind of this shot's own files: the service refuses the rest …
+      await expectMediaError(r.service.selectTake(user.id, shot.id, keyframe.id), "TAKE_NOT_SELECTABLE");
+      await expectMediaError(r.service.approveKeyframe(user.id, shot.id, take.id), "KEYFRAME_NOT_APPROVABLE");
+      await expectMediaError(r.service.selectTake(user.id, second.id, take.id), "TAKE_NOT_SELECTABLE");
+      await expectMediaError(r.service.approveKeyframe(user.id, second.id, keyframe.id), "KEYFRAME_NOT_APPROVABLE");
+      await expectMediaError(r.service.approveKeyframe(user.id, shot.id, reference.id), "KEYFRAME_NOT_APPROVABLE");
+      // … and so does the database when the service's check is skipped (media_shots_guard).
+      for (const [why, write] of [
+        ["a keyframe as the take", () => r.base.selectTake(user.id, shot.id, keyframe.id)],
+        ["a clip as the keyframe", () => r.base.approveKeyframe(user.id, shot.id, take.id)],
+        ["another shot's clip", () => r.base.selectTake(user.id, second.id, take.id)],
+        ["another shot's keyframe", () => r.base.approveKeyframe(user.id, second.id, keyframe.id)],
+      ] as const) {
+        const error = await write().then(
+          () => null,
+          (caught: unknown) => caught,
+        );
+        expect(isMediaRuleError(error) && error.hint, why).toBe("media_asset_pointer");
+      }
+      expect(await fx.shot(shot.id)).toMatchObject({ keyframe_asset_id: keyframe.id, selected_take_asset_id: take.id, revision: 2 });
+      expect(await fx.shot(second.id)).toMatchObject({ keyframe_asset_id: null, selected_take_asset_id: null });
+
+      // ------------------------------------------------ the page's reads (lib/db/media.ts): the user's session, RLS, granted columns only
+      const cookie = await sessionCookieFor(user);
+      const shots = await withSession(cookie, () => listVersionShots(versionId));
+      expect(shots.map((entry) => entry.shot.id)).toEqual([shot.id, second.id]);
+      expect(shots[0]).toMatchObject({
+        shot: {
+          id: shot.id,
+          storyId,
+          episodeVersionId: versionId,
+          sceneNumber: 2,
+          position: 0,
+          prompt: edited.prompt,
+          durationSeconds: 8,
+          audioMode: "off",
+          keyframeAssetId: keyframe.id,
+          selectedTakeAssetId: take.id,
+          revision: 2,
+        },
+        characterIds: [mara.id],
+        keyframes: [{ id: keyframe.id, shotId: shot.id, jobId: keyStart.jobId, mime: MEDIA_MIME.png, width: 768, height: 1376 }],
+        takes: [
+          {
+            id: take.id,
+            shotId: shot.id,
+            jobId: clipStart.jobId,
+            mime: MEDIA_MIME.mp4,
+            width: 720,
+            height: 1280,
+            durationMs: 8_000,
+            hasAudio: false,
+            byteSize: take.byte_size,
+          },
+        ],
+        keyframeJob: { id: keyStart.jobId, kind: "keyframe", status: "succeeded", creditsCharged: IMAGE_COST, creditsRefunded: false },
+        clipJob: { id: clipStart.jobId, kind: "video_clip", status: "succeeded", creditsCharged: clipCost, outputAssetId: take.id },
+        keyframesUsed: 1,
+        clipsUsed: 1,
+        hasJobs: true,
+      });
+      expect(shots[1]).toMatchObject({ characterIds: [], keyframes: [], takes: [], keyframeJob: null, clipJob: null, hasJobs: false });
+
+      // The take plays through the asset route (the <video> element's byte ranges) and downloads.
+      const part = await getAsset(take.id, cookie, { range: "bytes=0-15" });
+      expect(part.status).toBe(206);
+      expect(part.headers.get("content-type")).toBe(MEDIA_MIME.mp4);
+      expect(part.headers.get("content-range")).toBe(`bytes 0-15/${take.byte_size}`);
+      expect(await bodyOf(part)).toEqual(takeBytes!.subarray(0, 16));
+      const download = await getAsset(take.id, cookie, { query: "?download=1" });
+      expect(download.status).toBe(200);
+      expect(download.headers.get("content-disposition")).toMatch(/^attachment; filename="[a-z0-9-]+-video_clip-[0-9a-f]{8}\.mp4"$/);
+      expect(sha256(await bodyOf(download))).toBe(take.sha256);
+
+      // ------------------------------------------------ someone else sees and changes none of it
+      const strangerCookie = await sessionCookieFor(stranger);
+      expect(await withSession(strangerCookie, () => listVersionShots(versionId))).toEqual([]);
+      const denied = await getAsset(take.id, strangerCookie);
+      expect(denied.status).toBe(404);
+      await denied.arrayBuffer();
+      const theirs = { shotId: shot.id, shotRevision: 2, ...DIRECTION };
+      await expectMediaError(r.service.updateShot(stranger.id, theirs), "SHOT_NOT_FOUND");
+      await expectMediaError(r.service.approveKeyframe(stranger.id, shot.id, keyframe.id), "SHOT_NOT_FOUND");
+      await expectMediaError(r.service.selectTake(stranger.id, shot.id, null), "SHOT_NOT_FOUND");
+      await expectMediaError(r.service.removeShot(stranger.id, shot.id), "SHOT_NOT_FOUND");
+      await expectMediaError(startKeyframe(r, stranger, shot.id, randomUUID(), 2), "SHOT_NOT_FOUND");
+      await expectMediaError(startClip(r, stranger, shot.id, randomUUID(), 2), "SHOT_NOT_FOUND");
+      await expectMediaError(addShot(r, stranger, versionId, []), "EPISODE_VERSION_NOT_FOUND");
+      expect(await fx.shot(shot.id)).toMatchObject({ selected_take_asset_id: take.id, revision: 2 });
+      expect(await fx.jobsOf(stranger.id)).toEqual([]);
+
+      // A shot something was generated for stays.
+      await expectMediaError(r.service.removeShot(user.id, shot.id), "SHOT_IN_USE");
+
+      // ------------------------------------------------ the ledger: a keyframe and an 8 s silent clip, nothing refunded
+      expect(await fx.mediaLedgerOf(user.id)).toEqual([
+        { type: "generation", amount: -IMAGE_COST },
+        { type: "generation", amount: -clipCost },
+      ]);
+      expect(await fx.balanceOf(user.id)).toBe(startBalance - IMAGE_COST - clipCost);
+    });
+
+    it("a shot's revision: a stale page is refused before anything is claimed or charged; an edit landing right after the claim undoes it; the database owns the revision", async () => {
+      const user = await fx.createUser("media-shot-stale");
+      const { r, claims, hook } = claimRig(user);
+      const { shot } = await fx.seedClipShot(user);
+      expect(shot.revision).toBe(1);
+      const startBalance = await fx.balanceOf(user.id);
+      const editAfterClaim = (direction: Direction) => {
+        hook.afterClaim = async () => {
+          const current = await fx.shot(shot.id);
+          expect(await r.base.updateShot(user.id, shot.id, current!.revision, direction)).not.toBeNull();
+        };
+      };
+
+      // Another tab makes it an 8 s clip: revision 2.
+      const edited = await r.service.updateShot(user.id, {
+        shotId: shot.id,
+        shotRevision: 1,
+        prompt: "Mara runs down the stairs.",
+        durationSeconds: 8,
+        audioMode: "native",
+      });
+      expect(edited.revision).toBe(2);
+
+      // The page that still shows revision 1 (a 5 s clip): refused before anything is claimed or charged —
+      // never the 5 s price for an 8 s clip, never a direction the user didn't see.
+      await expectMediaError(startClip(r, user, shot.id, randomUUID(), 1), "SHOT_CHANGED");
+      await expectMediaError(startKeyframe(r, user, shot.id, randomUUID(), 1), "SHOT_CHANGED");
+      await expectMediaError(startClip(r, user, shot.id, randomUUID(), 7), "SHOT_CHANGED");
+      // A keyframe or clip start without the shown revision is malformed: refused too.
+      for (const kind of ["keyframe", "video_clip"] as const) {
+        await expectMediaError(r.service.startJob(user.id, { kind, subjectId: shot.id, requestId: randomUUID() }), "START_FAILED");
+      }
+      expect(claims).toEqual([]);
+      await expectNothingCharged(user, startBalance);
+
+      // The page shows revision 2, but another tab edits right after the claim: the claim is undone, nothing charged.
+      editAfterClaim({ prompt: "Mara walks down, ledger in hand.", durationSeconds: 5, audioMode: "off" });
+      await expectMediaError(startClip(r, user, shot.id, randomUUID(), 2), "SHOT_CHANGED");
+      hook.afterClaim = null;
+      expect(claims).toHaveLength(1);
+      await expectClaimUndone(claims[0]);
+      await expectNothingCharged(user, startBalance);
+      expect(await fx.shot(shot.id)).toMatchObject({ revision: 3, duration_seconds: 5, audio_mode: "off" });
+
+      // The same for a keyframe.
+      editAfterClaim({ prompt: "Mara pauses on the landing.", durationSeconds: 5, audioMode: "off" });
+      await expectMediaError(startKeyframe(r, user, shot.id, randomUUID(), 3), "SHOT_CHANGED");
+      hook.afterClaim = null;
+      expect(claims).toHaveLength(2);
+      await expectClaimUndone(claims[1]);
+      await expectNothingCharged(user, startBalance);
+      await r.tick();
+      expect(r.video.submits).toHaveLength(0);
+      expect(r.image.calls).toBe(0);
+
+      // The page showing the latest revision starts normally, charged what it shows (control).
+      const latest = await fx.shot(shot.id);
+      expect(latest?.revision).toBe(4);
+      const cost = mediaJobCost({ kind: "video_clip", durationSeconds: 5, audioMode: "off" });
+      const started = await startClip(r, user, shot.id, randomUUID(), 4);
+      expect(started).toMatchObject({ status: "queued", creditsCharged: cost, replayed: false });
+      expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "succeeded" });
+      expect(r.video.submitsFor(started.jobId)).toEqual([
+        expect.objectContaining({ prompt: expect.stringContaining("Mara pauses on the landing."), durationSeconds: 5, audio: "off" }),
+      ]);
+      expect(await fx.mediaLedgerOf(user.id)).toEqual([{ type: "generation", amount: -cost }]);
+      // A later edit doesn't change the job that ran (its input was frozen at the claim).
+      await r.service.updateShot(user.id, { shotId: shot.id, shotRevision: 4, ...DIRECTION });
+      expect((await fx.job(started.jobId)).input).toMatchObject({ durationSeconds: 5, audio: "off" });
+
+      // The database owns the revision: a writer can't set or rewind it, and pointer changes don't move it.
+      const rewind = await admin.from("media_shots").update({ revision: 1 }).eq("id", shot.id).select("revision");
+      expect(rewind.error).toBeNull();
+      expect(rewind.data).toEqual([{ revision: 5 }]);
+      expect(await r.base.selectTake(user.id, shot.id, started.jobId)).toMatchObject({ selected_take_asset_id: started.jobId, revision: 5 });
+      // Two tabs saving the same revision at once: the compare-and-swap lets exactly one win.
+      const racing = await Promise.allSettled([
+        r.service.updateShot(user.id, { shotId: shot.id, shotRevision: 5, ...DIRECTION, prompt: "Version A." }),
+        r.service.updateShot(user.id, { shotId: shot.id, shotRevision: 5, ...DIRECTION, prompt: "Version B." }),
+      ]);
+      const won = racing.filter((result) => result.status === "fulfilled");
+      expect(won).toHaveLength(1);
+      const lost = racing.find((result) => result.status === "rejected");
+      expect((lost?.reason as MediaError).code).toBe("SHOT_CHANGED");
+      expect(await fx.shot(shot.id)).toMatchObject({ revision: 6, prompt: (won[0] as PromiseFulfilledResult<{ prompt: string }>).value.prompt });
+    });
+
+    it("a keyframe needs every character's approved reference (a shot without characters is scene-only), a clip an approved keyframe — refused before anything is claimed, and again right after the claim", async () => {
+      const user = await fx.createUser("media-shot-required");
+      const { r, claims, hook } = claimRig(user);
+      const { storyId } = await fx.seedStory(user);
+      const { versionId } = await fx.seedScript(user, storyId);
+      const mara = await fx.seedCharacter(user, storyId, "Mara Quinn");
+      const elias = await fx.seedCharacter(user, storyId, "Elias Venn");
+      const maraRef = (await fx.seedAsset(user, { kind: "character_reference", storyId, characterId: mara.id })).asset;
+      const eliasRef = (await fx.seedAsset(user, { kind: "character_reference", storyId, characterId: elias.id })).asset;
+      await r.service.approveReference(user.id, mara.id, maraRef.id);
+      const both = await addShot(r, user, versionId, [mara.id, elias.id]);
+      const startBalance = await fx.balanceOf(user.id);
+
+      // Elias has no approved reference; the shot has no approved keyframe: refused before anything is claimed or charged.
+      await expectMediaError(startKeyframe(r, user, both.id), "REFERENCE_REQUIRED");
+      await expectMediaError(startClip(r, user, both.id), "KEYFRAME_REQUIRED");
+      expect(claims).toEqual([]);
+      await expectNothingCharged(user, startBalance);
+
+      // Elias's reference is approved, but cleared (another tab) right after the claim: the claim is undone.
+      await r.service.approveReference(user.id, elias.id, eliasRef.id);
+      hook.afterClaim = async () => {
+        await r.base.approveReference(user.id, elias.id, null);
+      };
+      await expectMediaError(startKeyframe(r, user, both.id), "REFERENCE_REQUIRED");
+      hook.afterClaim = null;
+      expect(claims).toHaveLength(1);
+      await expectClaimUndone(claims[0]);
+      await expectNothingCharged(user, startBalance);
+      expect(r.image.calls).toBe(0);
+
+      // Approved again: the keyframe starts from both references, in character id order (control).
+      await r.service.approveReference(user.id, elias.id, eliasRef.id);
+      const first = await startKeyframe(r, user, both.id);
+      expect(await r.untilSettled(first.jobId)).toMatchObject({ status: "succeeded" });
+      const inIdOrder = [
+        [mara.id, maraRef.id],
+        [elias.id, eliasRef.id],
+      ]
+        .sort(([a], [b]) => (a < b ? -1 : 1))
+        .map(([, assetId]) => assetId);
+      const frozen = (await fx.job(first.jobId)).input as { references: { assetId: string }[] };
+      expect(frozen.references.map((reference) => reference.assetId)).toEqual(inIdOrder);
+      expect(r.image.requests[0].referenceImages.map((image) => sha256(image.bytes))).toEqual([maraRef.sha256, eliasRef.sha256]);
+
+      // A shot without characters: a scene-only keyframe (no reference images at all).
+      const scene = await addShot(r, user, versionId, [], { prompt: "The empty lighthouse stairs at dawn." });
+      const sceneKey = await startKeyframe(r, user, scene.id);
+      expect(await r.untilSettled(sceneKey.jobId)).toMatchObject({ status: "succeeded" });
+      expect(r.image.requests[1].referenceImages).toEqual([]);
+      expect(r.image.requests[1].prompt).toContain("The empty lighthouse stairs at dawn.");
+
+      // The approved keyframe cleared right after a clip's claim: undone too.
+      await r.service.approveKeyframe(user.id, both.id, first.jobId);
+      hook.afterClaim = async () => {
+        await r.base.approveKeyframe(user.id, both.id, null);
+      };
+      await expectMediaError(startClip(r, user, both.id), "KEYFRAME_REQUIRED");
+      hook.afterClaim = null;
+      await expectClaimUndone(claims[claims.length - 1]);
+
+      // Another keyframe approved right after the claim (another tab): the frozen first frame is no longer the
+      // approved one — refused (SHOT_CHANGED), undone.
+      const other = await startKeyframe(r, user, both.id);
+      expect(await r.untilSettled(other.jobId)).toMatchObject({ status: "succeeded" });
+      await r.service.approveKeyframe(user.id, both.id, first.jobId);
+      hook.afterClaim = async () => {
+        await r.base.approveKeyframe(user.id, both.id, other.jobId);
+      };
+      await expectMediaError(startClip(r, user, both.id), "SHOT_CHANGED");
+      hook.afterClaim = null;
+      await expectClaimUndone(claims[claims.length - 1]);
+      expect(r.video.submits).toHaveLength(0);
+
+      // Three keyframes charged; no clip so far.
+      expect(await fx.mediaLedgerOf(user.id)).toEqual(Array.from({ length: 3 }, () => ({ type: "generation", amount: -IMAGE_COST })));
+
+      // The keyframe the page shows as approved: the clip starts from exactly it (control).
+      const clip = await startClip(r, user, both.id);
+      expect(clip).toMatchObject({ status: "queued", creditsCharged: CLIP_COST });
+      expect(await r.untilSettled(clip.jobId)).toMatchObject({ status: "succeeded" });
+      expect((await fx.job(clip.jobId)).input).toMatchObject({ keyframe: { assetId: other.jobId } });
+      const frame = await fetch(r.video.submitsFor(clip.jobId)[0].firstFrameUrl);
+      const otherAsset = (await fx.assetsOf(user.id)).find((asset) => asset.id === other.jobId)!;
+      expect(sha256(new Uint8Array(await frame.arrayBuffer()))).toBe(otherAsset.sha256);
+      expect(await fx.balanceOf(user.id)).toBe(startBalance - 3 * IMAGE_COST - CLIP_COST);
+    });
+
+    it("clips with a provider whose terms aren't confirmed are for video testers only (checked before the claim and again after it); KLING_COMMERCIAL_TERMS_CONFIRMED opens them only when exactly \"true\"; the simulator needs neither", async () => {
+      const user = await fx.createUser("media-video-gate", { videoTester: false });
+      expect(await fx.mediaAccessRow(user.id)).toMatchObject({ user_id: user.id, video_tester: false });
+      const { r, claims, hook } = claimRig(user);
+      const { shot } = await fx.seedClipShot(user);
+      const startBalance = await fx.balanceOf(user.id);
+
+      // Invited, not a tester: images yes, clips no — refused before anything is claimed or charged.
+      expect(await r.service.getAvailability(user.id)).toEqual({ available: true, imageProvider: "gemini", video: VIDEO_NOT_FOR_INVITEE });
+      await expectMediaError(startClip(r, user, shot.id), "NO_VIDEO_ACCESS");
+      expect(claims).toEqual([]);
+      await expectNothingCharged(user, startBalance);
+      const keyframe = await startKeyframe(r, user, shot.id);
+      expect(keyframe).toMatchObject({ kind: "keyframe", status: "queued" });
+      expect(await r.service.cancelJob(user.id, keyframe.jobId)).toMatchObject({ status: "cancelled" });
+      const afterImages = await fx.balanceOf(user.id);
+      expect(afterImages).toBe(startBalance);
+      const jobsSoFar = (await fx.jobsOf(user.id)).length;
+
+      // The user can't make themselves a tester: media_access is server-only.
+      const client = await signedInClient(user);
+      const promote = await client.from("media_access").update({ video_tester: true }).eq("user_id", user.id);
+      expect(promote.error?.code).toBe("42501");
+      const read = await client.from("media_access").select("video_tester").eq("user_id", user.id);
+      expect(read.error?.code).toBe("42501");
+      expect(await fx.mediaAccessRow(user.id)).toMatchObject({ video_tester: false });
+
+      // An operator makes them a tester: clips open at once …
+      await fx.setVideoTester(user, true);
+      expect(await r.service.getAvailability(user.id)).toEqual({ available: true, imageProvider: "gemini", video: VIDEO_FOR_TESTER });
+      // … and withdraws it right after the next claim: the claim is undone, nothing charged.
+      hook.afterClaim = () => fx.setVideoTester(user, false);
+      await expectMediaError(startClip(r, user, shot.id), "NO_VIDEO_ACCESS");
+      hook.afterClaim = null;
+      expect(claims).toHaveLength(2);
+      await expectClaimUndone(claims[1]);
+      expect(await fx.jobsOf(user.id)).toHaveLength(jobsSoFar);
+      expect(await fx.balanceOf(user.id)).toBe(startBalance);
+
+      // A tester again: the clip starts (control) — and withdrawing the flag afterwards never stops it (like access, D-12).
+      await fx.setVideoTester(user, true);
+      const started = await startClip(r, user, shot.id);
+      expect(started).toMatchObject({ status: "queued", creditsCharged: CLIP_COST });
+      await fx.setVideoTester(user, false);
+      expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "succeeded" });
+      expect(await fx.ledgerFor(user.id, started.jobId)).toEqual([{ type: "generation", amount: -CLIP_COST }]);
+
+      // The production terms check (productionVideoTermsConfirmed) with a FAKE provider under Kling's name — the
+      // Kling adapter is never built and nothing leaves the machine. Not a tester (the flag was withdrawn above).
+      const kling = new FakeVideoProvider(KLING_PROVIDER_NAME);
+      const k = rig(user, { providersOf: { image: new FakeImageProvider(`fake-image-${randomUUID().slice(0, 8)}`), video: kling } });
+      const klingShot = await fx.seedClipShot(user);
+      const beforeKling = await fx.balanceOf(user.id);
+      const klingJobs = (await fx.jobsOf(user.id)).length;
+      for (const value of ["", "TRUE", "True", " true", "true ", "yes", "1", "false"]) {
+        vi.stubEnv("KLING_COMMERCIAL_TERMS_CONFIRMED", value);
+        expect(isKlingTermsConfirmed(), JSON.stringify(value)).toBe(false);
+        expect(await k.service.getAvailability(user.id), JSON.stringify(value)).toEqual({
+          available: true,
+          imageProvider: "gemini",
+          video: VIDEO_NOT_FOR_INVITEE,
+        });
+        await expectMediaError(startClip(k, user, klingShot.shot.id), "NO_VIDEO_ACCESS");
+      }
+      expect(await fx.jobsOf(user.id)).toHaveLength(klingJobs);
+      expect(await fx.balanceOf(user.id)).toBe(beforeKling);
+      // Exactly "true": open to every invited user (still invite-only).
+      vi.stubEnv("KLING_COMMERCIAL_TERMS_CONFIRMED", "true");
+      expect(await k.service.getAvailability(user.id)).toEqual({ available: true, imageProvider: "gemini", video: { available: true, provider: "kling" } });
+      const confirmed = await startClip(k, user, klingShot.shot.id);
+      expect(confirmed).toMatchObject({ status: "queued", creditsCharged: CLIP_COST });
+      expect(await fx.job(confirmed.jobId)).toMatchObject({ provider: KLING_PROVIDER_NAME, model: kling.model });
+      // The flag opens it only for that provider name: the rig's other fake stays tester-only.
+      expect(await r.service.getAvailability(user.id)).toEqual({ available: true, imageProvider: "gemini", video: VIDEO_NOT_FOR_INVITEE });
+      // Cancelled before any worker sent it: refunded; the fake was never asked for anything.
+      expect(await k.service.cancelJob(user.id, confirmed.jobId)).toMatchObject({ status: "cancelled" });
+      expect(kling.submits).toEqual([]);
+      expect(await fx.balanceOf(user.id)).toBe(beforeKling);
+
+      // The local video simulator isn't a vendor: no tester flag or terms needed (media stays invite-only).
+      vi.stubEnv("KLING_COMMERCIAL_TERMS_CONFIRMED", "");
+      const simulated = rig(user, { videoProvider: createSimulatedVideoProvider() });
+      expect(await simulated.service.getAvailability(user.id)).toEqual({
+        available: true,
+        imageProvider: "gemini",
+        video: { available: true, provider: "simulated" },
+      });
+      const outsider = await fx.createUser("media-video-gate-uninvited", { mediaAccess: false });
+      expect(await simulated.service.getAvailability(outsider.id)).toEqual({ available: false, reason: "no_access" });
+    });
+
+    it("a provider that can't take the same job id again (Kling's rule): an ambiguous submit that created nothing fails EXPIRED after two lookups apart found nothing — refunded once, exactly one submit; a task that does exist is still adopted", async () => {
+      const user = await fx.createUser("media-no-resubmit");
+      const gapMs = 300;
+      const r = rig(user, { fakeVideo: { supportsSameIdResubmit: false }, timings: { reconcileLookupGapMs: gapMs } });
+      expect(r.video.supportsSameIdResubmit).toBe(false);
+      const { shot } = await fx.seedClipShot(user);
+      const startBalance = await fx.balanceOf(user.id);
+      r.video.ambiguousSubmitNotCreated();
+      const { jobId } = await startClip(r, user, shot.id);
+
+      await r.tick();
+      const sent = await fx.job(jobId);
+      expect(sent).toMatchObject({ status: "reconciling", provider_task_id: null });
+      expect(sent.submitted_at).not.toBeNull();
+      // The first lookup finds nothing: still reconciling, nothing sent again.
+      await r.tickUntil(jobId, () => r.video.lookups.length >= 1, 60);
+      expect(r.video.lookups).toEqual([jobId]);
+      expect((await fx.job(jobId)).status).toBe("reconciling");
+      const firstMissAt = Date.parse((await fx.job(jobId)).deadline_at!);
+      // The second, at least the gap later, finds nothing either: EXPIRED (the P1.1 engine would resubmit here).
+      const settled = await r.tickUntil(jobId, (job) => job.status !== "reconciling", 60);
+      expect(settled).toMatchObject({ status: "failed", error_code: "EXPIRED" });
+      expect(r.video.lookups).toEqual([jobId, jobId]);
+      expect(Date.now() - firstMissAt).toBeGreaterThanOrEqual(gapMs);
+      expect(r.video.submitsFor(jobId).map((submit) => submit.outcome)).toEqual(["ambiguous_not_created"]);
+      expect(r.video.tasksFor(jobId)).toEqual([]);
+      await expectRefundedOnce(r, user, jobId, "EXPIRED", CLIP_COST, startBalance);
+      // Its estimate keeps counting against the caps (a task might exist after all): never released.
+      expect(await fx.reservation(jobId)).toMatchObject({ estimate_micros: FAKE_VIDEO_PRICES_PER_SECOND.native * 5, released_at: null });
+      // Later ticks never send it again.
+      for (let i = 0; i < 3; i++) await r.tick();
+      expect(r.video.submitsFor(jobId)).toHaveLength(1);
+      expect((await fx.job(jobId)).status).toBe("failed");
+
+      // Control: an ambiguous submit that DID create the task is found by job id and adopted — one submit, one task.
+      const next = await fx.seedClipShot(user);
+      r.video.ambiguousSubmitCreated();
+      const adopted = await startClip(r, user, next.shot.id);
+      expect(await r.untilSettled(adopted.jobId, 80)).toMatchObject({ status: "succeeded", credits_refunded: false });
+      expect(r.video.submitsFor(adopted.jobId)).toHaveLength(1);
+      expect(r.video.tasksFor(adopted.jobId)).toHaveLength(1);
+      expect(await fx.ledgerFor(user.id, adopted.jobId)).toEqual([{ type: "generation", amount: -CLIP_COST }]);
+    });
+
+    it("a shot can be removed only while nothing was ever generated for it — and the database refuses it too", async () => {
+      const user = await fx.createUser("media-shot-remove");
+      const stranger = await fx.createUser("media-shot-remove-other");
+      const r = rig(user);
+      const { storyId } = await fx.seedStory(user);
+      const { versionId } = await fx.seedScript(user, storyId);
+      const mara = await fx.seedCharacter(user, storyId);
+
+      // Never used: removed with its character links (and any file stored for it, which leaves a tombstone).
+      const unused = await addShot(r, user, versionId, [mara.id]);
+      const { asset } = await fx.seedAsset(user, { kind: "keyframe", storyId, shotId: unused.id });
+      await expectMediaError(r.service.removeShot(stranger.id, unused.id), "SHOT_NOT_FOUND");
+      await r.service.removeShot(user.id, unused.id);
+      expect(await fx.shot(unused.id)).toBeNull();
+      expect(await fx.shotCharactersOf(unused.id)).toEqual([]);
+      expect((await fx.assetsOf(user.id)).filter((row) => row.id === asset.id)).toEqual([]);
+      const { data: tombstones } = await admin.from("media_storage_tombstones").select("path").eq("bucket", MEDIA_BUCKET).eq("path", asset.path);
+      expect(tombstones).toEqual([{ path: asset.path }]);
+      expect(await fx.character(mara.id)).toMatchObject({ id: mara.id });
+      await expectMediaError(r.service.removeShot(user.id, unused.id), "SHOT_NOT_FOUND");
+      await expectMediaError(r.service.removeShot(user.id, "not-a-uuid"), "SHOT_NOT_FOUND");
+
+      // Something was generated (even a job cancelled and refunded since): it stays, with its job and ledger rows.
+      const used = await addShot(r, user, versionId, []);
+      const job = await startKeyframe(r, user, used.id);
+      expect(await r.service.cancelJob(user.id, job.jobId)).toMatchObject({ status: "cancelled" });
+      await expectMediaError(r.service.removeShot(user.id, used.id), "SHOT_IN_USE");
+      expect(await fx.shot(used.id)).toMatchObject({ id: used.id });
+      expect(await fx.job(job.jobId)).toMatchObject({ status: "cancelled", shot_id: used.id, credits_refunded: true });
+      expect(await fx.ledgerFor(user.id, job.jobId)).toEqual([
+        { type: "generation", amount: -IMAGE_COST },
+        { type: "refund", amount: IMAGE_COST },
+      ]);
+      // The database backs it (what removeShot reports as in use when a claim lands between its check and the
+      // delete): a shot with a job can't be deleted, even by the service role — the deferred key refuses it.
+      const direct = await admin.from("media_shots").delete().eq("id", used.id).select("id");
+      expect(direct.error?.code).toBe("23503");
+      expect(direct.error?.message).toContain("media_jobs_shot_owner_fk");
+      expect(await fx.shot(used.id)).toMatchObject({ id: used.id });
+      expect(await r.base.removeShot(user.id, used.id)).toBe("in_use");
+    });
+
+    it("the page's polling kick (refreshMediaAction): signed in, media on and a job the worker works on — at most mediaRefreshKicks per window per user (rate_limit_counters, user subject); it never runs anything itself", async () => {
+      const user = await fx.createUser("media-refresh");
+      const other = await fx.createUser("media-refresh-other");
+      const r = rig([user, other]);
+      const bucket = "media_refresh_kicks";
+      const { limit, windowSeconds } = RATE_LIMITS.mediaRefreshKicks;
+      expect({ limit, windowSeconds }).toEqual({ limit: 4, windowSeconds: 60 });
+      const userCookie = await sessionCookieFor(user);
+      const otherCookie = await sessionCookieFor(other);
+      /** One call of the action as the page's polling makes it; its `after` tasks are collected, never run. */
+      const kick = async (cookie: string | null) => {
+        request.collectAfter = true;
+        try {
+          return cookie ? await withSession(cookie, () => refreshMediaAction()) : await refreshMediaAction();
+        } finally {
+          request.collectAfter = false;
+        }
+      };
+
+      // A queued clip of the user's (started through the rig's service; no worker runs it here).
+      const { shot } = await fx.seedClipShot(user);
+      const clip = await startClip(r, user, shot.id);
+      expect(clip.status).toBe("queued");
+
+      // Signed out: nothing.
+      expect(await kick(null)).toEqual({ kicked: false });
+      // Media off (no provider is wired in from this suite's settings): nothing, nothing counted.
+      expect(getMediaConfig().enabled).toBe(false);
+      expect(await kick(userCookie)).toEqual({ kicked: false });
+      expect(await fx.rateLimitUses(bucket, user.id)).toEqual([]);
+
+      // Media on through the settings — the local simulators, the only providers a setting can wire here without a key.
+      vi.stubEnv("MEDIA_DEV_SIMULATED", "true");
+      vi.stubEnv("NODE_ENV", "development");
+      vi.stubEnv("VERCEL_ENV", "");
+      expect(getMediaConfig().enabled).toBe(true);
+      expect(getMediaVideoProviderKind()).toBe("simulated");
+
+      // No job the worker works on: nothing, nothing counted — also for a job that is only claimed (its start request's).
+      expect(await kick(otherCookie)).toEqual({ kicked: false });
+      const otherShot = await fx.seedClipShot(other);
+      const claimed = await r.base.claimJob({
+        userId: other.id,
+        requestId: randomUUID(),
+        kind: "video_clip",
+        characterId: null,
+        shotId: otherShot.shot.id,
+        creditsCharged: CLIP_COST,
+        estimateUsdMicros: 1,
+        provider: r.video.name,
+        model: r.video.model,
+        priceVersion: r.video.priceVersion,
+        input: { v: 1 },
+      });
+      if (!claimed || typeof claimed !== "object") throw new Error("no claim");
+      expect(await kick(otherCookie)).toEqual({ kicked: false });
+      await r.base.deleteClaim(claimed.id);
+      expect(await fx.rateLimitUses(bucket, other.id)).toEqual([]);
+      expect(request.afterTasks).toEqual([]);
+
+      // Fixed windows aligned to the epoch: start the burst well inside one.
+      const intoWindow = (Date.now() / 1000) % windowSeconds;
+      if (windowSeconds - intoWindow < 15) await new Promise((resolve) => setTimeout(resolve, (windowSeconds - intoWindow + 0.5) * 1000));
+
+      // A running job: at most `limit` kicks per window; each one only schedules a worker run after the response.
+      const results = [];
+      for (let i = 0; i < limit + 2; i++) results.push(await kick(userCookie));
+      expect(results).toEqual([...Array.from({ length: limit }, () => ({ kicked: true })), { kicked: false }, { kicked: false }]);
+      expect(await fx.rateLimitUses(bucket, user.id)).toEqual([limit]);
+      expect(request.afterTasks).toHaveLength(limit);
+      expect(request.afterTasks.every((task) => typeof task === "function")).toBe(true);
+      // The kick itself changed nothing: the clip is still queued, untouched.
+      expect(await fx.job(clip.jobId)).toMatchObject({ status: "queued", attempts: 0, submitted_at: null });
+
+      // Another user has their own budget.
+      const theirs = await startClip(r, other, otherShot.shot.id);
+      expect(await kick(otherCookie)).toEqual({ kicked: true });
+      expect(await fx.rateLimitUses(bucket, other.id)).toEqual([1]);
+      // Once nothing runs any more, the polling's asks are free and kick nothing.
+      expect(await r.service.cancelJob(other.id, theirs.jobId)).toMatchObject({ status: "cancelled" });
+      expect(await kick(otherCookie)).toEqual({ kicked: false });
+      expect(await fx.rateLimitUses(bucket, other.id)).toEqual([1]);
+      expect(request.afterTasks).toHaveLength(limit + 1);
+      expect(await r.service.cancelJob(user.id, clip.jobId)).toMatchObject({ status: "cancelled" });
+    }, 60_000);
+
+    it("the local video simulator (no provider, no network): a real H.264 / AAC MP4 the worker gets through downloadResult — never a fetch — validates, stores and the asset route serves with byte ranges, for an invited user who isn't a video tester", async () => {
+      const user = await fx.createUser("media-simulated-video", { videoTester: false });
+      let ahead = 0;
+      const r = rig(user, { videoProvider: createSimulatedVideoProvider({ now: () => Date.now() + ahead }) });
+      const { shot } = await fx.seedClipShot(user);
+      const startBalance = await fx.balanceOf(user.id);
+
+      expect(await r.service.getAvailability(user.id)).toEqual({ available: true, imageProvider: "gemini", video: { available: true, provider: "simulated" } });
+      const started = await startClip(r, user, shot.id);
+      expect(started).toMatchObject({ status: "queued", creditsCharged: CLIP_COST });
+
+      await r.tick();
+      const submitted = await fx.job(started.jobId);
+      expect(submitted).toMatchObject({ status: "provider_processing", provider: SIMULATED_VIDEO_PROVIDER_NAME, model: "simulated" });
+      const task = parseSimulatedTaskId(submitted.provider_task_id!);
+      expect(task).toMatchObject({ jobId: started.jobId, durationSeconds: 5, audio: "native" });
+      // "Rendering" for SIMULATED_VIDEO_RENDER_MS after the submit (the simulator's clock is moved on instead of waiting).
+      await r.tick();
+      expect((await fx.job(started.jobId)).status).toBe("provider_processing");
+      ahead = SIMULATED_VIDEO_RENDER_MS + 1_000;
+      expect(await r.untilSettled(started.jobId)).toMatchObject({
+        status: "succeeded",
+        output_asset_id: started.jobId,
+        actual_usd_micros: 0,
+        credits_refunded: false,
+      });
+      // The estimate is a token micro-dollar (a start needs one above zero); nothing is spent, nothing fetched.
+      expect(await fx.reservation(started.jobId)).toMatchObject({ estimate_micros: 1, actual_micros: 0 });
+      expect(r.video.fetches).toEqual([]);
+      expect(r.video.submits).toEqual([]);
+
+      const asset = (await fx.assetsOf(user.id)).find((row) => row.id === started.jobId)!;
+      expect(asset).toMatchObject({
+        kind: "video_clip",
+        shot_id: shot.id,
+        mime: MEDIA_MIME.mp4,
+        width: SIMULATED_VIDEO_WIDTH,
+        height: SIMULATED_VIDEO_HEIGHT,
+        duration_ms: 5_000,
+        has_audio: true,
+        video_codec: "avc1",
+        provider: SIMULATED_VIDEO_PROVIDER_NAME,
+        status: "ready",
+      });
+      const stored = (await fx.download(asset.path))!;
+      expect(sha256(stored)).toBe(asset.sha256);
+      expect(
+        validateVideo(stored, { maxBytes: MEDIA_LIMITS.maxClipBytes, expectedDurationMs: 5_000, toleranceMs: 0, requireAudio: true }),
+      ).toMatchObject({ mime: MEDIA_MIME.mp4, width: 360, height: 640, durationMs: 5_000, hasAudio: true, videoCodec: "avc1" });
+      // Exactly what the simulator renders for that task (deterministic; no state between the submit and the download).
+      expect(sha256(stored)).toBe(sha256(renderSimulatedMp4(5, "native", task!.hash)));
+
+      // Served like any clip: the <video> element's range requests.
+      const cookie = await sessionCookieFor(user);
+      const head = await getAsset(asset.id, cookie, { range: "bytes=0-1023" });
+      expect(head.status).toBe(206);
+      expect(head.headers.get("content-range")).toBe(`bytes 0-1023/${stored.byteLength}`);
+      expect(await bodyOf(head)).toEqual(stored.subarray(0, 1024));
+      // Credits are still charged in the local ledger.
+      expect(await fx.mediaLedgerOf(user.id)).toEqual([{ type: "generation", amount: -CLIP_COST }]);
+      expect(await fx.balanceOf(user.id)).toBe(startBalance - CLIP_COST);
     });
   });
 });

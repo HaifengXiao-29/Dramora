@@ -22,9 +22,11 @@ import {
 import { OutlineBriefCard } from "@/components/episodes/outline-brief-card";
 import { RestoreEpisodeVersionButton } from "@/components/episodes/restore-episode-version-button";
 import { failedChangeRetry } from "@/components/episodes/retry";
+import { VideoShots } from "@/components/media/video-shots";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { isAIConfigured } from "@/lib/ai/config";
+import type { EpisodeScript } from "@/lib/ai/schemas/episode";
 import { requireUser } from "@/lib/auth/session";
 import { getCreditTopUpPath } from "@/lib/billing/credit-path.server";
 import { episodeOperationCost } from "@/lib/config/episodes";
@@ -36,12 +38,14 @@ import {
   type EpisodeSummary,
   type EpisodeVersionSummary,
 } from "@/lib/db/episodes";
+import { listStoryCharacterMedia, listVersionShots, type CharacterMedia, type ShotMedia } from "@/lib/db/media";
 import { readStory, readStoryVersion } from "@/lib/db/stories";
 import { EPISODE_ERROR_MESSAGES } from "@/lib/episodes/errors";
 import { renderScreenplay } from "@/lib/episodes/screenplay";
 import { getEpisodeService } from "@/lib/episodes/service";
 import { formatDateTime } from "@/lib/format";
 import { logger } from "@/lib/logger";
+import { getMediaService, type MediaAvailability } from "@/lib/media/service";
 import { episodeNumberSchema } from "@/lib/validation/episode";
 
 /**
@@ -79,14 +83,71 @@ async function settleInterrupted(userId: string) {
 }
 
 /**
+ * Whether media (and video clips) are available to this user (invite-only,
+ * media enabled, an image provider; clips: a video provider the user may
+ * use). Never throws: anything unexpected is "unavailable", and then the
+ * page shows nothing about shots. Only when available, the same lazy
+ * recovery as above for media: settle this user's interrupted starts and
+ * retry pending refunds before reading.
+ */
+async function loadMediaAvailability(userId: string): Promise<MediaAvailability> {
+  let availability: MediaAvailability;
+  try {
+    availability = await getMediaService().getAvailability(userId);
+  } catch (error) {
+    logger.error("media.episode_availability_failed", { userId, error });
+    return { available: false, reason: "disabled" };
+  }
+  if (availability.available) {
+    try {
+      await getMediaService().settleUnfinished(userId);
+    } catch (error) {
+      logger.error("media.episode_settle_failed", { userId, error });
+    }
+  }
+  return availability;
+}
+
+/** The pinned version's shots with their keyframes, clips and jobs (through RLS), or null when unreadable. */
+async function loadShots(versionId: string): Promise<ShotMedia[] | null> {
+  try {
+    return await listVersionShots(versionId);
+  } catch (error) {
+    logger.warn("media.episode_shots_failed", { error });
+    return null;
+  }
+}
+
+/** The story's character profiles (names, approved references), or null when unreadable. */
+async function loadCharacterMedia(storyId: string): Promise<CharacterMedia[] | null> {
+  try {
+    return await listStoryCharacterMedia(storyId);
+  } catch (error) {
+    logger.warn("media.episode_characters_failed", { error });
+    return null;
+  }
+}
+
+/** A generated version's script (another than the one shown: an edit's ancestor), or null when unreadable. */
+async function loadVersionScript(episodeId: string, versionId: string): Promise<EpisodeScript | null> {
+  try {
+    const version = await readEpisodeVersion(episodeId, versionId);
+    return version?.status === "completed" ? version.script : null;
+  } catch (error) {
+    logger.warn("media.episode_pin_script_failed", { error });
+    return null;
+  }
+}
+
+/**
  * Everything the workspace shows: the user's story (RLS), its current outline
- * entry for this episode, and the episode's script and history. Memoized per
- * request, so generateMetadata and the page share one settle and one set of
- * reads.
+ * entry for this episode, and the episode's script and history, and whether
+ * media is available to the user. Memoized per request, so generateMetadata
+ * and the page share one settle and one set of reads.
  */
 const loadWorkspace = cache(async (storyId: string, episodeNumber: number) => {
   const { user } = await requireUser();
-  await settleInterrupted(user.id);
+  const [, media] = await Promise.all([settleInterrupted(user.id), loadMediaAvailability(user.id)]);
 
   // Uncached: settling may have just changed things.
   const story = await readStory(storyId);
@@ -103,6 +164,7 @@ const loadWorkspace = cache(async (storyId: string, episodeNumber: number) => {
   ]);
 
   return {
+    media,
     story,
     hasOutline: outline !== null,
     outlineNumbers: outline?.episodes.map((entry) => entry.number) ?? [],
@@ -160,7 +222,7 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
 
   const workspace = await loadWorkspace(id, episodeNumber);
   if (!workspace) notFound();
-  const { story, hasOutline, outlineNumbers, outlineEpisode, episode, versions, current } = workspace;
+  const { media, story, hasOutline, outlineNumbers, outlineEpisode, episode, versions, current } = workspace;
 
   const processing = versions.find((version) => version.status === "processing") ?? null;
   // Episodes come from the outline; one that left it stays reachable while it has a script.
@@ -216,6 +278,21 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
       : current?.versionNumber
         ? `Version ${current.versionNumber} is current.`
         : "No script yet.";
+
+  // Video shots: only for a user who may make clips, and for a shown script. They belong to a generated
+  // version — the one shown, or an edit's generated ancestor (null when it isn't in the loaded history).
+  const video = media.available && media.video.available ? { imageProvider: media.imageProvider, videoProvider: media.video.provider } : null;
+  const pinCandidate = shown ? (shown.kind === "edit" ? generatedAncestor(shown, versions) : shown) : null;
+  const pin = pinCandidate?.status === "completed" ? pinCandidate : null;
+  const showShots = video !== null && shown !== null && episode !== null && scriptText !== null;
+  const [shotList, characterMedia, pinScript] =
+    showShots && pin && episode && shown
+      ? await Promise.all([
+          loadShots(pin.id),
+          loadCharacterMedia(story.id),
+          pin.id === shown.id ? shown.script : loadVersionScript(episode.id, pin.id),
+        ])
+      : [null, null, null];
 
   const previousNumber = outlineNumbers.includes(episodeNumber - 1) ? episodeNumber - 1 : null;
   const nextNumber = outlineNumbers.includes(episodeNumber + 1) ? episodeNumber + 1 : null;
@@ -413,6 +490,21 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
                 blockedReason={blockedReason ?? rewriteDisabledReason}
               />
             )}
+
+            {showShots && video && shown ? (
+              <VideoShots
+                storyId={story.id}
+                shown={{ id: shown.id, versionNumber: shown.versionNumber, kind: shown.kind }}
+                pin={pin ? { id: pin.id, versionNumber: pin.versionNumber } : null}
+                script={pinScript}
+                shots={shotList}
+                characterMedia={characterMedia}
+                imageProvider={video.imageProvider}
+                videoProvider={video.videoProvider}
+                balance={balance}
+                creditPath={creditPath}
+              />
+            ) : null}
           </div>
 
           <div className="min-w-0 xl:col-start-2 xl:row-start-1">

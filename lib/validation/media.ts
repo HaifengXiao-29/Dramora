@@ -39,13 +39,14 @@ const wholeNumber = (message: string) =>
     z.number({ message }).int(message),
   );
 
-/** The largest profile revision Postgres' integer column holds. */
+/** The largest revision Postgres' integer columns hold (profile_revision, a shot's revision). */
 const MAX_REVISION = 2_147_483_647;
 
 /**
- * The character profile revision the page showed (a hidden field): stale
- * pages are refused (PROFILE_CHANGED) instead of overwriting or generating
- * from a description the user didn't see. `min` 0 means "no profile yet".
+ * A revision the page showed (a hidden field): a character profile's
+ * (stale pages are refused with PROFILE_CHANGED instead of overwriting or
+ * generating from a description the user didn't see; `min` 0 means "no
+ * profile yet") or a shot's (SHOT_CHANGED, see shotRevision).
  */
 const shownRevision = (min: 0 | 1) =>
   z.preprocess(
@@ -73,14 +74,27 @@ export const startCharacterReferenceSchema = z.object({
   shownRevision: shownRevision(1),
 });
 
+/** A shot id (a hidden field or a route parameter). */
+const shotId = id("Shot not found.");
+
+/**
+ * The shot revision the page showed (a hidden field): a keyframe or clip is
+ * generated, and a shot edited, only from the direction the user saw — a
+ * page that went stale (another tab edited the shot) is refused
+ * (SHOT_CHANGED) before anything is claimed or charged.
+ */
+const shotRevision = shownRevision(1);
+
 export const startKeyframeSchema = z.object({
   requestId,
-  shotId: id("Shot not found."),
+  shotId,
+  shotRevision,
 });
 
 export const startVideoClipSchema = z.object({
   requestId,
-  shotId: id("Shot not found."),
+  shotId,
+  shotRevision,
 });
 
 export const cancelMediaJobSchema = z.object({
@@ -117,11 +131,12 @@ export const clearReferenceSchema = z.object({
   characterId: id("Character not found."),
 });
 
-export const createShotSchema = z.object({
-  episodeVersionId: id("Script version not found."),
-  sceneNumber: wholeNumber("Choose a scene.").pipe(
-    z.number().min(1, "Choose a scene.").max(EPISODE_LIMITS.scenesMax, "Choose a scene."),
-  ),
+/**
+ * A shot's direction — what the user can edit later (a new shot revision):
+ * the prompt, the clip length and whether it has sound. A clip's price
+ * follows the length and the sound.
+ */
+const shotDirection = {
   prompt: boundedText(MEDIA_LIMITS.promptMaxChars, "prompt", true),
   durationSeconds: wholeNumber("Choose a clip length.").pipe(
     z
@@ -130,6 +145,19 @@ export const createShotSchema = z.object({
       .transform((value) => value as VideoDuration),
   ),
   audioMode: z.enum(VIDEO_AUDIO_MODES, { message: "Choose whether the clip has sound." }),
+};
+
+/**
+ * A new shot of one scene of a script version, with up to three of the
+ * story's characters. The characters are fixed at creation (to change them,
+ * add a new shot); the direction can be edited (updateShotSchema).
+ */
+export const createShotSchema = z.object({
+  episodeVersionId: id("Script version not found."),
+  sceneNumber: wholeNumber("Choose a scene.").pipe(
+    z.number().min(1, "Choose a scene.").max(EPISODE_LIMITS.scenesMax, "Choose a scene."),
+  ),
+  ...shotDirection,
   characterIds: z.array(id("Character not found."), { message: "Character not found." }).superRefine((ids, ctx) => {
     if (ids.length > MEDIA_LIMITS.maxCharactersPerShot) {
       ctx.addIssue({ code: "custom", message: `Choose at most ${MEDIA_LIMITS.maxCharactersPerShot} characters.` });
@@ -137,6 +165,41 @@ export const createShotSchema = z.object({
       ctx.addIssue({ code: "custom", message: "Choose each character once." });
     }
   }),
+});
+
+/**
+ * Editing a shot's direction from the page: saved only while the shot is
+ * still at the revision the page showed (a compare-and-swap; else
+ * SHOT_CHANGED). The script version, scene and characters never change.
+ */
+export const updateShotSchema = z.object({
+  shotId,
+  shotRevision,
+  ...shotDirection,
+});
+
+/** Removing a shot (allowed only while nothing was ever generated for it). */
+export const removeShotSchema = z.object({
+  shotId,
+});
+
+/**
+ * An asset to point a shot at, or null to clear the pointer (an empty form
+ * field is null too). A missing field is invalid: clearing is never implied.
+ */
+const assetOrNone = (message: string) =>
+  z.preprocess((value) => (value === "" ? null : value), id(message).nullable());
+
+/** Approving one of the shot's keyframes as the first frame its clips start from (null: clear it). */
+export const approveKeyframeSchema = z.object({
+  shotId,
+  assetId: assetOrNone("Image not found."),
+});
+
+/** Selecting one of the shot's clips as its take (null: clear it). */
+export const selectTakeSchema = z.object({
+  shotId,
+  assetId: assetOrNone("Clip not found."),
 });
 
 /** An asset id from a URL (GET /api/media/assets/[id]): anything else is "not found". */
@@ -154,3 +217,8 @@ export type ApproveReferenceInput = z.output<typeof approveReferenceSchema>;
 export type ClearReferenceInput = z.output<typeof clearReferenceSchema>;
 export type CreateShotInput = z.output<typeof createShotSchema>;
 export type CreateShotField = keyof z.input<typeof createShotSchema>;
+export type UpdateShotInput = z.output<typeof updateShotSchema>;
+export type UpdateShotField = keyof z.input<typeof updateShotSchema>;
+export type RemoveShotInput = z.output<typeof removeShotSchema>;
+export type ApproveKeyframeInput = z.output<typeof approveKeyframeSchema>;
+export type SelectTakeInput = z.output<typeof selectTakeSchema>;

@@ -13,7 +13,9 @@ import { MEDIA_TIMINGS } from "@/lib/media/config";
  * a cancel (MediaRepository.unleased) or the worker holding the lease
  * (MediaRepository.forLease), so a worker that lost its lease settles
  * nothing. Never used for a job whose provider task may still be running,
- * except at the end of the reconciliation horizon (EXPIRED).
+ * except EXPIRED: at the end of the reconciliation horizon, or — for a
+ * provider without same-id resubmit (Kling) — after two lookup misses (its
+ * task may still run and bill; a late result is delivered free).
  */
 
 /** One job = one provider task = one credit charge (decision D-4). */

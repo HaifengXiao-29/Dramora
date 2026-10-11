@@ -22,7 +22,14 @@
  *     a ready character_reference asset of that character (hint
  *     media_asset_pointer); a profile save is a compare-and-swap on its
  *     revision;
- *   - media_access: a user has access only with a row (grantAccess);
+ *   - shots (media_shots_guard): the revision starts at 1 and moves on once
+ *     per update that changes the prompt, duration or audio mode (a writer
+ *     can't set it); an edit is a compare-and-swap on it; a new keyframe /
+ *     selected take must be a ready keyframe / clip asset of that shot
+ *     (hint media_asset_pointer); a shot with jobs (any status) can't be
+ *     removed (media_jobs_shot_owner_fk);
+ *   - media_access: a user has access only with a row (grantAccess), and is
+ *     a video tester only when that row says so (grantVideoTester);
  *   - guarded writes filter exactly as the Supabase repository does (status
  *     and lease owner).
  *
@@ -40,17 +47,20 @@ import {
   MediaRuleError,
   SUBJECT_BUSY,
   type EpisodeVersionForShot,
+  type MediaAccess,
   type MediaAssetRow,
   type MediaCharacterRow,
   type MediaJobPatch,
   type MediaJobRow,
   type MediaJobStatus,
   type MediaRepository,
+  type MediaShotDirection,
   type MediaShotRow,
   type MediaSpendCapsMicros,
   type MediaTombstoneRow,
   type NewMediaAsset,
   type NewMediaJob,
+  type ShotRemoval,
   type WorkerJobStatus,
 } from "@/lib/media/repository";
 import type { CreditOperationResult } from "@/lib/credits/types";
@@ -98,8 +108,8 @@ export class FakeMediaRepository implements MediaRepository {
   readonly tombstones = new Map<string, MediaTombstoneRow>();
   readonly reservations = new Map<string, Reservation>();
   readonly versions = new Map<string, StoredVersion>();
-  /** media_access: the invited users. */
-  readonly access = new Set<string>();
+  /** media_access: the invited users' rows. */
+  readonly access = new Map<string, MediaAccess>();
   readonly calls: { method: string; args: unknown[] }[] = [];
   private failures = new Map<string, { mode: "throw" | "lose"; times: number }[]>();
 
@@ -214,6 +224,7 @@ export class FakeMediaRepository implements MediaRepository {
       resolution: "720p",
       keyframe_asset_id: null,
       selected_take_asset_id: null,
+      revision: 1,
       created_at: at,
       updated_at: at,
     };
@@ -271,9 +282,9 @@ export class FakeMediaRepository implements MediaRepository {
     character.approved_asset_id = assetId;
   }
 
-  /** A media_access row for each user (invited). */
+  /** A media_access row for each user (invited; a video tester only if the row already said so). */
   grantAccess(...userIds: string[]): this {
-    for (const userId of userIds) this.access.add(userId);
+    for (const userId of userIds) this.access.set(userId, this.access.get(userId) ?? { videoTester: false });
     return this;
   }
 
@@ -283,10 +294,74 @@ export class FakeMediaRepository implements MediaRepository {
     return this;
   }
 
-  setKeyframe(shotId: string, assetId: string): void {
+  /** Makes invited users video testers (media_access.video_tester; their rows must exist, like an UPDATE). */
+  grantVideoTester(...userIds: string[]): this {
+    for (const userId of userIds) {
+      const row = this.access.get(userId);
+      if (row) row.videoTester = true;
+    }
+    return this;
+  }
+
+  /** Clears the users' video tester flags (they stay invited). */
+  revokeVideoTester(...userIds: string[]): this {
+    for (const userId of userIds) {
+      const row = this.access.get(userId);
+      if (row) row.videoTester = false;
+    }
+    return this;
+  }
+
+  /** Sets the approved keyframe directly, WITHOUT the database's pointer rule (for seeding states the rule would refuse). */
+  setKeyframe(shotId: string, assetId: string | null): void {
     const shot = this.shots.get(shotId);
     if (!shot) throw new Error("no shot");
     shot.keyframe_asset_id = assetId;
+  }
+
+  /** Edits a shot's direction directly as the database would (the revision moves on when it changes). */
+  editShot(shotId: string, direction: Partial<MediaShotDirection>): MediaShotRow {
+    const shot = this.shots.get(shotId);
+    if (!shot) throw new Error("no shot");
+    this.applyShot(shot, {
+      prompt: direction.prompt ?? shot.prompt,
+      duration_seconds: direction.durationSeconds ?? shot.duration_seconds,
+      audio_mode: direction.audioMode ?? shot.audio_mode,
+    });
+    return clone(shot);
+  }
+
+  /** media_shots_guard on an update: the revision is the database's (bumped once when the direction changes). */
+  private applyShot(shot: MediaShotRow, patch: Partial<Pick<MediaShotRow, "prompt" | "duration_seconds" | "audio_mode">>): void {
+    const next = { ...shot, ...patch };
+    const changed =
+      next.prompt !== shot.prompt || next.duration_seconds !== shot.duration_seconds || next.audio_mode !== shot.audio_mode;
+    // CHECK constraints the edit must pass (media_shots).
+    if (next.prompt.length < 1 || next.prompt.length > 2000 || next.prompt.trim() === "") throw dbError("updateShot", "23514", "prompt");
+    if (next.duration_seconds !== 5 && next.duration_seconds !== 8) throw dbError("updateShot", "23514", "duration_seconds");
+    if (next.audio_mode !== "native" && next.audio_mode !== "off") throw dbError("updateShot", "23514", "audio_mode");
+    Object.assign(shot, patch, { revision: changed ? shot.revision + 1 : shot.revision, updated_at: this.iso() });
+  }
+
+  /** media_shots_guard's pointer rule: a new pointer must be a ready asset of this shot of the right kind. */
+  private setShotPointer(
+    operation: "approveKeyframe" | "selectTake",
+    userId: string,
+    shotId: string,
+    assetId: string | null,
+  ): MediaShotRow | null {
+    const shot = this.shots.get(shotId);
+    if (!shot || shot.user_id !== userId) return null;
+    const column = operation === "approveKeyframe" ? "keyframe_asset_id" : "selected_take_asset_id";
+    const kind = operation === "approveKeyframe" ? "keyframe" : "video_clip";
+    if (assetId !== null && assetId !== shot[column]) {
+      const asset = this.assets.get(assetId);
+      if (!asset || asset.shot_id !== shot.id || asset.kind !== kind || asset.status !== "ready") {
+        throw new MediaRuleError(operation, "media_asset_pointer");
+      }
+    }
+    Object.assign(shot, { [column]: assetId, updated_at: this.iso() });
+    return clone(shot);
   }
 
   job(id: string): MediaJobRow {
@@ -389,8 +464,11 @@ export class FakeMediaRepository implements MediaRepository {
 
   // ---------------------------------------------------------------- access
 
-  hasMediaAccess(userId: string) {
-    return this.run("hasMediaAccess", [userId], () => this.access.has(userId));
+  getMediaAccess(userId: string) {
+    return this.run("getMediaAccess", [userId], () => {
+      const row = this.access.get(userId);
+      return row ? { ...row } : null;
+    });
   }
 
   // ---------------------------------------------------------------- characters
@@ -473,9 +551,13 @@ export class FakeMediaRepository implements MediaRepository {
     });
   }
 
-  countShots(userId: string, versionId: string, sceneNumber: number) {
-    return this.run("countShots", [userId, versionId, sceneNumber], () =>
-      [...this.shots.values()].filter((s) => s.user_id === userId && s.episode_version_id === versionId && s.scene_number === sceneNumber).length,
+  listShots(userId: string, versionId: string) {
+    return this.run("listShots", [userId, versionId], () =>
+      [...this.shots.values()]
+        .filter((s) => s.user_id === userId && s.episode_version_id === versionId)
+        .sort((a, b) => a.scene_number - b.scene_number || a.position - b.position || a.created_at.localeCompare(b.created_at))
+        .slice(0, 60)
+        .map(clone),
     );
   }
 
@@ -528,12 +610,49 @@ export class FakeMediaRepository implements MediaRepository {
 
   deleteShot(userId: string, shotId: string) {
     return this.run("deleteShot", [userId, shotId], () => {
-      const shot = this.shots.get(shotId);
-      if (!shot || shot.user_id !== userId) return;
-      if ([...this.jobs.values()].some((job) => job.shot_id === shotId)) throw dbError("deleteShot", "23503", "media_jobs_shot_owner_fk");
-      this.shots.delete(shotId);
-      for (let i = this.shotCharacters.length - 1; i >= 0; i--) if (this.shotCharacters[i].shot_id === shotId) this.shotCharacters.splice(i, 1);
+      this.dropShot("deleteShot", userId, shotId);
     });
+  }
+
+  /** Deletes the shot with its links and files (tombstoned); a shot with jobs is refused at commit (23503). */
+  private dropShot(operation: string, userId: string, shotId: string): boolean {
+    const shot = this.shots.get(shotId);
+    if (!shot || shot.user_id !== userId) return false;
+    if ([...this.jobs.values()].some((job) => job.shot_id === shotId)) throw dbError(operation, "23503", "media_jobs_shot_owner_fk");
+    this.shots.delete(shotId);
+    for (let i = this.shotCharacters.length - 1; i >= 0; i--) if (this.shotCharacters[i].shot_id === shotId) this.shotCharacters.splice(i, 1);
+    for (const asset of [...this.assets.values()]) {
+      if (asset.shot_id !== shotId) continue;
+      this.assets.delete(asset.id);
+      this.putTombstone(asset.bucket, asset.path);
+    }
+    return true;
+  }
+
+  removeShot(userId: string, shotId: string) {
+    return this.run("removeShot", [userId, shotId], (): ShotRemoval => {
+      const shot = this.shots.get(shotId);
+      if (!shot || shot.user_id !== userId) return "not_found";
+      if ([...this.jobs.values()].some((job) => job.shot_id === shotId)) return "in_use";
+      return this.dropShot("removeShot", userId, shotId) ? "removed" : "not_found";
+    });
+  }
+
+  updateShot(userId: string, shotId: string, expectedRevision: number, direction: MediaShotDirection) {
+    return this.run("updateShot", [userId, shotId, expectedRevision, direction], () => {
+      const shot = this.shots.get(shotId);
+      if (!shot || shot.user_id !== userId || shot.revision !== expectedRevision) return null;
+      this.applyShot(shot, { prompt: direction.prompt, duration_seconds: direction.durationSeconds, audio_mode: direction.audioMode });
+      return clone(shot);
+    });
+  }
+
+  approveKeyframe(userId: string, shotId: string, assetId: string | null) {
+    return this.run("approveKeyframe", [userId, shotId, assetId], () => this.setShotPointer("approveKeyframe", userId, shotId, assetId));
+  }
+
+  selectTake(userId: string, shotId: string, assetId: string | null) {
+    return this.run("selectTake", [userId, shotId, assetId], () => this.setShotPointer("selectTake", userId, shotId, assetId));
   }
 
   findShot(userId: string, shotId: string) {

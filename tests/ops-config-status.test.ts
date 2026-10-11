@@ -31,9 +31,17 @@ const MEDIA_CAPS = {
   MEDIA_SPEND_GLOBAL_DAILY_USD: "21.5",
   MEDIA_SPEND_GLOBAL_MONTHLY_USD: "201.25",
 };
-const MEDIA_NAMES = ["MEDIA_ENABLED", ...Object.keys(MEDIA_CAPS), "GEMINI_API_KEY", "MEDIA_DEV_SIMULATED"];
+const KLING_NAMES = ["KLING_API_KEY", "KLING_RESULT_HOSTS", "KLING_WEBHOOK_SECRET", "KLING_CONCURRENCY", "KLING_COMMERCIAL_TERMS_CONFIRMED"];
+const MEDIA_NAMES = ["MEDIA_ENABLED", ...Object.keys(MEDIA_CAPS), "GEMINI_API_KEY", "MEDIA_DEV_SIMULATED", ...KLING_NAMES];
 /** A dummy Gemini key (never a real one): config.status must never log it. */
 const GEMINI_KEY = "test-gemini-key-value-777-0123456789";
+/** Dummy Kling settings (never real ones): config.status must never log them. */
+const KLING = {
+  KLING_API_KEY: "test-kling-key-value-888-0123456789",
+  KLING_RESULT_HOSTS: "results.kling-cdn-example.com",
+  KLING_WEBHOOK_SECRET: "whsec_dGVzdHNlY3JldHRlc3RzZWNyZXR0ZXN0c2VjcmV0MTI=",
+  KLING_CONCURRENCY: "5",
+};
 
 const ALL_NAMES = [
   ...Object.keys(SECRETS),
@@ -89,7 +97,15 @@ describe("getConfigStatus", () => {
       cronSecret: true,
       rateLimitSalt: true,
       anthropicEnvOverrides: [],
-      media: { enabled: false, reason: "disabled", spendCapsConfigured: false, providers: "none", imageProvider: "none" },
+      media: {
+        enabled: false,
+        reason: "disabled",
+        spendCapsConfigured: false,
+        providers: "none",
+        imageProvider: "none",
+        videoProvider: "none",
+        klingTermsConfirmed: false,
+      },
     });
   });
 
@@ -111,27 +127,67 @@ describe("getConfigStatus", () => {
       appUrlPublicHttps: false,
       cronSecret: false,
       rateLimitSalt: false,
-      media: { enabled: false, reason: "disabled", spendCapsConfigured: false, providers: "none", imageProvider: "none" },
+      media: {
+        enabled: false,
+        reason: "disabled",
+        spendCapsConfigured: false,
+        providers: "none",
+        imageProvider: "none",
+        videoProvider: "none",
+        klingTermsConfirmed: false,
+      },
     });
   });
 
   it("reports media as unavailable without a provider adapter, with the cap state as a boolean", () => {
+    const none = { providers: "none", imageProvider: "none", videoProvider: "none", klingTermsConfirmed: false };
     stubAll({ MEDIA_ENABLED: "true", ...MEDIA_CAPS });
-    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "no_provider", spendCapsConfigured: true, providers: "none", imageProvider: "none" });
+    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "no_provider", spendCapsConfigured: true, ...none });
 
     stubAll({ MEDIA_ENABLED: "true", ...MEDIA_CAPS, MEDIA_SPEND_GLOBAL_DAILY_USD: "" });
-    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "no_spend_caps", spendCapsConfigured: false, providers: "none", imageProvider: "none" });
+    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "no_spend_caps", spendCapsConfigured: false, ...none });
 
     stubAll({ MEDIA_ENABLED: "true", ...MEDIA_CAPS, MEDIA_SPEND_USER_DAILY_USD: "-1" });
-    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "invalid_spend_caps", spendCapsConfigured: false, providers: "none", imageProvider: "none" });
+    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "invalid_spend_caps", spendCapsConfigured: false, ...none });
 
     stubAll({ MEDIA_ENABLED: "false", ...MEDIA_CAPS });
-    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "disabled", spendCapsConfigured: true, providers: "none", imageProvider: "none" });
+    expect(getConfigStatus().media).toEqual({ enabled: false, reason: "disabled", spendCapsConfigured: true, ...none });
+  });
+
+  it("reports which video provider is wired in (Kling only with its result hosts) and whether Kling's terms are confirmed", () => {
+    stubAll({ MEDIA_ENABLED: "true", ...MEDIA_CAPS, ...KLING });
+    expect(getConfigStatus().media).toEqual({
+      enabled: true,
+      reason: null,
+      spendCapsConfigured: true,
+      providers: "configured",
+      imageProvider: "none",
+      videoProvider: "kling",
+      klingTermsConfirmed: false,
+    });
+    vi.stubEnv("KLING_COMMERCIAL_TERMS_CONFIRMED", "true");
+    expect(getConfigStatus().media).toMatchObject({ videoProvider: "kling", klingTermsConfirmed: true });
+    vi.stubEnv("KLING_COMMERCIAL_TERMS_CONFIRMED", "TRUE");
+    expect(getConfigStatus().media).toMatchObject({ videoProvider: "kling", klingTermsConfirmed: false });
+    vi.stubEnv("KLING_RESULT_HOSTS", "");
+    expect(getConfigStatus().media).toMatchObject({ enabled: false, reason: "no_provider", providers: "none", videoProvider: "none" });
+
+    // Local development: the simulators win over both keys.
+    stubAll({ GEMINI_API_KEY: GEMINI_KEY, ...KLING, MEDIA_DEV_SIMULATED: "true", NODE_ENV: "development", NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321" });
+    expect(getConfigStatus().media).toMatchObject({ enabled: true, imageProvider: "simulated", videoProvider: "simulated" });
   });
 
   it("reports which image provider is wired in: Gemini with a key, the simulator only in local development (it wins)", () => {
     stubAll({ MEDIA_ENABLED: "true", ...MEDIA_CAPS, GEMINI_API_KEY: GEMINI_KEY });
-    expect(getConfigStatus().media).toEqual({ enabled: true, reason: null, spendCapsConfigured: true, providers: "configured", imageProvider: "gemini" });
+    expect(getConfigStatus().media).toEqual({
+      enabled: true,
+      reason: null,
+      spendCapsConfigured: true,
+      providers: "configured",
+      imageProvider: "gemini",
+      videoProvider: "none",
+      klingTermsConfirmed: false,
+    });
 
     // The simulator flag outside local development (NODE_ENV=test here) turns the image provider off (fail closed:
     // asking for the simulator never falls through to paid Gemini calls).
@@ -246,7 +302,7 @@ describe("getConfigStatus", () => {
 
 describe("logConfigStatus", () => {
   it("logs one config.status line that contains no configured value", () => {
-    stubAll({ ...SECRETS, STRIPE_EXPECTED_MODE: "live", MEDIA_ENABLED: "true", ...MEDIA_CAPS, GEMINI_API_KEY: GEMINI_KEY });
+    stubAll({ ...SECRETS, STRIPE_EXPECTED_MODE: "live", MEDIA_ENABLED: "true", ...MEDIA_CAPS, GEMINI_API_KEY: GEMINI_KEY, ...KLING });
 
     logConfigStatus();
 
@@ -261,9 +317,11 @@ describe("logConfigStatus", () => {
     for (const value of Object.values(SECRETS)) expect(logged).not.toContain(value);
     for (const value of Object.values(MEDIA_CAPS)) expect(logged).not.toContain(value);
     expect(logged).not.toContain(GEMINI_KEY);
+    for (const name of ["KLING_API_KEY", "KLING_RESULT_HOSTS", "KLING_WEBHOOK_SECRET"] as const) expect(logged).not.toContain(KLING[name]);
+    expect(logged).not.toContain("dGVzdHNlY3JldH");
     expect(logger.info).toHaveBeenCalledWith(
       "config.status",
-      expect.objectContaining({ media: expect.objectContaining({ enabled: true, imageProvider: "gemini" }) }),
+      expect.objectContaining({ media: expect.objectContaining({ enabled: true, imageProvider: "gemini", videoProvider: "kling", klingTermsConfirmed: false }) }),
     );
     expect(logged).not.toContain("prodref123");
     expect(logged).not.toContain("dramora-prod.com");

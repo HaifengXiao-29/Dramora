@@ -83,6 +83,11 @@ describe(".env.example", () => {
       "MEDIA_SPEND_GLOBAL_MONTHLY_USD",
       "GEMINI_API_KEY",
       "MEDIA_DEV_SIMULATED",
+      "KLING_API_KEY",
+      "KLING_WEBHOOK_SECRET",
+      "KLING_RESULT_HOSTS",
+      "KLING_CONCURRENCY",
+      "KLING_COMMERCIAL_TERMS_CONFIRMED",
     ]) {
       expect(assigned.has(name), name).toBe(true);
     }
@@ -101,6 +106,8 @@ describe(".env.example", () => {
       "CRON_SECRET",
       "RATE_LIMIT_SALT",
       "GEMINI_API_KEY",
+      "KLING_API_KEY",
+      "KLING_WEBHOOK_SECRET",
     ]) {
       expect(assigned.get(name), name).toBe("");
     }
@@ -122,6 +129,17 @@ describe(".env.example", () => {
     for (const condition of ["NODE_ENV=development", "VERCEL_ENV", "NEXT_PUBLIC_SUPABASE_URL", "loopback", "UNSET"]) {
       expect(simulatorDocs, condition).toContain(condition);
     }
+  });
+
+  it("leaves Kling off: no key, no result hosts, no callback secret, terms not confirmed", () => {
+    for (const name of ["KLING_API_KEY", "KLING_WEBHOOK_SECRET", "KLING_RESULT_HOSTS", "KLING_CONCURRENCY", "KLING_COMMERCIAL_TERMS_CONFIRMED"]) {
+      expect(assigned.get(name), name).toBe("");
+    }
+    // The terms flag's strict value and what it gates are documented next to it.
+    const termsDocs = example.slice(example.indexOf("KLING_COMMERCIAL_TERMS_CONFIRMED=") - 700, example.indexOf("KLING_COMMERCIAL_TERMS_CONFIRMED="));
+    for (const words of ['Exactly "true"', "in writing", "video_tester"]) expect(termsDocs, words).toContain(words);
+    const hostsDocs = example.slice(example.indexOf("KLING_RESULT_HOSTS=") - 600, example.indexOf("KLING_RESULT_HOSTS="));
+    expect(hostsDocs).toContain("NOT wired in");
   });
 
   it("leaves media off and its spending caps unset (media fails closed without them)", () => {

@@ -384,6 +384,17 @@ describe("redactText", () => {
     expect(line).toContain("[redacted]");
   });
 
+  it("redacts a whole Standard Webhooks secret, including its base64 + / = characters (Kling's are standard base64)", () => {
+    const kling = "whsec_dGVzdHNlY3JldHRlc3RzZWNyZXR0ZXN0c2VjcmV0MTI="; // Kling's documented test secret
+    const awkward = "whsec_ab+cd/ef+GH/ij==";
+    expect(redactText(`secret ${kling} set`)).toBe("secret [redacted] set");
+    expect(redactText(`"${awkward}",`)).toBe('"[redacted]",');
+    expect(redactText("whsec_abc123")).toBe("[redacted]");
+    logger.error("media.callback_failed", { error: new Error(`bad key ${awkward}`, { cause: new Error(kling) }) });
+    const line = JSON.stringify(printed("error"));
+    for (const fragment of ["ab+cd", "/ef+GH", "ij==", "dGVzdHNlY3JldH", "MTI="]) expect(line).not.toContain(fragment);
+  });
+
   it("redacts query credentials case-insensitively, up to the next delimiter, wherever the URL appears", () => {
     expect(redactText('fetch failed for "https://x.test/r.mp4?TOKEN=secret1#frag" (404)')).toBe(
       'fetch failed for "https://x.test/r.mp4?TOKEN=[redacted]#frag" (404)',

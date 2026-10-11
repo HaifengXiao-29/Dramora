@@ -4,11 +4,11 @@ import "server-only";
  * The provider-independent media interfaces (M11, decision D-1). Application
  * code depends only on these; each vendor's request format, auth, polling and
  * error mapping live in one adapter file under lib/media/providers/ (P1.2:
- * the Gemini image adapter, gemini.ts; no video adapter until P1.3). The
- * local-development image simulator (simulated-image.ts) implements
- * ImageProvider too, behind its own gate in lib/media/config.ts. Tests use
- * tests/support/fake-media.ts, and no environment variable can select a fake
- * in the app.
+ * the Gemini image adapter, gemini.ts; P1.3: the Kling image-to-video
+ * adapter, kling.ts). The local-development simulators (simulated-image.ts,
+ * simulated-video.ts) implement the same interfaces, behind their own gate in
+ * lib/media/config.ts. Tests use tests/support/fake-media.ts, and no
+ * environment variable can select a fake in the app.
  *
  * Everything a provider returns is untrusted: files are validated
  * (lib/media/validate.ts) before they are stored, result URLs are fetched only
@@ -128,6 +128,13 @@ export type VideoTaskStatus =
   | { state: "succeeded"; resultUrl: string; usage: MediaUsage }
   | { state: "failed"; code: MediaProviderErrorCode; contentRejected: boolean; usage?: MediaUsage };
 
+/**
+ * The result URL scheme of the local video simulator (simulated-video.ts):
+ * the worker hands such a URL to the provider's downloadResult instead of
+ * fetching it — and only when that provider defines it.
+ */
+export const SIMULATED_RESULT_SCHEME = "simulated:";
+
 /** Asynchronous image-to-video: submit a task, then poll (or wake on a verified callback). */
 export interface VideoProvider {
   readonly name: string;
@@ -136,22 +143,45 @@ export interface VideoProvider {
   readonly durations: readonly number[];
   /** Version of the price table estimateUsdMicros uses (stored with every job). */
   readonly priceVersion: string;
+  /**
+   * Whether a submit whose outcome was unknown may be sent again with the
+   * SAME job id once two lookups (reconcileLookupGapMs apart) found no task.
+   * That is safe only when the provider is known to refuse a duplicate
+   * external id and to show a created task to lookups at once. False (Kling:
+   * both are undocumented, decision record §4 item 9): the worker never
+   * resubmits — after the two misses the job fails EXPIRED and is refunded;
+   * a late result is still delivered free on a verified callback.
+   */
+  readonly supportsSameIdResubmit: boolean;
   /** Estimated provider cost of one clip, in micro-dollars, reserved against the spending caps before the charge. */
   estimateUsdMicros(request: { durationSeconds: number; audio: VideoAudio }): number;
   /** Creates the task. AMBIGUOUS / TIMEOUT errors mean a task may exist: reconcile with findByJobId. */
   submit(request: VideoSubmitRequest, signal: AbortSignal): Promise<{ taskId: string }>;
   status(taskId: string, signal: AbortSignal): Promise<VideoTaskStatus>;
-  /** The task created for our job id (the provider's external task id), or null when there is none. */
+  /**
+   * The task created for our job id (the provider's external task id), or
+   * null when there is none. Null must mean "no such task" (it feeds the
+   * two-miss rule), never "couldn't tell": a failed or unclear lookup throws.
+   */
   findByJobId(jobId: string, signal: AbortSignal): Promise<{ taskId: string; status: VideoTaskStatus } | null>;
   /** Only where the provider supports it (Kling doesn't). */
   cancel?(taskId: string, signal: AbortSignal): Promise<"cancelled" | "not_cancellable">;
+  /**
+   * The local video simulator's result bytes (simulated-video.ts): the worker
+   * calls it ONLY for a result URL with the "simulated:" scheme, and only
+   * when the provider defines it. Every https result — every real provider's
+   * — is fetched by the worker itself, from the provider's allow-listed hosts
+   * (MediaProviders.resultHosts); real adapters never define this.
+   */
+  downloadResult?(resultUrl: string, signal: AbortSignal): Promise<Uint8Array>;
 }
 
 /**
  * The providers the media service runs with, injected into it (deps).
- * getMediaProviders() (lib/media/config.ts) wires the image provider — the
- * local simulator behind its development-only gate, else the Gemini adapter
- * when GEMINI_API_KEY is set, else none — and no video provider until P1.3.
+ * getMediaProviders() (lib/media/config.ts) wires them: behind the
+ * development-only gate the local simulators (image and video); otherwise the
+ * Gemini image adapter when GEMINI_API_KEY is set and the Kling video adapter
+ * when KLING_API_KEY and KLING_RESULT_HOSTS are set — else none.
  */
 export type MediaProviders = {
   image: ImageProvider | null;

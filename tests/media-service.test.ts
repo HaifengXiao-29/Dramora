@@ -15,8 +15,9 @@ import { MediaError, type MediaErrorCode } from "@/lib/media/errors";
 import { imageJobInputSchema, videoJobInputSchema } from "@/lib/media/job-input";
 import { MediaRuleError, type MediaAssetRow, type MediaCharacterRow } from "@/lib/media/repository";
 import { mediaCreditReference } from "@/lib/media/settlement";
-import { FAKE_IMAGE_PRICES, FAKE_VIDEO_PRICES_PER_SECOND, FakeImageProvider } from "@/tests/support/fake-media";
-import { OTHER_USER, USER, createMediaHarness, type MediaHarness } from "@/tests/support/media-harness";
+import { createMediaService, productionVideoTermsConfirmed } from "@/lib/media/service";
+import { FAKE_IMAGE_PRICES, FAKE_VIDEO_PRICES_PER_SECOND, FakeImageProvider, FakeVideoProvider } from "@/tests/support/fake-media";
+import { OTHER_USER, ROOMY_CAPS, USER, createMediaHarness, type MediaHarness } from "@/tests/support/media-harness";
 
 async function rejection(promise: Promise<unknown>): Promise<unknown> {
   try {
@@ -130,7 +131,7 @@ describe("starting a media job", () => {
     const requestId = randomUUID();
 
     const outcomes = await Promise.all(
-      Array.from({ length: 5 }, () => h.service.startJob(USER, { kind: "video_clip", subjectId: shot.id, requestId })),
+      Array.from({ length: 5 }, () => h.service.startJob(USER, { kind: "video_clip", subjectId: shot.id, requestId, shotRevision: shot.revision })),
     );
     const jobIds = new Set(outcomes.map((outcome) => outcome.jobId));
     expect(jobIds.size).toBe(1);
@@ -741,14 +742,15 @@ const save = (h: MediaHarness, storyId: string, shownRevision: number, profile: 
 describe("media availability (invite-only)", () => {
   it("is available to an invited user when media is on with an image provider, naming the simulator as such", async () => {
     const h = createMediaHarness();
-    await expect(h.service.getAvailability(USER)).resolves.toEqual({ available: true, imageProvider: "gemini" });
-    await expect(h.service.getAvailability(USER.toUpperCase())).resolves.toEqual({ available: true, imageProvider: "gemini" });
+    const video = { available: true, provider: "kling" } as const;
+    await expect(h.service.getAvailability(USER)).resolves.toEqual({ available: true, imageProvider: "gemini", video });
+    await expect(h.service.getAvailability(USER.toUpperCase())).resolves.toEqual({ available: true, imageProvider: "gemini", video });
 
     const base = h.config.current;
     h.config.current = { ...base, providers: { ...base.providers, image: new FakeImageProvider("simulated-image") } };
-    await expect(h.service.getAvailability(USER)).resolves.toEqual({ available: true, imageProvider: "simulated" });
+    await expect(h.service.getAvailability(USER)).resolves.toEqual({ available: true, imageProvider: "simulated", video });
     h.config.current = { ...base, providers: { ...base.providers, image: new FakeImageProvider("gemini") } };
-    await expect(h.service.getAvailability(USER)).resolves.toEqual({ available: true, imageProvider: "gemini" });
+    await expect(h.service.getAvailability(USER)).resolves.toEqual({ available: true, imageProvider: "gemini", video });
     // Video isn't needed for character references.
     h.config.current = { ...base, providers: { ...base.providers, video: null } };
     await expect(h.service.getAvailability(USER)).resolves.toMatchObject({ available: true });
@@ -770,7 +772,7 @@ describe("media availability (invite-only)", () => {
       h.config.current = config;
       await expect(h.service.getAvailability(USER), reason).resolves.toEqual({ available: false, reason });
     }
-    expect(h.repo.callsOf("hasMediaAccess")).toHaveLength(0);
+    expect(h.repo.callsOf("getMediaAccess")).toHaveLength(0);
   });
 
   it("is unavailable without a media_access row, and when access can't be checked (fail closed)", async () => {
@@ -778,7 +780,7 @@ describe("media availability (invite-only)", () => {
     await expect(h.service.getAvailability(USER)).resolves.toEqual({ available: false, reason: "no_access" });
     await expect(h.service.getAvailability(OTHER_USER)).resolves.toMatchObject({ available: true });
 
-    h.repo.failNext("hasMediaAccess");
+    h.repo.failNext("getMediaAccess");
     await expect(h.service.getAvailability(OTHER_USER)).resolves.toEqual({ available: false, reason: "no_access" });
     expect(vi.mocked(logger.error)).toHaveBeenCalledWith("media.access_check_failed", expect.objectContaining({ userId: OTHER_USER }));
     await expect(h.service.getAvailability(OTHER_USER)).resolves.toMatchObject({ available: true });
@@ -823,8 +825,8 @@ describe("invite-only access enforcement", () => {
     // Only the access lookups ran (a start first looks for its own earlier job — a replay is never refused):
     // nothing else read, created, saved, claimed or charged.
     expect(h.repo.calls.slice(before).map((call) => call.method)).toEqual([
-      ...Array(6).fill("hasMediaAccess"),
-      ...Array(3).fill(["findJobByRequest", "hasMediaAccess"]).flat(),
+      ...Array(6).fill("getMediaAccess"),
+      ...Array(3).fill(["findJobByRequest", "getMediaAccess"]).flat(),
     ]);
     expect(h.repo.characters.get(character.id)).toMatchObject({ appearance: "Short dark hair, green raincoat.", profile_revision: 1, approved_asset_id: null });
     expect(h.repo.characters.size).toBe(1);
@@ -848,7 +850,7 @@ describe("invite-only access enforcement", () => {
     const h = createMediaHarness();
     const story = h.seedStory();
     const character = h.seedCharacter(USER, story);
-    h.repo.failNext("hasMediaAccess", 3);
+    h.repo.failNext("getMediaAccess", 3);
 
     await expectMediaError(h.start({ kind: "character_reference", subjectId: character.id }), "NO_MEDIA_ACCESS");
     await expectMediaError(save(h, story.id, 1), "NO_MEDIA_ACCESS");
@@ -884,7 +886,7 @@ describe("invite-only access enforcement", () => {
         "MEDIA_UNAVAILABLE",
       );
     }
-    expect(h.repo.callsOf("hasMediaAccess")).toHaveLength(0);
+    expect(h.repo.callsOf("getMediaAccess")).toHaveLength(0);
     expect(h.repo.callsOf("findEpisodeVersion")).toHaveLength(0);
     expect(h.repo.shots.size).toBe(0);
     expect(h.repo.characters.size).toBe(1);
@@ -905,7 +907,7 @@ describe("invite-only access enforcement", () => {
 
     h.repo.revokeAccess(USER);
     h.config.current = { ...h.config.current, enabled: false, reason: "disabled", spendCaps: null };
-    const lookups = h.repo.callsOf("hasMediaAccess").length;
+    const lookups = h.repo.callsOf("getMediaAccess").length;
 
     await expect(h.service.cancelJob(USER, queued.jobId)).resolves.toMatchObject({ status: "cancelled" });
     expect(h.refundsOf(queued.jobId)).toBe(1);
@@ -913,7 +915,7 @@ describe("invite-only access enforcement", () => {
     expect(h.repo.job(pending.jobId).credits_refunded).toBe(true);
     expect(h.refundsOf(pending.jobId)).toBe(1);
     await expect(h.service.getOwnedAsset(USER, image.id)).resolves.toMatchObject({ id: image.id });
-    expect(h.repo.callsOf("hasMediaAccess")).toHaveLength(lookups);
+    expect(h.repo.callsOf("getMediaAccess")).toHaveLength(lookups);
     expect(h.ledger.balance(USER)).toBe(1_000);
   });
 });
@@ -1142,7 +1144,9 @@ describe("starting a character reference: the shown profile and a described appe
   it("ignores a shown revision on keyframes and clips (their input comes from the shot)", async () => {
     const h = createMediaHarness();
     const shot = await h.seedShot({ keyframe: true });
-    await expect(h.service.startJob(USER, { kind: "video_clip", subjectId: shot.id, requestId: randomUUID(), shownRevision: 99 })).resolves.toMatchObject({
+    await expect(
+      h.service.startJob(USER, { kind: "video_clip", subjectId: shot.id, requestId: randomUUID(), shownRevision: 99, shotRevision: shot.revision }),
+    ).resolves.toMatchObject({
       status: "queued",
     });
   });
@@ -1255,5 +1259,666 @@ describe("approving and clearing a character's reference", () => {
     await expect(h.repo.approveReference(USER, character.id, image.id)).resolves.toMatchObject({ approved_asset_id: image.id });
     await expect(h.repo.approveReference(USER, character.id, null)).resolves.toMatchObject({ approved_asset_id: null });
     expect(h.repo.characters.get(character.id)?.profile_revision).toBe(1);
+  });
+});
+
+// ====================================================================== P1.3
+
+/** A shot of the user's story with its keyframe (and, for keyframe tests, characters with approved references). */
+async function shotWithReferences(h: MediaHarness) {
+  const story = h.seedStory();
+  const mara = h.seedCharacter(USER, story, "Mara Quinn");
+  const elias = h.seedCharacter(USER, story, "Elias Venn");
+  const references = [await h.approvedReference(mara), await h.approvedReference(elias)];
+  const shot = await h.seedShot({ characters: [mara, elias], keyframe: true });
+  return { story, mara, elias, references, shot };
+}
+
+/** A ready keyframe image (stored file + asset) of the shot, not approved. */
+async function keyframeImage(h: MediaHarness, shot: { id: string; user_id: string; story_id: string }) {
+  const asset = h.repo.seedAsset({ userId: shot.user_id, storyId: shot.story_id, kind: "keyframe", shotId: shot.id });
+  await h.storage.upload(asset.path, new Uint8Array([1]), "image/png");
+  return asset;
+}
+
+/** Nothing was claimed (or the claim was undone), reserved or charged — and, refused before the claim, no attempt counted. */
+function expectNothingStarted(h: MediaHarness, options: { claimed?: boolean } = {}) {
+  expect(h.repo.jobs.size).toBe(0);
+  expect(h.repo.reservations.size).toBe(0);
+  expect(h.ledger.deductCalls).toHaveLength(0);
+  if (!options.claimed) expect(h.counters.used("mediaAttempts", USER)).toBe(0);
+}
+
+describe("video availability and the video gate (P1.3)", () => {
+  it("says whether the user can make clips, and with which provider", async () => {
+    const h = createMediaHarness({ videoTesters: [OTHER_USER] });
+    // A video tester: clips with the (not yet confirmed) provider.
+    await expect(h.service.getAvailability(OTHER_USER)).resolves.toEqual({
+      available: true,
+      imageProvider: "gemini",
+      video: { available: true, provider: "kling" },
+    });
+    // Invited but no tester, terms not confirmed: references and keyframes yes, clips no.
+    await expect(h.service.getAvailability(USER)).resolves.toEqual({
+      available: true,
+      imageProvider: "gemini",
+      video: { available: false, reason: "no_video_access" },
+    });
+    expect(h.terms.asked).toContain(h.video.name);
+    // Terms confirmed: every invited user.
+    h.terms.confirmed = true;
+    await expect(h.service.getAvailability(USER)).resolves.toMatchObject({ video: { available: true, provider: "kling" } });
+    h.terms.confirmed = false;
+
+    const base = h.config.current;
+    // No video provider wired in.
+    h.config.current = { ...base, providers: { ...base.providers, video: null } };
+    await expect(h.service.getAvailability(OTHER_USER)).resolves.toEqual({
+      available: true,
+      imageProvider: "gemini",
+      video: { available: false, reason: "no_video_provider" },
+    });
+    // The local simulator calls no provider: no tester or terms needed (and the terms aren't even asked).
+    h.config.current = { ...base, providers: { ...base.providers, video: new FakeVideoProvider("simulated-video") } };
+    const asked = h.terms.asked.length;
+    await expect(h.service.getAvailability(USER)).resolves.toMatchObject({ video: { available: true, provider: "simulated" } });
+    expect(h.terms.asked).toHaveLength(asked);
+    // Not invited at all: nothing (video included).
+    h.repo.revokeAccess(USER);
+    await expect(h.service.getAvailability(USER)).resolves.toEqual({ available: false, reason: "no_access" });
+  });
+
+  it("treats a terms check that fails as not confirmed (fail closed), and never trusts anything but true", async () => {
+    const h = createMediaHarness({ videoTesters: [] });
+    const service = createMediaService({
+      repo: h.repo,
+      stories: { findStory: async () => null, findVersionContent: async () => null },
+      config: () => h.config.current,
+      deductCredits: h.ledger.deduct,
+      refundCredits: h.ledger.refund,
+      quota: h.quota,
+      now: h.clock.now,
+      videoTermsConfirmed: () => {
+        throw new Error("terms exploded");
+      },
+    });
+    await expect(service.getAvailability(USER)).resolves.toMatchObject({ video: { available: false, reason: "no_video_access" } });
+    expect(vi.mocked(logger.error)).toHaveBeenCalledWith("media.video_terms_check_failed", expect.objectContaining({ provider: h.video.name }));
+    // No terms dependency at all: not confirmed.
+    const bare = createMediaService({
+      repo: h.repo,
+      stories: { findStory: async () => null, findVersionContent: async () => null },
+      config: () => h.config.current,
+      deductCredits: h.ledger.deduct,
+      refundCredits: h.ledger.refund,
+      quota: h.quota,
+      now: h.clock.now,
+    });
+    await expect(bare.getAvailability(USER)).resolves.toMatchObject({ video: { available: false, reason: "no_video_access" } });
+    const truthy = createMediaService({
+      repo: h.repo,
+      stories: { findStory: async () => null, findVersionContent: async () => null },
+      config: () => h.config.current,
+      deductCredits: h.ledger.deduct,
+      refundCredits: h.ledger.refund,
+      quota: h.quota,
+      now: h.clock.now,
+      videoTermsConfirmed: () => "yes" as unknown as boolean,
+    });
+    await expect(truthy.getAvailability(USER)).resolves.toMatchObject({ video: { available: false, reason: "no_video_access" } });
+  });
+
+  it("confirms terms in production only for Kling, and only with KLING_COMMERCIAL_TERMS_CONFIRMED exactly \"true\"", () => {
+    vi.stubEnv("KLING_COMMERCIAL_TERMS_CONFIRMED", "");
+    expect(productionVideoTermsConfirmed("kling")).toBe(false);
+    for (const value of ["TRUE", " true", "true ", "1", "yes", "false"]) {
+      vi.stubEnv("KLING_COMMERCIAL_TERMS_CONFIRMED", value);
+      expect(productionVideoTermsConfirmed("kling"), JSON.stringify(value)).toBe(false);
+    }
+    vi.stubEnv("KLING_COMMERCIAL_TERMS_CONFIRMED", "true");
+    expect(productionVideoTermsConfirmed("kling")).toBe(true);
+    // Kling's flag confirms nothing else (a future adapter needs its own).
+    for (const provider of ["Kling", "kling-v2", "simulated-video", "fake-video", "veo", ""]) {
+      expect(productionVideoTermsConfirmed(provider), provider).toBe(false);
+    }
+  });
+
+  it("refuses a clip of a user who isn't a video tester (terms unconfirmed) before anything is read, claimed or charged", async () => {
+    const h = createMediaHarness({ videoTesters: [] });
+    const { shot } = await shotWithReferences(h);
+    const before = h.repo.calls.length;
+
+    await expectMediaError(h.start({ kind: "video_clip", subjectId: shot.id }), "NO_VIDEO_ACCESS");
+    // Only the replay lookup and the access row: no shot read, nothing claimed.
+    expect(h.repo.calls.slice(before).map((call) => call.method)).toEqual(["findJobByRequest", "getMediaAccess"]);
+    expectNothingStarted(h);
+    await h.tick();
+    expect(h.video.submits).toHaveLength(0);
+
+    // Keyframes are images: not gated by the video terms.
+    await expect(h.start({ kind: "keyframe", subjectId: shot.id })).resolves.toMatchObject({ status: "queued" });
+
+    // A tester flag, or confirmed terms, opens clips.
+    h.repo.grantVideoTester(USER);
+    await expect(h.start({ kind: "video_clip", subjectId: shot.id })).resolves.toMatchObject({ status: "queued" });
+    const g = createMediaHarness({ videoTesters: [], videoTermsConfirmed: true });
+    const other = await g.seedShot({ keyframe: true });
+    await expect(g.start({ kind: "video_clip", subjectId: other.id })).resolves.toMatchObject({ status: "queued" });
+    expect(g.terms.asked).toEqual([g.video.name, g.video.name]);
+  });
+
+  it("lets anyone invited make clips with the local simulator (no provider is called): no tester, no terms", async () => {
+    const h = createMediaHarness({ videoTesters: [] });
+    h.config.current = {
+      ...h.config.current,
+      providers: { ...h.config.current.providers, video: new FakeVideoProvider("simulated-video") },
+      providerSlots: { "simulated-video": 1 },
+    };
+    const shot = await h.seedShot({ keyframe: true });
+    await expect(h.start({ kind: "video_clip", subjectId: shot.id })).resolves.toMatchObject({ status: "queued" });
+    expect(h.terms.asked).toEqual([]);
+  });
+
+  it("checks the video gate again right after the claim: a tester flag withdrawn meanwhile undoes the claim", async () => {
+    const h = createMediaHarness();
+    const shot = await h.seedShot({ keyframe: true });
+    const claimJob = h.repo.claimJob.bind(h.repo);
+    h.repo.claimJob = async (job) => {
+      // An operator clears the flag between the gate and the claim.
+      h.repo.revokeVideoTester(USER);
+      return claimJob(job);
+    };
+
+    await expectMediaError(h.start({ kind: "video_clip", subjectId: shot.id }), "NO_VIDEO_ACCESS");
+    expect(h.repo.callsOf("claimJob")).toHaveLength(1);
+    expect(h.repo.callsOf("deleteClaim")).toHaveLength(1);
+    expect(h.repo.jobs.size).toBe(0);
+    expect(h.repo.callsOf("reserveSpend")).toHaveLength(0);
+    expect(h.ledger.deductCalls).toHaveLength(0);
+    await h.tick();
+    expect(h.video.submits).toHaveLength(0);
+  });
+
+  it("replays a charged clip start after the tester flag was withdrawn (replays are never refused)", async () => {
+    const h = createMediaHarness();
+    const shot = await h.seedShot({ keyframe: true });
+    const request = { kind: "video_clip", subjectId: shot.id, requestId: randomUUID(), shotRevision: shot.revision } as const;
+    const first = await h.service.startJob(USER, request);
+    h.repo.revokeVideoTester(USER);
+    await expect(h.service.startJob(USER, request)).resolves.toEqual({ ...first, replayed: true });
+    await expectMediaError(h.service.startJob(USER, { ...request, requestId: randomUUID() }), "NO_VIDEO_ACCESS");
+    expect(h.ledger.deductCalls).toHaveLength(1);
+  });
+});
+
+describe("starting a keyframe or clip: the shown shot revision (P1.3)", () => {
+  it("needs the shown revision: without a valid one nothing is read or claimed (START_FAILED)", async () => {
+    const h = createMediaHarness();
+    const { shot } = await shotWithReferences(h);
+    for (const kind of ["keyframe", "video_clip"] as const) {
+      await expectMediaError(h.service.startJob(USER, { kind, subjectId: shot.id, requestId: randomUUID() }), "START_FAILED");
+      for (const shotRevision of [0, -1, 1.5, Number.NaN, 2_147_483_648]) {
+        await expectMediaError(h.service.startJob(USER, { kind, subjectId: shot.id, requestId: randomUUID(), shotRevision }), "START_FAILED");
+      }
+      // A character reference's shown revision is no substitute.
+      await expectMediaError(h.service.startJob(USER, { kind, subjectId: shot.id, requestId: randomUUID(), shownRevision: 1 }), "START_FAILED");
+    }
+    expect(h.repo.callsOf("findShot")).toHaveLength(0);
+    expect(h.repo.callsOf("claimJob")).toHaveLength(0);
+  });
+
+  it("refuses a stale page (SHOT_CHANGED) before claiming, reserving, charging or counting an attempt — keyframes and clips", async () => {
+    const h = createMediaHarness();
+    const { shot } = await shotWithReferences(h);
+    // Another tab made the clip 8 s silent: the price the page showed (5 s with sound) no longer applies.
+    h.repo.editShot(shot.id, { durationSeconds: 8, audioMode: "off" });
+    expect(h.repo.shots.get(shot.id)?.revision).toBe(2);
+
+    for (const kind of ["keyframe", "video_clip"] as const) {
+      for (const shotRevision of [1, 3]) {
+        await expectMediaError(h.start({ kind, subjectId: shot.id, shotRevision }), "SHOT_CHANGED");
+      }
+    }
+    expect(h.repo.callsOf("claimJob")).toHaveLength(0);
+    expectNothingStarted(h);
+
+    // The page that shows the latest revision starts it, at the price of what it shows.
+    const clip = await h.start({ kind: "video_clip", subjectId: shot.id, shotRevision: 2 });
+    expect(clip.creditsCharged).toBe(8 * MEDIA_CREDIT_COSTS.VIDEO_PER_SECOND_SILENT);
+    expect(videoJobInputSchema.parse(h.repo.job(clip.jobId).input)).toMatchObject({ durationSeconds: 8, audio: "off" });
+    await expect(h.start({ kind: "keyframe", subjectId: shot.id, shotRevision: 2 })).resolves.toMatchObject({ status: "queued" });
+  });
+
+  it.each(["keyframe", "video_clip"] as const)(
+    "checks the %s's shot again right after the claim: an edit that landed meanwhile undoes the claim, nothing charged",
+    async (kind) => {
+      const h = createMediaHarness();
+      const { shot } = await shotWithReferences(h);
+      const claimJob = h.repo.claimJob.bind(h.repo);
+      h.repo.claimJob = async (job) => {
+        // Another tab edits the prompt between the check and the claim.
+        h.repo.editShot(shot.id, { prompt: "Other tab" });
+        return claimJob(job);
+      };
+
+      await expectMediaError(h.start({ kind, subjectId: shot.id, shotRevision: 1 }), "SHOT_CHANGED");
+      expect(h.repo.callsOf("claimJob")).toHaveLength(1);
+      expect(h.repo.callsOf("deleteClaim")).toHaveLength(1);
+      expect(h.repo.jobs.size).toBe(0);
+      expect(h.repo.callsOf("reserveSpend")).toHaveLength(0);
+      expect(h.ledger.deductCalls).toHaveLength(0);
+      await h.tick();
+      expect(h.image.calls).toBe(0);
+      expect(h.video.submits).toHaveLength(0);
+    },
+  );
+
+  it("undoes a clip's claim when the approved keyframe changed or was cleared between the plan and the claim", async () => {
+    const h = createMediaHarness();
+    const { shot } = await shotWithReferences(h);
+    const other = await keyframeImage(h, shot);
+    const claimJob = h.repo.claimJob.bind(h.repo);
+
+    let change: () => void = () => h.repo.setKeyframe(shot.id, other.id);
+    h.repo.claimJob = async (job) => {
+      change();
+      return claimJob(job);
+    };
+    // Another tab approved another keyframe: this clip would start from a frame the page didn't show.
+    await expectMediaError(h.start({ kind: "video_clip", subjectId: shot.id }), "SHOT_CHANGED");
+    // Another tab cleared it.
+    change = () => h.repo.setKeyframe(shot.id, null);
+    h.repo.setKeyframe(shot.id, other.id);
+    await expectMediaError(h.start({ kind: "video_clip", subjectId: shot.id }), "KEYFRAME_REQUIRED");
+    expect(h.repo.callsOf("deleteClaim")).toHaveLength(2);
+    expectNothingStarted(h, { claimed: true });
+  });
+
+  it("undoes a keyframe's claim when a character's approved reference changed or was cleared meanwhile", async () => {
+    const h = createMediaHarness();
+    const { shot, mara } = await shotWithReferences(h);
+    const replacement = await h.referenceImage(mara);
+    const claimJob = h.repo.claimJob.bind(h.repo);
+
+    let change: () => void = () => h.repo.setApprovedReference(mara.id, replacement.id);
+    h.repo.claimJob = async (job) => {
+      change();
+      return claimJob(job);
+    };
+    await expectMediaError(h.start({ kind: "keyframe", subjectId: shot.id }), "SHOT_CHANGED");
+    change = () => h.repo.setApprovedReference(mara.id, null);
+    await expectMediaError(h.start({ kind: "keyframe", subjectId: shot.id }), "REFERENCE_REQUIRED");
+    expect(h.repo.callsOf("deleteClaim")).toHaveLength(2);
+    expectNothingStarted(h, { claimed: true });
+
+    // Unchanged meanwhile: it starts, with exactly the references it planned with.
+    change = () => undefined;
+    h.repo.setApprovedReference(mara.id, replacement.id);
+    const outcome = await h.start({ kind: "keyframe", subjectId: shot.id });
+    expect(imageJobInputSchema.parse(h.repo.job(outcome.jobId).input).references.map((reference) => reference.assetId)).toContain(replacement.id);
+  });
+
+  it("undoes the claim when the shot can't be read again (START_FAILED)", async () => {
+    const h = createMediaHarness();
+    const shot = await h.seedShot({ keyframe: true });
+    const claimJob = h.repo.claimJob.bind(h.repo);
+    h.repo.claimJob = async (job) => {
+      const claimed = await claimJob(job);
+      h.repo.failNext("findShot");
+      return claimed;
+    };
+    await expectMediaError(h.start({ kind: "video_clip", subjectId: shot.id }), "START_FAILED");
+    expect(h.repo.jobs.size).toBe(0);
+    expect(h.repo.callsOf("reserveSpend")).toHaveLength(0);
+    expect(h.ledger.deductCalls).toHaveLength(0);
+  });
+
+  it("replays a request whose shot changed after it started (replays are never refused); the job keeps its direction", async () => {
+    const h = createMediaHarness();
+    const shot = await h.seedShot({ keyframe: true });
+    const request = { kind: "video_clip", subjectId: shot.id, requestId: randomUUID(), shotRevision: 1 } as const;
+    const first = await h.service.startJob(USER, request);
+    h.repo.editShot(shot.id, { prompt: "Edited later", durationSeconds: 8 });
+
+    await expect(h.service.startJob(USER, request)).resolves.toEqual({ ...first, replayed: true });
+    expect(h.ledger.deductCalls).toHaveLength(1);
+    expect(videoJobInputSchema.parse(h.repo.job(first.jobId).input)).toMatchObject({ durationSeconds: 5 });
+  });
+
+  it("builds a scene-only keyframe for a shot without characters", async () => {
+    const h = createMediaHarness();
+    const shot = await h.seedShot();
+    const outcome = await h.start({ kind: "keyframe", subjectId: shot.id });
+    const input = imageJobInputSchema.parse(h.repo.job(outcome.jobId).input);
+    expect(input.references).toEqual([]);
+    expect(input.prompt).toContain("No character references are given");
+    expect(outcome.creditsCharged).toBe(MEDIA_CREDIT_COSTS.IMAGE);
+  });
+});
+
+describe("editing a shot (compare-and-swap on its revision, P1.3)", () => {
+  const DIRECTION = { prompt: "  Rain on the glass,\r\nthunder.\u0000 ", durationSeconds: 8, audioMode: "off" } as const;
+
+  it("saves the direction the page edited as a new revision; running jobs, the keyframe and the take stay", async () => {
+    const h = createMediaHarness();
+    const shot = await h.seedShot({ keyframe: true });
+    const keyframe = h.repo.shots.get(shot.id)?.keyframe_asset_id;
+    const running = await h.start({ kind: "video_clip", subjectId: shot.id });
+
+    const saved = await h.service.updateShot(USER, { shotId: shot.id.toUpperCase(), shotRevision: 1, ...DIRECTION });
+    expect(saved).toMatchObject({ id: shot.id, prompt: "Rain on the glass,\nthunder.", duration_seconds: 8, audio_mode: "off", revision: 2 });
+    expect(h.repo.shots.get(shot.id)).toMatchObject({ revision: 2, keyframe_asset_id: keyframe, episode_version_id: shot.episode_version_id });
+    // The clip already started keeps what it was started with (and what it was charged for).
+    expect(videoJobInputSchema.parse(h.repo.job(running.jobId).input)).toMatchObject({ durationSeconds: 5, audio: "native" });
+    expect(h.ledger.deductCalls).toHaveLength(1);
+
+    await expect(h.service.updateShot(USER, { shotId: shot.id, shotRevision: 2, ...DIRECTION, audioMode: "native" })).resolves.toMatchObject({
+      audio_mode: "native",
+      revision: 3,
+    });
+  });
+
+  it("refuses a stale page (SHOT_CHANGED) without writing; the same direction again writes nothing", async () => {
+    const h = createMediaHarness();
+    const shot = await h.seedShot();
+    await h.service.updateShot(USER, { shotId: shot.id, shotRevision: 1, ...DIRECTION });
+    const writes = h.repo.callsOf("updateShot").length;
+    for (const shotRevision of [1, 3]) {
+      await expectMediaError(h.service.updateShot(USER, { shotId: shot.id, shotRevision, ...DIRECTION, prompt: "Stale tab" }), "SHOT_CHANGED");
+    }
+    expect(h.repo.callsOf("updateShot")).toHaveLength(writes);
+    expect(h.repo.shots.get(shot.id)).toMatchObject({ prompt: "Rain on the glass,\nthunder.", revision: 2 });
+
+    await expect(h.service.updateShot(USER, { shotId: shot.id, shotRevision: 2, ...DIRECTION })).resolves.toMatchObject({ revision: 2 });
+    expect(h.repo.callsOf("updateShot")).toHaveLength(writes);
+  });
+
+  it("refuses when another tab edits between the read and the write: the write is a compare-and-swap on the shown revision", async () => {
+    const h = createMediaHarness();
+    const shot = await h.seedShot();
+    const findShot = h.repo.findShot.bind(h.repo);
+    let raced = false;
+    h.repo.findShot = async (userId, shotId) => {
+      const row = await findShot(userId, shotId);
+      if (!raced) {
+        raced = true;
+        await h.repo.updateShot(USER, shot.id, 1, { prompt: "Other tab", durationSeconds: 5, audioMode: "native" });
+      }
+      return row;
+    };
+    await expectMediaError(h.service.updateShot(USER, { shotId: shot.id, shotRevision: 1, ...DIRECTION }), "SHOT_CHANGED");
+    expect(h.repo.shots.get(shot.id)).toMatchObject({ prompt: "Other tab", revision: 2 });
+    expect(h.repo.callsOf("updateShot").map((args) => args[2])).toEqual([1, 1]);
+  });
+
+  it("lets exactly one of several tabs editing the same shown revision win", async () => {
+    const h = createMediaHarness();
+    const shot = await h.seedShot();
+    const results = await Promise.allSettled(
+      ["A", "B", "C", "D"].map((tab) => h.service.updateShot(USER, { shotId: shot.id, shotRevision: 1, ...DIRECTION, prompt: `Tab ${tab}` })),
+    );
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    for (const result of results.filter((result) => result.status === "rejected") as PromiseRejectedResult[]) {
+      expect((result.reason as MediaError).code).toBe("SHOT_CHANGED");
+    }
+    expect(h.repo.shots.get(shot.id)?.revision).toBe(2);
+  });
+
+  it("refuses other users' shots, bad input and failed writes; gated like every change", async () => {
+    const h = createMediaHarness({ access: [OTHER_USER] });
+    const mine = await h.seedShot();
+    const theirs = await h.seedShot({ userId: OTHER_USER });
+    await expectMediaError(h.service.updateShot(USER, { shotId: mine.id, shotRevision: 1, ...DIRECTION }), "NO_MEDIA_ACCESS");
+    expect(h.repo.callsOf("findShot")).toHaveLength(0);
+    h.repo.grantAccess(USER);
+
+    await expectMediaError(h.service.updateShot(USER, { shotId: theirs.id, shotRevision: 1, ...DIRECTION }), "SHOT_NOT_FOUND");
+    await expectMediaError(h.service.updateShot(USER, { shotId: mine.id, shotRevision: 1, ...DIRECTION, durationSeconds: 6 as 5 }), "SAVE_FAILED");
+    await expectMediaError(h.service.updateShot(USER, { shotId: mine.id, shotRevision: 0, ...DIRECTION }), "SAVE_FAILED");
+    await expectMediaError(h.service.updateShot(USER, { shotId: mine.id, shotRevision: 1, ...DIRECTION, prompt: " " }), "SAVE_FAILED");
+    h.repo.failNext("updateShot");
+    await expectMediaError(h.service.updateShot(USER, { shotId: mine.id, shotRevision: 1, ...DIRECTION }), "SAVE_FAILED");
+    expect(h.repo.shots.get(mine.id)?.revision).toBe(1);
+    expect(h.repo.shots.get(theirs.id)?.revision).toBe(1);
+
+    h.config.current = { ...h.config.current, enabled: false, reason: "disabled" };
+    await expectMediaError(h.service.updateShot(USER, { shotId: mine.id, shotRevision: 1, ...DIRECTION }), "MEDIA_UNAVAILABLE");
+  });
+});
+
+describe("removing a shot (only without jobs, P1.3)", () => {
+  it("removes a shot nothing was generated for, with its character links", async () => {
+    const h = createMediaHarness();
+    const story = h.seedStory();
+    const mara = h.seedCharacter(USER, story);
+    const shot = await h.seedShot({ characters: [mara] });
+    await expect(h.service.removeShot(USER, shot.id.toUpperCase())).resolves.toBeUndefined();
+    expect(h.repo.shots.has(shot.id)).toBe(false);
+    expect(h.repo.shotCharacters.filter((link) => link.shot_id === shot.id)).toEqual([]);
+    await expectMediaError(h.service.removeShot(USER, shot.id), "SHOT_NOT_FOUND");
+  });
+
+  it("refuses a shot with jobs in any state (SHOT_IN_USE): it stays with its files and charges", async () => {
+    const h = createMediaHarness();
+    const queued = await h.seedShot({ keyframe: true });
+    await h.start({ kind: "video_clip", subjectId: queued.id });
+    await expectMediaError(h.service.removeShot(USER, queued.id), "SHOT_IN_USE");
+
+    const failed = await h.seedShot();
+    const job = await h.start({ kind: "keyframe", subjectId: failed.id });
+    await h.service.cancelJob(USER, job.jobId);
+    expect(h.repo.job(job.jobId)).toMatchObject({ status: "cancelled", credits_refunded: true });
+    await expectMediaError(h.service.removeShot(USER, failed.id), "SHOT_IN_USE");
+    expect(h.repo.shots.has(queued.id) && h.repo.shots.has(failed.id)).toBe(true);
+  });
+
+  it("can remove a shot whose only start was refused before any charge (the claim is gone)", async () => {
+    const h = createMediaHarness({ caps: { ...ROOMY_CAPS, userDayMicros: 1 } });
+    const shot = await h.seedShot({ keyframe: true });
+    await expectMediaError(h.start({ kind: "video_clip", subjectId: shot.id }), "SPEND_LIMIT");
+    await expect(h.service.removeShot(USER, shot.id)).resolves.toBeUndefined();
+  });
+
+  it("refuses other users' shots and bad ids, maps failures, and is gated", async () => {
+    const h = createMediaHarness({ access: [OTHER_USER] });
+    const mine = await h.seedShot();
+    const theirs = await h.seedShot({ userId: OTHER_USER });
+    await expectMediaError(h.service.removeShot(USER, mine.id), "NO_MEDIA_ACCESS");
+    expect(h.repo.callsOf("removeShot")).toHaveLength(0);
+    h.repo.grantAccess(USER);
+    await expectMediaError(h.service.removeShot(USER, theirs.id), "SHOT_NOT_FOUND");
+    await expectMediaError(h.service.removeShot(USER, "not-a-shot"), "SHOT_NOT_FOUND");
+    h.repo.failNext("removeShot");
+    await expectMediaError(h.service.removeShot(USER, mine.id), "SAVE_FAILED");
+    expect(h.repo.shots.has(mine.id) && h.repo.shots.has(theirs.id)).toBe(true);
+  });
+
+  it("keeps new shots after the scene's last one even after a removal (positions stay unique)", async () => {
+    const h = createMediaHarness();
+    const story = h.seedStory();
+    const version = h.repo.seedVersion({ userId: USER, storyId: story.id, scenes: [1, 2] });
+    const input = { episodeVersionId: version.id, sceneNumber: 1, prompt: "p", durationSeconds: 5, audioMode: "off", characterIds: [] as string[] } as const;
+    const shots = [];
+    for (let i = 0; i < 3; i++) shots.push(await h.service.createShot(USER, { ...input, characterIds: [] }));
+    expect(shots.map((shot) => shot.position)).toEqual([0, 1, 2]);
+    await h.service.removeShot(USER, shots[1].id);
+    await expect(h.service.createShot(USER, { ...input, characterIds: [] })).resolves.toMatchObject({ position: 3 });
+    await expect(h.service.createShot(USER, { ...input, characterIds: [], sceneNumber: 2 })).resolves.toMatchObject({ position: 0 });
+  });
+
+  it("refuses the 61st shot of a version before writing it (SHOT_LIMIT)", async () => {
+    const h = createMediaHarness();
+    const story = h.seedStory();
+    const version = h.repo.seedVersion({ userId: USER, storyId: story.id });
+    for (let i = 0; i < MEDIA_LIMITS.shotsPerVersion; i++) h.repo.seedShot({ userId: USER, storyId: story.id, version });
+    await expectMediaError(
+      h.service.createShot(USER, { episodeVersionId: version.id, sceneNumber: 1, prompt: "p", durationSeconds: 5, audioMode: "off", characterIds: [] }),
+      "SHOT_LIMIT",
+    );
+    expect(h.repo.callsOf("insertShot")).toHaveLength(0);
+  });
+});
+
+describe("approving a keyframe and selecting a take (P1.3)", () => {
+  it("approves the shot's own generated keyframe, replaces it and clears it — free, the revision unchanged, no-ops write nothing", async () => {
+    const h = createMediaHarness();
+    const shot = await h.seedShot();
+    const { jobId } = await h.start({ kind: "keyframe", subjectId: shot.id });
+    await h.tick();
+    const generated = h.repo.job(jobId).output_asset_id as string;
+    expect(generated).toEqual(expect.any(String));
+    const balance = h.ledger.balance(USER);
+
+    await expect(h.service.approveKeyframe(USER, shot.id.toUpperCase(), generated.toUpperCase())).resolves.toMatchObject({
+      shot: { id: shot.id, keyframe_asset_id: generated, revision: 1 },
+      changed: true,
+    });
+    const other = await keyframeImage(h, shot);
+    await expect(h.service.approveKeyframe(USER, shot.id, other.id)).resolves.toMatchObject({ shot: { keyframe_asset_id: other.id }, changed: true });
+    const writes = h.repo.callsOf("approveKeyframe").length;
+    await expect(h.service.approveKeyframe(USER, shot.id, other.id)).resolves.toMatchObject({ shot: { keyframe_asset_id: other.id }, changed: false });
+    expect(h.repo.callsOf("approveKeyframe")).toHaveLength(writes);
+
+    await expect(h.service.approveKeyframe(USER, shot.id, null)).resolves.toMatchObject({ shot: { keyframe_asset_id: null }, changed: true });
+    await expect(h.service.approveKeyframe(USER, shot.id, null)).resolves.toMatchObject({ changed: false });
+    expect(h.repo.callsOf("approveKeyframe")).toHaveLength(writes + 1);
+    expect(h.repo.shots.get(shot.id)?.revision).toBe(1);
+    expect(h.ledger.balance(USER)).toBe(balance);
+    expect(h.repo.jobs.size).toBe(1);
+
+    // A clip starts from the keyframe approved now.
+    await h.service.approveKeyframe(USER, shot.id, generated);
+    const clip = await h.start({ kind: "video_clip", subjectId: shot.id });
+    expect(videoJobInputSchema.parse(h.repo.job(clip.jobId).input).keyframe.assetId).toBe(generated);
+  });
+
+  it("refuses anything but a ready keyframe of this shot the user owns (KEYFRAME_NOT_APPROVABLE)", async () => {
+    const h = createMediaHarness();
+    const story = h.seedStory();
+    const mara = h.seedCharacter(USER, story);
+    const shot = await h.seedShot({ characters: [mara] });
+    const otherShot = await h.seedShot({ characters: [mara] });
+    const theirShot = await h.seedShot({ userId: OTHER_USER });
+    const otherShotsKeyframe = await keyframeImage(h, otherShot);
+    const theirKeyframe = await keyframeImage(h, theirShot);
+    const reference = await h.referenceImage(mara);
+    const clip = h.repo.seedAsset({ userId: USER, storyId: shot.story_id, kind: "video_clip", shotId: shot.id });
+    const deleted = await keyframeImage(h, shot);
+    (h.repo.assets.get(deleted.id) as MediaAssetRow).status = "deleted";
+    // Not rows the database allows (a keyframe is an image); the check holds anyway.
+    const video = h.repo.seedAsset({ userId: USER, storyId: shot.story_id, kind: "keyframe", shotId: shot.id, mime: "video/mp4" });
+
+    for (const assetId of [otherShotsKeyframe.id, theirKeyframe.id, reference.id, clip.id, deleted.id, video.id, randomUUID(), "nope", "", undefined]) {
+      await expectMediaError(h.service.approveKeyframe(USER, shot.id, assetId as string), "KEYFRAME_NOT_APPROVABLE");
+    }
+    expect(h.repo.callsOf("approveKeyframe")).toHaveLength(0);
+    expect(h.repo.shots.get(shot.id)?.keyframe_asset_id).toBeNull();
+
+    await expectMediaError(h.service.approveKeyframe(USER, theirShot.id, theirKeyframe.id), "SHOT_NOT_FOUND");
+    await expectMediaError(h.service.approveKeyframe(USER, theirShot.id, null), "SHOT_NOT_FOUND");
+    await expectMediaError(h.service.approveKeyframe(USER, "nope", null), "SHOT_NOT_FOUND");
+    await expectMediaError(h.service.approveKeyframe("nope", shot.id, null), "UNAUTHORIZED");
+    expect(h.repo.shots.get(theirShot.id)?.keyframe_asset_id).toBeNull();
+  });
+
+  it("selects the shot's own clip as its take, replaces and clears it; refuses anything else (TAKE_NOT_SELECTABLE)", async () => {
+    const h = createMediaHarness();
+    const shot = await h.seedShot({ keyframe: true });
+    const keyframe = h.repo.shots.get(shot.id)?.keyframe_asset_id as string;
+    const first = h.repo.seedAsset({ userId: USER, storyId: shot.story_id, kind: "video_clip", shotId: shot.id });
+    const second = h.repo.seedAsset({ userId: USER, storyId: shot.story_id, kind: "video_clip", shotId: shot.id });
+    const otherShot = await h.seedShot({ keyframe: true });
+    const elsewhere = h.repo.seedAsset({ userId: USER, storyId: otherShot.story_id, kind: "video_clip", shotId: otherShot.id });
+    const balance = h.ledger.balance(USER);
+
+    await expect(h.service.selectTake(USER, shot.id, first.id)).resolves.toMatchObject({ shot: { selected_take_asset_id: first.id }, changed: true });
+    await expect(h.service.selectTake(USER, shot.id, second.id.toUpperCase())).resolves.toMatchObject({
+      shot: { selected_take_asset_id: second.id, keyframe_asset_id: keyframe, revision: 1 },
+      changed: true,
+    });
+    const writes = h.repo.callsOf("selectTake").length;
+    await expect(h.service.selectTake(USER, shot.id, second.id)).resolves.toMatchObject({ changed: false });
+    expect(h.repo.callsOf("selectTake")).toHaveLength(writes);
+
+    for (const assetId of [keyframe, elsewhere.id, randomUUID(), "x"]) {
+      await expectMediaError(h.service.selectTake(USER, shot.id, assetId), "TAKE_NOT_SELECTABLE");
+    }
+    expect(h.repo.callsOf("selectTake")).toHaveLength(writes);
+    await expect(h.service.selectTake(USER, shot.id, null)).resolves.toMatchObject({ shot: { selected_take_asset_id: null }, changed: true });
+    await expect(h.service.selectTake(USER, shot.id, null)).resolves.toMatchObject({ changed: false });
+    expect(h.ledger.balance(USER)).toBe(balance);
+    expect(h.ledger.deductCalls).toHaveLength(0);
+  });
+
+  it("maps the database's pointer rule (the file went away after the check) and outages", async () => {
+    const h = createMediaHarness();
+    const shot = await h.seedShot();
+    const image = await keyframeImage(h, shot);
+    const findAsset = h.repo.findAsset.bind(h.repo);
+    h.repo.findAsset = async (userId, assetId) => {
+      const row = await findAsset(userId, assetId);
+      (h.repo.assets.get(image.id) as MediaAssetRow).status = "deleted";
+      return row;
+    };
+    await expectMediaError(h.service.approveKeyframe(USER, shot.id, image.id), "KEYFRAME_NOT_APPROVABLE");
+    expect(h.repo.callsOf("approveKeyframe")).toHaveLength(1);
+    expect(h.repo.shots.get(shot.id)?.keyframe_asset_id).toBeNull();
+
+    h.repo.findAsset = findAsset;
+    const usable = await keyframeImage(h, shot);
+    h.repo.failNext("approveKeyframe");
+    await expectMediaError(h.service.approveKeyframe(USER, shot.id, usable.id), "SAVE_FAILED");
+    const take = h.repo.seedAsset({ userId: USER, storyId: shot.story_id, kind: "video_clip", shotId: shot.id });
+    h.repo.failNext("selectTake");
+    await expectMediaError(h.service.selectTake(USER, shot.id, take.id), "SAVE_FAILED");
+    expect(h.repo.shots.get(shot.id)).toMatchObject({ keyframe_asset_id: null, selected_take_asset_id: null });
+  });
+
+  it("are gated like every change (no access, media off) before anything is read", async () => {
+    const h = createMediaHarness({ access: [OTHER_USER] });
+    const shot = await h.seedShot();
+    const image = await keyframeImage(h, shot);
+    const before = h.repo.calls.length;
+    await expectMediaError(h.service.approveKeyframe(USER, shot.id, image.id), "NO_MEDIA_ACCESS");
+    await expectMediaError(h.service.selectTake(USER, shot.id, null), "NO_MEDIA_ACCESS");
+    expect(h.repo.calls.slice(before).map((call) => call.method)).toEqual(["getMediaAccess", "getMediaAccess"]);
+    h.repo.grantAccess(USER);
+    h.config.current = { ...h.config.current, spendCaps: null };
+    await expectMediaError(h.service.approveKeyframe(USER, shot.id, image.id), "MEDIA_UNAVAILABLE");
+    expect(h.repo.shots.get(shot.id)?.keyframe_asset_id).toBeNull();
+  });
+
+  it("the in-memory repository enforces the database's shot rules (media_shots_guard)", async () => {
+    const h = createMediaHarness();
+    const shot = await h.seedShot();
+    const other = await h.seedShot();
+    const own = await keyframeImage(h, shot);
+    const foreign = await keyframeImage(h, other);
+    const take = h.repo.seedAsset({ userId: USER, storyId: shot.story_id, kind: "video_clip", shotId: shot.id });
+    for (const [method, assetId] of [
+      ["approveKeyframe", foreign.id],
+      ["approveKeyframe", take.id],
+      ["selectTake", own.id],
+      ["selectTake", randomUUID()],
+    ] as const) {
+      const error = await h.repo[method](USER, shot.id, assetId).catch((caught: unknown) => caught);
+      expect(error, `${method} ${assetId}`).toBeInstanceOf(MediaRuleError);
+      expect((error as MediaRuleError).hint).toBe("media_asset_pointer");
+    }
+    await expect(h.repo.approveKeyframe(OTHER_USER, shot.id, own.id)).resolves.toBeNull();
+    await expect(h.repo.approveKeyframe(USER, shot.id, own.id)).resolves.toMatchObject({ keyframe_asset_id: own.id, revision: 1 });
+    // The revision: a compare-and-swap that bumps it once per changed direction.
+    const direction = { prompt: "x", durationSeconds: 5, audioMode: "native" } as const;
+    await expect(h.repo.updateShot(USER, shot.id, 1, direction)).resolves.toMatchObject({ prompt: "x", revision: 2 });
+    await expect(h.repo.updateShot(USER, shot.id, 1, direction)).resolves.toBeNull();
+    await expect(h.repo.updateShot(USER, shot.id, 2, direction)).resolves.toMatchObject({ revision: 2 });
+    await expect(h.repo.updateShot(OTHER_USER, shot.id, 2, { ...direction, prompt: "y" })).resolves.toBeNull();
+    // Removing: only without jobs.
+    await h.start({ kind: "keyframe", subjectId: other.id });
+    await expect(h.repo.removeShot(USER, other.id)).resolves.toBe("in_use");
+    await expect(h.repo.removeShot(OTHER_USER, shot.id)).resolves.toBe("not_found");
+    await expect(h.repo.removeShot(USER, shot.id)).resolves.toBe("removed");
+    expect(h.repo.assets.has(own.id)).toBe(false);
+    expect([...h.repo.tombstones.values()].some((row) => row.path === own.path)).toBe(true);
   });
 });

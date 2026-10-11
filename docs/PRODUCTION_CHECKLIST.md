@@ -4,10 +4,11 @@ What it takes to run Dramora (working title: ShortDrama AI — the product name
 lives in [`lib/config/brand.ts`](../lib/config/brand.ts)) in production on
 Vercel + Supabase + Stripe + Anthropic, and how to check each step. Written for
 Milestone 9; media generation (Milestone 11, Phase 1 — invite-only
-character references with a Gemini image adapter that has never made a real
-call; off until the PO approves paid use) adds the Storage bucket, the media
-cron, the media settings, the `media_access` invitations and the Gemini items
-below (§4.1).
+character references and video shots with a Gemini image adapter and a Kling
+video adapter that have never made a real call; off until the PO approves
+paid use) adds the Storage bucket, the media cron, the media settings, the
+`media_access` invitations, the Gemini items (§4.1) and the Kling items
+(§4.2).
 
 This is a to-do list, not a record: nothing has been deployed to production,
 and live Stripe, production SMTP and database backups have not been set up or
@@ -65,6 +66,11 @@ How values are read:
 | `REQUIRE_PUBLIC_APP_URL` | build guard | `1` (or `true`) | optional `1` | — |
 | `MEDIA_ENABLED` | server-only | `false` (unset) until the **PO** approves paid Gemini use (§4.1) | `false` (media tests on staging need a Gemini key: separate approval) | — |
 | `GEMINI_API_KEY` | secret, production-only | unset; after the **PO** approves paid use, the key of the dedicated billing-enabled Google project (§4.1), Sensitive | unset (unless separately approved, with its own capped key) | yes |
+| `KLING_API_KEY` | secret, production-only | unset; only after the **PO** approves paid use (the paid spike first) **and** Kling's commercial-use terms are confirmed in writing (§4.2), Sensitive | unset (unless separately approved, with its own key) | yes |
+| `KLING_RESULT_HOSTS` | server-only | the result hosts the paid spike recorded (§4.2); empty = Kling not wired in | same as Production if Kling is used there | — |
+| `KLING_WEBHOOK_SECRET` | secret | the `whsec_…` secret of the Kling account (§4.2), Sensitive | unset, or the Preview account's own | yes |
+| `KLING_CONCURRENCY` | server-only, optional | ≤ the account's package limit (trial 5, 180-day packages 20); unset = 1 | unset | — |
+| `KLING_COMMERCIAL_TERMS_CONFIRMED` | server-only, **PO** | unset until the terms are confirmed in writing, then exactly `true` | unset | — |
 | `MEDIA_DEV_SIMULATED` | dev only | **unset** | **unset** (also in the Development scope) | — |
 | `MEDIA_SPEND_USER_DAILY_USD`, `MEDIA_SPEND_USER_MONTHLY_USD`, `MEDIA_SPEND_GLOBAL_DAILY_USD`, `MEDIA_SPEND_GLOBAL_MONTHLY_USD` | server-only | **PO** caps in USD (proposed 8 / 40 per user, 20 / 200 global) | lower caps | yes |
 
@@ -116,7 +122,15 @@ What happens when a value is wrong:
 | `GEMINI_API_KEY` not a plausible key (whitespace inside, under 20 characters) | Ignored: no image provider (`media.config_invalid` `invalid_gemini_key`; `config.status` `media.imageProvider: "none"`, `media.reason: "no_provider"` when media is enabled). |
 | `GEMINI_API_KEY` wrong, revoked, without billing or out of quota | Starts are charged as usual, then each job fails after its retries and is refunded (`PROVIDER_UNAVAILABLE`); `media.provider_alert` (error) names the HTTP status and Google's error code. |
 | `MEDIA_DEV_SIMULATED` set in a deployment (anything but unset, empty or `false`) | No image provider at all — fails closed, `GEMINI_API_KEY` included (the simulator runs only under `next dev` without `VERCEL_ENV` against a loopback Supabase URL, and asking for it never falls through to paid Gemini calls): `media.config_invalid` (error, once) `simulated_outside_dev` for `true`, `invalid_simulated_flag` for any other value, with `geminiKeyIgnored`; `config.status` `media.imageProvider: "none"`. Unset it and redeploy. |
-| A user without a `media_access` row (or the lookup fails) | No media for that user: the story page shows nothing about it and every start, save or approval is refused (`NO_MEDIA_ACCESS`; `media.access_check_failed` when the lookup errors). |
+| A user without a `media_access` row (or the lookup fails) | No media for that user: the story and episode pages show nothing about it and every start, save or approval is refused (`NO_MEDIA_ACCESS`; `media.access_check_failed` when the lookup errors). |
+| `KLING_API_KEY` not plausible (whitespace inside, over 512 characters) | Ignored: no video provider (`media.config_invalid` `invalid_kling_key`; `config.status` `media.videoProvider: "none"`). |
+| `KLING_API_KEY` set but `KLING_RESULT_HOSTS` empty or invalid | Kling isn't wired in at all — fails closed (`media.config_invalid` `kling_no_result_hosts` / `invalid_kling_result_hosts`; `media.videoProvider: "none"`); no clips, the callback route answers 404 for `kling`. |
+| A Kling result host missing from `KLING_RESULT_HOSTS` | Every clip from that host fails after generation (`media.result_url_refused`, `PROVIDER_FAILED`) and is refunded — while Kling may still bill it. Fix the list and redeploy. |
+| `KLING_API_KEY` wrong, revoked, out of units or IP-blocked | Starts are charged as usual, then each clip fails after its submit retries and is refunded (`PROVIDER_UNAVAILABLE`); `media.provider_alert` (error) names the HTTP status and Kling's integer error code. |
+| `KLING_WEBHOOK_SECRET` unset, malformed, or `NEXT_PUBLIC_APP_URL` not a public https origin | No `callback_url` is sent: clips are only polled (the per-minute cron); a malformed secret logs `media.config_invalid` `invalid_kling_webhook_secret`, a valid one with a non-public app URL `kling_callback_url_not_public`. Without a valid secret the callback route answers 503. A late result after expiry is then never delivered. |
+| `KLING_CONCURRENCY` not an integer 1–20 | 1 slot (`media.config_invalid` `invalid_kling_concurrency`). Above the package limit Kling refuses submits (1303): clips wait and retry, then fail refunded. |
+| `KLING_COMMERCIAL_TERMS_CONFIRMED` anything but exactly `true` (e.g. `TRUE`, `yes`) | Not confirmed: Kling clips stay for `video_tester` users only (`media.config_invalid` `invalid_kling_terms_flag`; `config.status` `media.klingTermsConfirmed: false`). |
+| An invited user who isn't a video tester (Kling's terms not confirmed) | No clips: the episode page shows no "Video shots" section, and clip starts are refused before any charge (`NO_VIDEO_ACCESS`). Character references still work. |
 | `ANTHROPIC_API_KEY` missing | AI tools show as unavailable; nothing is charged. |
 | `AI_PROVIDER` / `AI_MODEL` not allowed | AI tools disabled (`ai.config_invalid`). |
 
@@ -125,7 +139,8 @@ Checks:
 - [ ] Every variable set per scope as in the table.
 - [ ] Secrets marked **Sensitive** in Vercel: `SUPABASE_SERVICE_ROLE_KEY`,
       `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `ANTHROPIC_API_KEY`,
-      `CRON_SECRET`, `RATE_LIMIT_SALT`.
+      `CRON_SECRET`, `RATE_LIMIT_SALT` — and, once set, `GEMINI_API_KEY`,
+      `KLING_API_KEY`, `KLING_WEBHOOK_SECRET`.
 - [ ] Preview never gets the production service-role key or a live Stripe key.
 - [ ] `CRON_SECRET` and `RATE_LIMIT_SALT` generated per environment, e.g.
       `openssl rand -hex 32`.
@@ -548,7 +563,7 @@ No real Gemini call has been made: the facts below are documented by Google
       image provider off entirely (fail closed, the Gemini key ignored):
       `config.status` must show `media.imageProvider: "gemini"` once the key
       is set, never `"simulated"` — `"none"` with a key set means the flag
-      is set.
+      is set (the same for `media.videoProvider` and Kling, §4.2).
 - [ ] `store: false`: every request opts out of Google's interaction storage
       (otherwise 55 days on the paid tier); `tests/media-gemini.test.ts` pins
       the request body. Google still keeps prompts and outputs for 55 days for
@@ -591,6 +606,71 @@ No real Gemini call has been made: the facts below are documented by Google
       allowances (2,000 text / 4,000 thinking) and `MEDIA_CREDIT_COSTS.IMAGE`
       (10 credits).
 
+### 4.2 Media (M11 P1.3): Kling video clips and video testers
+
+Kling stays unusable for real users in every deployment: no Kling call has
+been made, every Kling fact is documented only (decision record §3b, fetched
+2026-10-11), and the gaps below must be closed by the separately approved
+paid spike first. Clips also need the Gemini image adapter (§4.1): keyframes
+are images, and without an image provider users see no media at all.
+
+- [ ] **PO** The paid Kling spike approved and run (decision record §4 item
+      15; README → Media generation → Kling paid spike): duplicate
+      `external_task_id` answer, lookup consistency, the output format for a
+      9:16 first frame, the result hosts, the callback shape, `billing[]` on
+      succeeded and failed tasks, a signed URL as `first_frame`, external id
+      limits.
+- [ ] **PO** Kling's commercial-use terms (resale / incorporation of the
+      service, labelling, consent) confirmed in writing (decision D-1).
+- [ ] `KLING_API_KEY` (Kling console → API Keys; shown once): only after the
+      PO approves paid use **and** the terms are confirmed in writing;
+      Production scope only, Sensitive. If the PO approves a key earlier
+      (the spike, a tester group), clips stay limited to video testers until
+      the terms flag is set. Set a spend limit on the Kling account (the app's
+      caps bound spend by its own estimates: $0.56 per 5 s clip with sound,
+      $0.90 per 8 s, at the $0.14 list price per unit).
+- [ ] `KLING_RESULT_HOSTS`: exactly the result host(s) the spike saw (no
+      wildcard, no guess). Without it Kling isn't wired in at all
+      (`config.status` `media.videoProvider: "none"`); with a host missing,
+      clips from it fail after Kling may have billed them.
+- [ ] `KLING_WEBHOOK_SECRET`: create it in the Kling console (Basic Settings →
+      Webhook → Create Webhook Secret), set it Sensitive, and make sure
+      `NEXT_PUBLIC_APP_URL` is the public https origin: tasks then call back
+      to `https://<domain>/api/media/callback/kling` (signature checked).
+      Kling's console can send a test callback (one every 6 seconds); signed
+      with that secret, it matches no job and is answered 200. Without the secret, clips are only
+      polled and a late result after expiry is never delivered. On a
+      standard rotation both secrets are valid for 7 days: update this one
+      and redeploy within that window (an emergency rotation invalidates the
+      old one at once — callbacks fail with 400 until the redeploy).
+- [ ] `KLING_CONCURRENCY` ≤ the account's package limit (trial packs 5,
+      180-day packages 20; unset = 1).
+- [ ] Video testers: until the terms flag is set, only invited users with
+      `media_access.video_tester = true` can make Kling clips. Set and clear
+      it in the SQL editor (service role); users can't read or write it:
+  ```sql
+  update public.media_access set video_tester = true  where user_id = '<user uuid>';   -- make a tester (needs an invitation row, §4.1)
+  update public.media_access set video_tester = false where user_id = '<user uuid>';   -- withdraw
+  select user_id, granted_by, video_tester from public.media_access where video_tester order by granted_at;   -- audit
+  ```
+      Withdrawing it stops new clips at once (refused before any charge,
+      and again right after a claim); clips already started still run and
+      are stored or refunded.
+- [ ] `KLING_COMMERCIAL_TERMS_CONFIRMED`: unset until the terms are confirmed
+      in writing, then exactly `true` (lower case; anything else counts as not
+      confirmed and logs `media.config_invalid`). Check `config.status`
+      `media.klingTermsConfirmed: true` after the redeploy.
+- [ ] Kling has no cancel: once a clip is sent it runs to the end (or the 24 h
+      reconciliation horizon). A Kling clip is never resubmitted: an unknown
+      submit outcome that two lookups can't find ends EXPIRED and refunded
+      (`media.resubmit_unsupported`), even if Kling did create (and bill)
+      the task — watch `ops_media_costs_daily` against Kling's own usage
+      page after the first clips.
+- [ ] **PO** After the spike, confirm or change the provisional P1.3
+      defaults (decision record §4 item 16): the clip validation (portrait
+      9:16 ± 1 %, duration ± 1 s, an audio track when sound is on), the
+      default audio mode, the tester gate and `MEDIA_CREDIT_COSTS` for clips.
+
 ## 5. Deployment (Vercel)
 
 Project settings:
@@ -630,8 +710,9 @@ Project settings:
       without a database call. Crons run only on Production deployments — on
       Preview, run media ticks by hand (README → Media generation).
 - [ ] Media routes: `POST /api/media/callback/<provider>` is excluded from
-      the proxy (no session; signature-verified) and answers 404 for any
-      provider name while no video provider is wired in;
+      the proxy (no session; signature-verified) and answers 404 for every
+      name but the wired video provider's (`kling` once Kling is wired in;
+      503 while it has no valid `KLING_WEBHOOK_SECRET`);
       `GET /api/media/assets/<id>` runs through the proxy and serves only the
       signed-in owner's files.
 - [ ] CI (lint, typecheck, unit tests, build with dummy values, database
@@ -801,7 +882,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST $D/api/stripe/webhook   # 400 (
 curl -s -o /dev/null -w '%{http_code}\n' $D/api/cron/maintenance         # 401 (503: CRON_SECRET missing or too short)
 curl -s -o /dev/null -w '%{http_code}\n' $D/api/cron/media               # 401 (503: CRON_SECRET missing or too short)
 curl -s -H "Authorization: Bearer $CRON_SECRET" $D/api/cron/media        # {"ok":true,"skipped":"disabled"} while media is off
-curl -s -o /dev/null -w '%{http_code}\n' -X POST $D/api/media/callback/kling   # 404 (no video provider wired in)
+curl -s -o /dev/null -w '%{http_code}\n' -X POST $D/api/media/callback/kling   # 404 while Kling isn't wired in (503 wired without KLING_WEBHOOK_SECRET; 400 with it: unsigned)
 curl -s -o /dev/null -w '%{http_code}\n' $D/api/media/assets/00000000-0000-4000-8000-000000000000   # 404 (signed out)
 ```
 
@@ -878,7 +959,7 @@ only, never values. Expected in Production:
 | `appUrlPublicHttps`, `requirePublicAppUrl` | `true` | `true` |
 | `cronSecret`, `rateLimitSalt` | `true` | `true` |
 | `anthropicEnvOverrides` | `[]` | `[]` |
-| `media` | `{ enabled: false, reason: "disabled" or "no_provider", spendCapsConfigured, providers: "none", imageProvider: "none" }` until the PO approves paid Gemini use | then `{ enabled: true, reason: null, spendCapsConfigured: true, providers: "configured", imageProvider: "gemini" }` — **never** `"simulated"` |
+| `media` | `{ enabled: false, reason: "disabled" or "no_provider", spendCapsConfigured, providers: "none", imageProvider: "none", videoProvider: "none", klingTermsConfirmed: false }` until the PO approves paid Gemini use | then `{ enabled: true, reason: null, spendCapsConfigured: true, providers: "configured", imageProvider: "gemini", videoProvider: "none", klingTermsConfirmed: false }`; `videoProvider: "kling"` only after §4.2, `klingTermsConfirmed: true` only once the terms are confirmed in writing — **never** `"simulated"` |
 
 Events worth an alert:
 
@@ -905,14 +986,17 @@ Events worth an alert:
 | `media.worker_failed`, `media.worker_crashed`, `media.worker_unavailable`, `media.claim_failed`, `media.job_crashed`, `ops.cron_not_configured` with `job: "media"` | The media worker can't run (database, service role, configuration). |
 | `media.refund_failed`, `media.settle_refund_failed`, `media.mark_failed_failed`, `media.mark_refunded_failed`, `media.charge_failed`, `media.settle_failed`, `media.settle_lookup_failed` | Media credit settlement problems (the sweep retries refunds). |
 | `media.spend_check_failed`, `media.spend_refused` (spikes), `media.spend_finalize_failed`, `media.spend_release_failed`, `media.config_invalid` | Spending caps unavailable (fails closed: every start refused), reached, or misconfigured. |
-| `media.task_store_failed`, `media.submit_ambiguous`, `media.reconciling`, `media.resubmit`, `media.lookup_failed`, `media.expired` | Unknown provider outcomes being reconciled by job id; `media.expired` means a clip was refunded after the 24 h horizon (a late result is still delivered free — `media.late_delivered` — but only when a verified provider callback names the job: expired jobs aren't polled, so without a configured callback secret, or with a lost callback, a late result is never delivered). |
+| `media.task_store_failed`, `media.submit_ambiguous`, `media.reconciling`, `media.resubmit`, `media.resubmit_unsupported`, `media.lookup_failed`, `media.expired` | Unknown provider outcomes being reconciled by job id; `media.expired` means a clip was refunded without a terminal answer from the provider: `reason: "horizon"` after the 24 h horizon, or `reason: "absent_no_resubmit"` right after `media.resubmit_unsupported` — the two-miss case of a provider that is never resubmitted (Kling), minutes after an ambiguous submit, while its task may still be running and billing (its estimate keeps counting; compare with the provider's usage page). Either way a late result is still delivered free — `media.late_delivered` — but only when a verified provider callback names the job: expired jobs aren't polled, so without a configured callback secret, or with a lost callback, a late result is never delivered. |
 | `media.failed`, `media.provider_error`, `media.provider_crashed`, `media.output_invalid`, `media.result_url_refused`, `media.save_failed`, `media.interrupted` (spikes) | Provider refusals or outages, invalid files, results from off-list hosts, storage write failures. |
 | `media.asset_file_missing`, `media.asset_unservable`, `media.asset_stream_failed`, `media.asset_lookup_failed`, `media.tombstones_remove_failed`, `media.tombstones_lookup_failed`, `media.orphan_remove_failed`, `media.orphan_tombstone_failed`, `ops.media_tombstones_failed` | Delivery or Storage inconsistencies (a ready asset without its file, Storage unavailable, files of deleted assets not cleaned up yet — tombstones are retried every worker tick and every maintenance run; `media.orphan_tombstone_failed` means a file without an asset row may be left behind). |
 | `media.callback_not_configured`, `media.callback_rejected` (spikes), `media.callback_failed` | Provider callbacks without a secret, with bad signatures, or failing. |
-| `media.provider_alert` | The Gemini account itself is failing (key invalid or blocked, billing, quota, model access): every image job fails and is refunded until it is fixed in Google's console. |
-| `media.provider_call` at warn (spikes), `media.provider_no_image`, `media.provider_oversize` | Gemini refusals, outages or unusable answers (status, codes and token counts only; never response text). |
+| `media.provider_alert` | A provider account itself is failing — Gemini (key invalid or blocked, billing, quota, model access) or Kling (`provider: "kling"`: key, arrears, units exhausted, access, IP allow-list, platform policy; the integer `errorCode` says which): every job of that provider fails and is refunded until it is fixed in the provider's console. |
+| `media.provider_call` at warn (spikes), `media.provider_no_image`, `media.provider_oversize` | Gemini or Kling refusals, outages or unusable answers (statuses, integer codes, request ids, task statuses and token / unit counts only; never response text). |
+| `media.video_terms_check_failed`, `media.shot_update_failed`, `media.shot_remove_failed`, `media.shot_pointer_save_failed`, `media.shot_recheck_failed` | Shot writes or the video-terms check failing (the terms check fails closed: clips tester-only). |
+| `media.worker_kick_failed` with `source: "refresh"` (spikes), `media.refresh_action_failed` | The episode page's polling can't kick the worker; clips still move on with the cron. |
+| `media.episode_availability_failed`, `media.episode_settle_failed`, `media.episode_shots_failed`, `media.episode_characters_failed`, `media.episode_pin_script_failed`, `media.list_shots_failed`, `media.list_shot_characters_failed`, `media.list_shot_assets_failed`, `media.list_shot_jobs_failed`, `media.active_jobs_failed`, `media.*_action_failed` (spikes) | The episode page's "Video shots" reads or the media actions failing (database or service errors): the section shows an error or nothing, the action a generic message; a failed read charges nothing. |
 | `media.access_check_failed`, `media.availability_failed` | Invitations (or media's availability) can't be checked: users are treated as not invited and see no media — fails closed. |
-| `media.simulated_image_provider` | The local simulator is wired in. Must never appear in a deployment. |
+| `media.simulated_image_provider`, `media.simulated_video_provider` | The local simulators are wired in. Must never appear in a deployment. |
 
 Ops views (service role only; the Supabase SQL editor can read them):
 
@@ -1008,6 +1092,15 @@ Kill switches (each needs a redeploy):
   )
   select public.media_finalize_spend(id, null, true) from cancelled;   -- releases their spend reservations
   ```
+- [ ] **Kling only** (images keep working): unset `KLING_API_KEY` (or
+      `KLING_RESULT_HOSTS`) and redeploy — `config.status`
+      `media.videoProvider: "none"`, and the "Video shots" section disappears.
+      A queued clip never sent is then failed and refunded at the next worker
+      tick (`PROVIDER_UNAVAILABLE`); a clip already sent is no longer polled
+      and ends `EXPIRED` (refunded) at its 24 h horizon — Kling may still
+      finish and bill it (it has no cancel), and its result is never
+      delivered. To open clips only to testers again instead, unset
+      `KLING_COMMERCIAL_TERMS_CONFIRMED`.
 - [ ] Never pause billing by removing `STRIPE_SECRET_KEY` or
       `STRIPE_WEBHOOK_SECRET`: webhooks would return 503 and renewals would go
       uncredited until resent.
@@ -1047,6 +1140,7 @@ Database:
 | `20261010134800_media_ops` | Drops and re-creates `ops_unsettled_users()` (same arguments, grants and text-tool behaviour, plus a `media` column); two new views | No (no table or row changes). A maintenance run during the migration fails its lookup once (`ops.unsettled_lookup_failed`). Code from before it reads the extra column harmlessly. |
 | `20261010213900_media_engine_fixes` | Replaces `media_claim_jobs()` (queued clips of a provider that isn't wired in are leased, for the worker to settle) and the media asset guard (results only for active or expired jobs; the insert locks the job row); new trigger drops a refunded job's stored result (marked deleted, tombstoned) | No (function bodies and one trigger; no table or row changes). |
 | `20261011004206_media_access` | New server-only `media_access` table (RLS on, no policies, `service_role` grants only; rows deleted with their account) | No. Empty after the migration: nobody has media until an operator grants access (§4.1). |
+| `20261011120806_media_video` | Adds `media_access.video_tester` (`not null default false`) and `media_shots.revision` (`not null default 1`, owner-readable); re-creates the shots guard (`create or replace`) with the revision rule | No (columns with defaults; existing users aren't video testers, existing shots are at revision 1). Code from before it ignores both columns; code after it needs them (a start reads the revision), so apply it before deploying P1.3. |
 
 None of them should fail on a database built from the earlier migrations; they
 would only fail if objects with the same names had been created by hand. Run
@@ -1168,7 +1262,13 @@ Decisions:
 - [ ] **Kling written-terms gate:** Kling stays disabled for real users
       until its commercial-use terms (resale / incorporation of the service,
       labelling, consent) are confirmed in writing (decision D-1). No Kling
-      key in any deployed environment before that.
+      key in any deployed environment before that, and none before the paid
+      spike (§4.2); `KLING_COMMERCIAL_TERMS_CONFIRMED=true` only after the
+      written confirmation. Until then any Kling key the PO approves (e.g. for
+      the spike) opens clips only to `media_access.video_tester` users.
+- [ ] Media with Kling (§4.2): the paid spike, the result hosts, who is a
+      video tester, and the provisional P1.3 defaults (decision record §4
+      items 15–17).
 
 Accepted limitations (recorded in the M9 completion pass; revisit before
 launch):

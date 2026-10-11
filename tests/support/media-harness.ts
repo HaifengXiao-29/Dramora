@@ -3,7 +3,11 @@
  * keys): the in-memory repository with the database's rules, the credit
  * ledger, fake providers and storage, the real media quota over in-memory
  * counters, and a controllable clock shared by all of them. USER and
- * OTHER_USER are invited (media_access) unless `access` says otherwise.
+ * OTHER_USER are invited (media_access) unless `access` says otherwise, and
+ * are video testers (the fake video provider is not the simulator, so clips
+ * need a tester or confirmed terms) unless `videoTesters` says otherwise;
+ * the video provider's terms are not confirmed unless `videoTermsConfirmed`
+ * (or `terms.confirmed` later) says so.
  */
 import { randomUUID } from "node:crypto";
 
@@ -73,11 +77,19 @@ export function createMediaHarness(
     timings?: Partial<MediaTimings>;
     /** The invited users (media_access); default USER and OTHER_USER. */
     access?: string[];
+    /** Which of the invited users are video testers (media_access.video_tester); default all of them. */
+    videoTesters?: string[];
+    /** Whether the video provider's commercial-use terms are confirmed (videoTermsConfirmed); default false. */
+    videoTermsConfirmed?: boolean;
   } = {},
 ) {
   const clock = new FakeClock();
   const repo = new FakeMediaRepository(clock.now);
-  repo.grantAccess(...(options.access ?? [USER, OTHER_USER]));
+  const invited = options.access ?? [USER, OTHER_USER];
+  repo.grantAccess(...invited);
+  repo.grantVideoTester(...(options.videoTesters ?? invited));
+  /** The video provider's terms (flip `confirmed` in a test); the providers asked about are recorded. */
+  const terms = { confirmed: options.videoTermsConfirmed ?? false, asked: [] as string[] };
   const ledger = new FakeLedger(options.balance ?? 1_000);
   const image = new FakeImageProvider();
   const video = new FakeVideoProvider();
@@ -138,6 +150,10 @@ export function createMediaHarness(
     refundCredits: ledger.refund,
     quota,
     now: clock.now,
+    videoTermsConfirmed: (provider) => {
+      terms.asked.push(provider);
+      return terms.confirmed;
+    },
   });
 
   const workerDeps: MediaWorkerDeps = {
@@ -207,14 +223,17 @@ export function createMediaHarness(
 
   /**
    * Starts a job with a fresh request id. A character reference passes the
-   * character's current profile revision unless `shownRevision` is given
-   * (the page showed the latest profile).
+   * character's current profile revision unless `shownRevision` is given,
+   * a keyframe or clip the shot's current revision unless `shotRevision` is
+   * (the page showed the latest profile or shot).
    */
   const start = (request: Omit<StartMediaJobRequest, "requestId"> & { requestId?: string }, userId = USER) => {
-    const current = request.kind === "character_reference" ? repo.characters.get(request.subjectId) : undefined;
+    const character = request.kind === "character_reference" ? repo.characters.get(request.subjectId) : undefined;
+    const shot = request.kind === "character_reference" ? undefined : repo.shots.get(request.subjectId);
     return service.startJob(userId, {
       requestId: randomUUID(),
-      ...(current ? { shownRevision: current.profile_revision } : {}),
+      ...(character ? { shownRevision: character.profile_revision } : {}),
+      ...(shot ? { shotRevision: shot.revision } : {}),
       ...request,
     });
   };
@@ -236,6 +255,7 @@ export function createMediaHarness(
     quota,
     config,
     providers,
+    terms,
     service,
     workerDeps,
     tick,

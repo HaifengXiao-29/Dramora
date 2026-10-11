@@ -3,7 +3,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { repositoryError, type RunFailure, type SettlementStore } from "@/lib/ai/paid-operation";
-import type { MediaAssetKind, MediaJobKind } from "@/lib/config/media";
+import { MEDIA_LIMITS, type MediaAssetKind, type MediaJobKind } from "@/lib/config/media";
 import { isRetryableMediaFailure } from "@/lib/media/errors";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { Database, Json } from "@/types/database";
@@ -105,9 +105,33 @@ export type MediaShotRow = {
   resolution: string;
   keyframe_asset_id: string | null;
   selected_take_asset_id: string | null;
+  /**
+   * Counts the edits of the shot's direction (prompt, duration, audio): the
+   * database bumps it with each one and ignores what a writer puts in it. A
+   * keyframe or clip start, and an edit, compare it with the revision the
+   * page showed (SHOT_CHANGED).
+   */
+  revision: number;
   created_at: string;
   updated_at: string;
 };
+
+/** A shot's direction: what an edit may change (a new revision). */
+export type MediaShotDirection = {
+  prompt: string;
+  durationSeconds: number;
+  audioMode: "native" | "off";
+};
+
+/** What removeShot did: "in_use" when the shot has jobs (it stays). */
+export type ShotRemoval = "removed" | "not_found" | "in_use";
+
+/**
+ * A user's media invitation (a media_access row). `videoTester`: may make
+ * clips with a video provider whose commercial-use terms aren't confirmed
+ * yet (decision record D-1).
+ */
+export type MediaAccess = { videoTester: boolean };
 
 export type MediaAssetRow = {
   id: string;
@@ -234,11 +258,11 @@ export function isMediaRuleError(error: unknown): error is MediaRuleError {
 export type MediaRepository = {
   // ---------------------------------------------------------------- access
   /**
-   * Whether the user is invited to media generation (a media_access row).
-   * Throws on any error: the service treats a failed lookup as no access
-   * (fail closed).
+   * The user's invitation to media generation (their media_access row), or
+   * null without one. Throws on any error: the service treats a failed
+   * lookup as no access (fail closed).
    */
-  hasMediaAccess(userId: string): Promise<boolean>;
+  getMediaAccess(userId: string): Promise<MediaAccess | null>;
 
   // ---------------------------------------------------------------- characters
   /** The characters of the user's story (visual profiles), at most 100. */
@@ -269,12 +293,35 @@ export type MediaRepository = {
 
   // ---------------------------------------------------------------- shots
   findEpisodeVersion(userId: string, versionId: string): Promise<EpisodeVersionForShot | null>;
-  countShots(userId: string, versionId: string, sceneNumber: number): Promise<number>;
+  /** The user's shots of a script version (at most MEDIA_LIMITS.shotsPerVersion), by scene and position. */
+  listShots(userId: string, versionId: string): Promise<MediaShotRow[]>;
   /** Throws MediaRuleError (hint media_shot_*) when the database refuses the pin, scene or limit. */
   insertShot(shot: NewMediaShot): Promise<MediaShotRow>;
   addShotCharacters(userId: string, shotId: string, characterIds: string[]): Promise<void>;
   /** Removes a shot that was never used (its character links went in a separate write that failed). */
   deleteShot(userId: string, shotId: string): Promise<void>;
+  /**
+   * Removes the user's shot only while it has no jobs (any status: the jobs
+   * and the ledger keep pointing at it): "in_use" otherwise — also when a
+   * job is claimed between the check and the delete (the database's
+   * deferred key refuses it at commit). Its character links and any files
+   * go with it (tombstoned).
+   */
+  removeShot(userId: string, shotId: string): Promise<ShotRemoval>;
+  /**
+   * Saves the shot's direction while its revision is still
+   * `expectedRevision` (a compare-and-swap; the database bumps the
+   * revision); null otherwise (edited meanwhile, or not the user's).
+   */
+  updateShot(userId: string, shotId: string, expectedRevision: number, direction: MediaShotDirection): Promise<MediaShotRow | null>;
+  /**
+   * Sets (or, with null, clears) the shot's approved keyframe; null when the
+   * user has no such shot. The database allows only a ready keyframe of this
+   * shot (hint media_asset_pointer → MediaRuleError). The revision doesn't change.
+   */
+  approveKeyframe(userId: string, shotId: string, assetId: string | null): Promise<MediaShotRow | null>;
+  /** The same for the shot's selected take (a ready clip of this shot). */
+  selectTake(userId: string, shotId: string, assetId: string | null): Promise<MediaShotRow | null>;
   findShot(userId: string, shotId: string): Promise<MediaShotRow | null>;
   /** The shot's characters (ordered by id: the reference images' order). */
   findShotCharacterIds(userId: string, shotId: string): Promise<string[]>;
@@ -355,7 +402,7 @@ const JOB_COLUMNS =
 const CHARACTER_COLUMNS =
   "id, user_id, story_id, name_key, display_name, linked_story_version_id, appearance, wardrobe, consistent_traits, approved_asset_id, profile_revision, created_at, updated_at" as const;
 const SHOT_COLUMNS =
-  "id, user_id, story_id, episode_id, episode_version_id, scene_number, position, prompt, duration_seconds, audio_mode, aspect, resolution, keyframe_asset_id, selected_take_asset_id, created_at, updated_at" as const;
+  "id, user_id, story_id, episode_id, episode_version_id, scene_number, position, prompt, duration_seconds, audio_mode, aspect, resolution, keyframe_asset_id, selected_take_asset_id, revision, created_at, updated_at" as const;
 const ASSET_COLUMNS =
   "id, user_id, story_id, kind, character_id, shot_id, job_id, bucket, path, mime, byte_size, width, height, duration_ms, video_codec, has_audio, sha256, provider, model, status, created_at" as const;
 
@@ -419,15 +466,17 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
   return {
     // ---------------------------------------------------------------- access
 
-    async hasMediaAccess(userId) {
+    async getMediaAccess(userId) {
       const { data, error } = await db
         .from("media_access")
-        .select("user_id")
+        .select("user_id, video_tester")
         .eq("user_id", userId)
         .abortSignal(fresh())
         .maybeSingle();
-      if (error) fail("hasMediaAccess", error);
-      return data !== null;
+      if (error) fail("getMediaAccess", error);
+      if (!data) return null;
+      // Only an explicit true makes a video tester.
+      return { videoTester: data.video_tester === true };
     },
 
     // ---------------------------------------------------------------- characters
@@ -543,18 +592,19 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
       };
     },
 
-    async countShots(userId, versionId, sceneNumber) {
-      return count(
-        "countShots",
-        db
-          .from("media_shots")
-          .select("id")
-          .eq("user_id", userId)
-          .eq("episode_version_id", versionId)
-          .eq("scene_number", sceneNumber)
-          .limit(1000)
-          .abortSignal(fresh()),
-      );
+    async listShots(userId, versionId) {
+      const { data, error } = await db
+        .from("media_shots")
+        .select(SHOT_COLUMNS)
+        .eq("user_id", userId)
+        .eq("episode_version_id", versionId)
+        .order("scene_number", { ascending: true })
+        .order("position", { ascending: true })
+        .order("created_at", { ascending: true })
+        .limit(MEDIA_LIMITS.shotsPerVersion)
+        .abortSignal(fresh());
+      if (error) fail("listShots", error);
+      return (data as MediaShotRow[] | null) ?? [];
     },
 
     async insertShot(shot) {
@@ -589,6 +639,55 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
     async deleteShot(userId, shotId) {
       const { error } = await db.from("media_shots").delete().eq("user_id", userId).eq("id", shotId);
       if (error) fail("deleteShot", error);
+    },
+
+    async removeShot(userId, shotId) {
+      const used = await count(
+        "removeShot",
+        db.from("media_jobs").select("id").eq("user_id", userId).eq("shot_id", shotId).limit(1).abortSignal(fresh()),
+      );
+      if (used > 0) return "in_use";
+      const { data, error } = await db.from("media_shots").delete().eq("user_id", userId).eq("id", shotId).select("id");
+      if (error) {
+        // A job claimed since the check: the deferred key (media_jobs_shot_owner_fk) refuses the delete at commit.
+        if (error.code === "23503" && error.message?.includes("media_jobs_shot_owner_fk")) return "in_use";
+        fail("removeShot", error);
+      }
+      return changed(data) ? "removed" : "not_found";
+    },
+
+    async updateShot(userId, shotId, expectedRevision, direction) {
+      const { data, error } = await db
+        .from("media_shots")
+        .update({ prompt: direction.prompt, duration_seconds: direction.durationSeconds, audio_mode: direction.audioMode })
+        .eq("user_id", userId)
+        .eq("id", shotId)
+        .eq("revision", expectedRevision)
+        .select(SHOT_COLUMNS);
+      if (error) fail("updateShot", error);
+      return (data?.[0] as MediaShotRow | undefined) ?? null;
+    },
+
+    async approveKeyframe(userId, shotId, assetId) {
+      const { data, error } = await db
+        .from("media_shots")
+        .update({ keyframe_asset_id: assetId })
+        .eq("user_id", userId)
+        .eq("id", shotId)
+        .select(SHOT_COLUMNS);
+      if (error) fail("approveKeyframe", error);
+      return (data?.[0] as MediaShotRow | undefined) ?? null;
+    },
+
+    async selectTake(userId, shotId, assetId) {
+      const { data, error } = await db
+        .from("media_shots")
+        .update({ selected_take_asset_id: assetId })
+        .eq("user_id", userId)
+        .eq("id", shotId)
+        .select(SHOT_COLUMNS);
+      if (error) fail("selectTake", error);
+      return (data?.[0] as MediaShotRow | undefined) ?? null;
     },
 
     async findShot(userId, shotId) {

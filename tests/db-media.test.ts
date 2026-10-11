@@ -4,11 +4,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
  * lib/db/media.ts: the story page's RLS reads of character profiles,
- * reference images and reference jobs. Only columns granted to
- * `authenticated` are selected (a hidden column would fail the query and
- * must never reach the page), every query is scoped to the session's user
- * and never memoized, and the newest job / generation count per character
- * are computed the way the service counts them.
+ * reference images and reference jobs, and the episode page's reads of a
+ * version's shots with their characters, keyframes, clips and jobs. Only
+ * columns granted to `authenticated` are selected (a hidden column would
+ * fail the query and must never reach the page), every query is scoped to
+ * the session's user, bounded and never memoized, and the newest job /
+ * generation count per character (and per shot and kind) are computed the
+ * way the service counts them.
  */
 
 const mocks = vi.hoisted(() => ({
@@ -20,7 +22,14 @@ vi.mock("server-only", () => ({}));
 vi.mock("@/lib/auth/session", () => ({ requireUser: mocks.requireUser }));
 vi.mock("@/lib/logger", () => ({ logger: mocks.logger }));
 
-import { ENDED_JOBS_SCAN, MAX_STORY_PROFILES, listStoryCharacterMedia } from "@/lib/db/media";
+import {
+  ENDED_JOBS_SCAN,
+  MAX_STORY_PROFILES,
+  SHOT_ENDED_JOBS_SCAN,
+  hasActiveMediaJob,
+  listStoryCharacterMedia,
+  listVersionShots,
+} from "@/lib/db/media";
 import { AppError, ERROR_MESSAGES } from "@/lib/errors";
 
 const USER = "3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b";
@@ -62,16 +71,42 @@ const HIDDEN: Record<string, string[]> = {
   ],
   media_assets: ["bucket", "path", "sha256", "provider", "model"],
   media_characters: [],
+  media_shots: [],
+  media_shot_characters: [],
 };
 
-/** The columns granted to authenticated per table, read from the migration itself. */
+/** The media migrations that grant columns to authenticated (the shots' revision came with video, P1.3). */
+const GRANTING_MIGRATIONS = ["supabase/migrations/20261010134700_media.sql", "supabase/migrations/20261011120806_media_video.sql"];
+
+/** The columns granted to authenticated per table, read from the migrations themselves. */
 function grantedColumns(): Record<string, Set<string>> {
-  const sql = readFileSync("supabase/migrations/20261010134700_media.sql", "utf8");
   const grants: Record<string, Set<string>> = {};
-  for (const match of sql.matchAll(/grant select \(([^)]*)\) on public\.(\w+) to authenticated;/g)) {
-    grants[match[2]] = new Set(match[1].split(",").map((column) => column.trim()));
+  for (const file of GRANTING_MIGRATIONS) {
+    const sql = readFileSync(file, "utf8");
+    for (const match of sql.matchAll(/grant select \(([^)]*)\) on public\.(\w+) to authenticated;/g)) {
+      const columns = grants[match[2]] ?? new Set<string>();
+      for (const column of match[1].split(",")) columns.add(column.trim());
+      grants[match[2]] = columns;
+    }
   }
   return grants;
+}
+
+/** Every query only selects (and filters on) columns granted to authenticated, never "*" or a hidden one. */
+function expectGrantedOnly(queries: Query[]) {
+  const grants = grantedColumns();
+  for (const query of queries) {
+    expect(grants[query.table], `${query.table} has column grants`).toBeDefined();
+    const columns = query.columns.split(",").map((column) => column.trim());
+    expect(columns, query.table).not.toContain("*");
+    for (const column of columns) {
+      expect(grants[query.table].has(column), `${query.table}.${column} is granted`).toBe(true);
+      expect(HIDDEN[query.table] ?? [], `${query.table}.${column}`).not.toContain(column);
+    }
+    for (const [column] of [...query.eq, ...query.in, ...query.order]) {
+      expect(grants[query.table].has(column), `${query.table} filter ${column}`).toBe(true);
+    }
+  }
 }
 
 /**
@@ -407,5 +442,307 @@ describe("listStoryCharacterMedia", () => {
       (query) => query.terminal === "maybeSingle",
     );
     await expect(listStoryCharacterMedia(STORY)).rejects.toBeInstanceOf(AppError);
+  });
+});
+
+// ---------------------------------------------------------------- shots (P1.3)
+
+const VERSION = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+const OTHER_VERSION = "8a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+const SHOT_A = "00000000-0000-4000-8000-0000000005a1";
+const SHOT_B = "00000000-0000-4000-8000-0000000005b2";
+const SHOT_C = "00000000-0000-4000-8000-0000000005c3";
+
+function shot(id: string, scene: number, position: number, extra: Row = {}): Row {
+  return {
+    id,
+    user_id: USER,
+    story_id: STORY,
+    episode_id: "00000000-0000-4000-8000-0000000000e1",
+    episode_version_id: VERSION,
+    scene_number: scene,
+    position,
+    prompt: `Shot ${id} prompt`,
+    duration_seconds: 5,
+    audio_mode: "native",
+    aspect: "9:16",
+    resolution: "720p",
+    keyframe_asset_id: null,
+    selected_take_asset_id: null,
+    revision: 1,
+    created_at: at(0),
+    updated_at: at(0),
+    ...extra,
+  };
+}
+
+function shotJob(shotId: string, kind: "keyframe" | "video_clip", status: string, minute: number, extra: Row = {}): Row {
+  return job("", status, minute, { kind, character_id: null, shot_id: shotId, provider: kind === "keyframe" ? "gemini" : "kling", ...extra });
+}
+
+function shotAsset(shotId: string, kind: "keyframe" | "video_clip", minute: number, extra: Row = {}): Row {
+  const clip = kind === "video_clip";
+  return asset("", minute, {
+    kind,
+    character_id: null,
+    shot_id: shotId,
+    mime: clip ? "video/mp4" : "image/jpeg",
+    width: clip ? 720 : 768,
+    height: clip ? 1280 : 1376,
+    duration_ms: clip ? 5_000 : null,
+    has_audio: clip ? true : null,
+    video_codec: clip ? "avc1" : null,
+    byte_size: clip ? 4_000_000 : 300_000,
+    ...extra,
+  });
+}
+
+describe("listVersionShots", () => {
+  it("returns nothing for an invalid version id, without a query", async () => {
+    expect(await listVersionShots("not-a-uuid")).toEqual([]);
+    expect(mocks.requireUser).not.toHaveBeenCalled();
+  });
+
+  it("stops after the shots when the version has none", async () => {
+    const queries = signIn({ media_shots: [shot(SHOT_A, 1, 0, { episode_version_id: OTHER_VERSION })] });
+    expect(await listVersionShots(VERSION)).toEqual([]);
+    expect(queries.map((query) => query.table)).toEqual(["media_shots"]);
+  });
+
+  it("selects only columns granted to authenticated — never storage paths, checksums, providers, costs, inputs or task ids", async () => {
+    const queries = signIn({
+      media_shots: [shot(SHOT_A, 1, 0)],
+      media_shot_characters: [{ shot_id: SHOT_A, character_id: MARA, user_id: USER }],
+      media_jobs: [shotJob(SHOT_A, "keyframe", "failed", 1), shotJob(SHOT_A, "video_clip", "succeeded", 2)],
+      media_assets: [shotAsset(SHOT_A, "keyframe", 1), shotAsset(SHOT_A, "video_clip", 2)],
+    });
+    const media = await listVersionShots(VERSION);
+
+    expect(new Set(queries.map((query) => query.table))).toEqual(
+      new Set(["media_shots", "media_shot_characters", "media_jobs", "media_assets"]),
+    );
+    expectGrantedOnly(queries);
+    // The shot's revision (granted with P1.3's migration) is read: the page sends it back.
+    expect(queries.find((query) => query.table === "media_shots")?.columns).toContain("revision");
+    expect(JSON.stringify(media)).not.toMatch(/secret|u\/s\/|kling|gemini|11111111-1111/);
+  });
+
+  it("scopes and bounds every query to the session's user and the version's shots, and never serves a memoized read", async () => {
+    const queries = signIn({
+      media_shots: [shot(SHOT_A, 1, 0), shot(SHOT_B, 1, 1, { user_id: OTHER_USER })],
+      media_shot_characters: [],
+      media_jobs: [shotJob(SHOT_A, "keyframe", "queued", 1)],
+      media_assets: [],
+    });
+    const media = await listVersionShots(VERSION);
+
+    for (const query of queries) {
+      expect(query.eq, query.table).toContainEqual(["user_id", USER]);
+      expect(query.signal, query.table).toBe(true);
+      expect(query.limit, query.table).not.toBeNull();
+      expect(query.limit, query.table).toBeLessThanOrEqual(1000);
+    }
+    const shots = queries.find((query) => query.table === "media_shots");
+    expect(shots?.eq).toContainEqual(["episode_version_id", VERSION]);
+    expect(shots?.limit).toBe(60);
+    const assets = queries.find((query) => query.table === "media_assets");
+    expect(assets?.eq).toContainEqual(["status", "ready"]);
+    expect(assets?.in).toEqual(expect.arrayContaining([["kind", ["keyframe", "video_clip"]], ["shot_id", [SHOT_A]]]));
+    for (const query of queries.filter((q) => q.table === "media_jobs")) {
+      expect(query.in).toEqual(expect.arrayContaining([["kind", ["keyframe", "video_clip"]], ["shot_id", [SHOT_A]]]));
+    }
+    expect(queries.find((query) => query.table === "media_shot_characters")?.in).toContainEqual(["shot_id", [SHOT_A]]);
+    expect(media.map((entry) => entry.shot.id)).toEqual([SHOT_A]);
+  });
+
+  it("maps each shot with its characters, keyframes, takes, newest job per kind and counted generations", async () => {
+    signIn({
+      media_shots: [
+        shot(SHOT_C, 2, 0),
+        shot(SHOT_B, 1, 1, { revision: 3, audio_mode: "off", duration_seconds: 8, keyframe_asset_id: "00000000-0000-4000-8000-a00000000k01" }),
+        shot(SHOT_A, 1, 0),
+      ],
+      media_shot_characters: [
+        { shot_id: SHOT_B, character_id: JONAH, user_id: USER },
+        { shot_id: SHOT_B, character_id: MARA, user_id: USER },
+      ],
+      media_jobs: [
+        shotJob(SHOT_B, "keyframe", "succeeded", 1),
+        shotJob(SHOT_B, "keyframe", "failed", 2),
+        shotJob(SHOT_B, "keyframe", "succeeded", 3),
+        shotJob(SHOT_B, "video_clip", "succeeded", 4),
+        shotJob(SHOT_B, "video_clip", "provider_processing", 6, { submitted_at: at(6) }),
+        shotJob(SHOT_C, "keyframe", "cancelled", 5),
+        job(MARA, "running", 7),
+      ],
+      media_assets: [
+        shotAsset(SHOT_B, "keyframe", 1, { id: "00000000-0000-4000-8000-a00000000k01" }),
+        shotAsset(SHOT_B, "keyframe", 3, { id: "00000000-0000-4000-8000-a00000000k03", mime: "image/png" }),
+        shotAsset(SHOT_B, "keyframe", 4, { id: "00000000-0000-4000-8000-a00000000k04", status: "deleted" }),
+        shotAsset(SHOT_B, "video_clip", 4, { id: "00000000-0000-4000-8000-a00000000v04", has_audio: false }),
+        shotAsset(SHOT_B, "video_clip", 5, { id: "00000000-0000-4000-8000-a00000000v05", mime: "image/png" }),
+        shotAsset(SHOT_B, "keyframe", 6, { id: "00000000-0000-4000-8000-a00000000k06", mime: "video/mp4" }),
+        asset(MARA, 2),
+      ],
+    });
+    const media = await listVersionShots(VERSION);
+
+    // By scene, then position.
+    expect(media.map((entry) => entry.shot.id)).toEqual([SHOT_A, SHOT_B, SHOT_C]);
+    const [a, b, c] = media;
+    expect(b.shot).toEqual({
+      id: SHOT_B,
+      storyId: STORY,
+      episodeId: "00000000-0000-4000-8000-0000000000e1",
+      episodeVersionId: VERSION,
+      sceneNumber: 1,
+      position: 1,
+      prompt: `Shot ${SHOT_B} prompt`,
+      durationSeconds: 8,
+      audioMode: "off",
+      keyframeAssetId: "00000000-0000-4000-8000-a00000000k01",
+      selectedTakeAssetId: null,
+      revision: 3,
+      createdAt: at(0),
+      updatedAt: at(0),
+    });
+    expect(b.characterIds).toEqual([MARA, JONAH].sort());
+    // Ready files only, of the right type for their kind, newest first.
+    expect(b.keyframes.map((image) => image.id)).toEqual([
+      "00000000-0000-4000-8000-a00000000k03",
+      "00000000-0000-4000-8000-a00000000k01",
+    ]);
+    expect(b.keyframes[0]).toEqual({
+      id: "00000000-0000-4000-8000-a00000000k03",
+      shotId: SHOT_B,
+      jobId: null,
+      mime: "image/png",
+      width: 768,
+      height: 1376,
+      createdAt: at(3),
+    });
+    expect(b.takes).toEqual([
+      {
+        id: "00000000-0000-4000-8000-a00000000v04",
+        shotId: SHOT_B,
+        jobId: null,
+        mime: "video/mp4",
+        width: 720,
+        height: 1280,
+        durationMs: 5_000,
+        hasAudio: false,
+        byteSize: 4_000_000,
+        createdAt: at(4),
+      },
+    ]);
+    expect(b.keyframeJob).toMatchObject({ kind: "keyframe", status: "succeeded", createdAt: at(3), shotId: SHOT_B });
+    expect(b.clipJob).toMatchObject({ kind: "video_clip", status: "provider_processing", submittedAt: at(6) });
+    // Succeeded and active count; failed and cancelled don't.
+    expect(b.keyframesUsed).toBe(2);
+    expect(b.clipsUsed).toBe(2);
+    expect(b.hasJobs).toBe(true);
+    expect(JSON.stringify(b.clipJob)).not.toMatch(/secret prompt|kling|request/);
+
+    expect(a).toMatchObject({ characterIds: [], keyframes: [], takes: [], keyframeJob: null, clipJob: null, keyframesUsed: 0, clipsUsed: 0, hasJobs: false });
+    // A shot whose only job was cancelled has jobs (it can't be removed) but counts none.
+    expect(c).toMatchObject({ keyframeJob: { status: "cancelled" }, clipJob: null, keyframesUsed: 0, hasJobs: true });
+  });
+
+  it("finds a shot's newest failed job even when other shots' failures fill the scan, looking up only what it missed", async () => {
+    const floods = Array.from({ length: SHOT_ENDED_JOBS_SCAN }, (_, index) => shotJob(SHOT_A, "keyframe", "failed", 30 + (index % 20)));
+    const queries = signIn({
+      media_shots: [shot(SHOT_A, 1, 0), shot(SHOT_B, 1, 1), shot(SHOT_C, 2, 0)],
+      media_shot_characters: [],
+      media_jobs: [
+        ...floods,
+        shotJob(SHOT_B, "keyframe", "succeeded", 1),
+        shotJob(SHOT_B, "video_clip", "succeeded", 1),
+        shotJob(SHOT_B, "video_clip", "failed", 2),
+        shotJob(SHOT_C, "keyframe", "queued", 3),
+      ],
+      media_assets: [],
+    });
+    const media = await listVersionShots(VERSION);
+
+    const b = media.find((entry) => entry.shot.id === SHOT_B);
+    expect(b?.clipJob).toMatchObject({ status: "failed", createdAt: at(2) });
+    expect(b?.clipsUsed).toBe(1);
+    const lookups = queries.filter((query) => query.terminal === "maybeSingle");
+    const pairs = lookups.map((query) => `${query.eq.find(([column]) => column === "shot_id")?.[1]}|${query.eq.find(([column]) => column === "kind")?.[1]}`);
+    // Not A's keyframes (in the scan) nor C's keyframe (active: always the newest of its kind).
+    expect(pairs.sort()).toEqual([`${SHOT_A}|video_clip`, `${SHOT_B}|keyframe`, `${SHOT_B}|video_clip`, `${SHOT_C}|video_clip`].sort());
+    for (const lookup of lookups) {
+      expect(lookup.eq).toContainEqual(["user_id", USER]);
+      expect(lookup.in).toContainEqual(["status", ["failed", "cancelled"]]);
+      expect(lookup.limit).toBe(1);
+      expect(lookup.signal).toBe(true);
+    }
+    expectGrantedOnly(queries);
+  });
+
+  it("makes no extra lookups when the scan of failed jobs wasn't cut short", async () => {
+    const queries = signIn({
+      media_shots: [shot(SHOT_A, 1, 0), shot(SHOT_B, 1, 1)],
+      media_shot_characters: [],
+      media_jobs: [shotJob(SHOT_A, "keyframe", "failed", 1)],
+      media_assets: [],
+    });
+    await listVersionShots(VERSION);
+    expect(queries.filter((query) => query.terminal === "maybeSingle")).toHaveLength(0);
+    expect(queries).toHaveLength(5);
+  });
+
+  it.each(["media_shots", "media_shot_characters", "media_assets", "media_jobs"])(
+    "throws the generic database error when the %s read fails (logged, no details shown)",
+    async (table) => {
+      signIn(
+        { media_shots: [shot(SHOT_A, 1, 0)], media_shot_characters: [], media_jobs: [], media_assets: [] },
+        (query) => query.table === table,
+      );
+      const error = await listVersionShots(VERSION).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(AppError);
+      expect((error as AppError).message).toBe(ERROR_MESSAGES.DATABASE);
+      expect(mocks.logger.error).toHaveBeenCalledWith(
+        expect.stringMatching(/^media\.list_shot(s|_characters|_assets|_jobs)_failed$/),
+        expect.objectContaining({ userId: USER, episodeVersionId: VERSION }),
+      );
+    },
+  );
+
+  it("throws when a fallback lookup fails", async () => {
+    const floods = Array.from({ length: SHOT_ENDED_JOBS_SCAN }, (_, index) => shotJob(SHOT_A, "keyframe", "failed", 30 + (index % 20)));
+    signIn(
+      { media_shots: [shot(SHOT_A, 1, 0)], media_shot_characters: [], media_jobs: floods, media_assets: [] },
+      (query) => query.terminal === "maybeSingle",
+    );
+    await expect(listVersionShots(VERSION)).rejects.toBeInstanceOf(AppError);
+  });
+});
+
+describe("hasActiveMediaJob", () => {
+  it("is true only for a job of the user's that the worker still works on (never a claim, a finished job or another user's)", async () => {
+    const queries = signIn({ media_jobs: [job(MARA, "claimed", 1), job(MARA, "succeeded", 2), job(MARA, "queued", 3, { user_id: OTHER_USER })] });
+    expect(await hasActiveMediaJob()).toBe(false);
+    const [query] = queries;
+    expect(query.table).toBe("media_jobs");
+    expect(query.eq).toContainEqual(["user_id", USER]);
+    expect(query.in).toContainEqual(["status", ["queued", "running", "provider_processing", "reconciling"]]);
+    expect(query.limit).toBe(1);
+    expect(query.signal).toBe(true);
+    expectGrantedOnly(queries);
+
+    for (const status of ["queued", "running", "provider_processing", "reconciling"]) {
+      signIn({ media_jobs: [shotJob(SHOT_A, "video_clip", status, 1)] });
+      expect(await hasActiveMediaJob(), status).toBe(true);
+    }
+  });
+
+  it("throws the generic database error when the read fails", async () => {
+    signIn({ media_jobs: [] }, () => true);
+    await expect(hasActiveMediaJob()).rejects.toBeInstanceOf(AppError);
+    expect(mocks.logger.error).toHaveBeenCalledWith("media.active_jobs_failed", expect.objectContaining({ userId: USER }));
   });
 });

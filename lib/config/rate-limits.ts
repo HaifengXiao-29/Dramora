@@ -58,6 +58,14 @@ export const RATE_LIMITS = {
   mediaInFlight: { limit: 2, windowSeconds: 0 },
   mediaAttempts: { limit: 30, windowSeconds: 24 * 60 * 60 },
   mediaFailures: { limit: 10, windowSeconds: 24 * 60 * 60 },
+  /**
+   * Worker runs the page's polling may start per user (refreshMediaAction,
+   * lib/media/actions.ts): about one every 15 s, and only while the user has
+   * a media job the worker still works on. Locally (no cron) this is what
+   * moves a clip along; in production the per-minute cron does too. Extra
+   * runs are harmless (jobs are leased), so the limiter failing open is fine.
+   */
+  mediaRefreshKicks: { limit: 4, windowSeconds: 60 },
 } as const satisfies Record<string, RateLimit>;
 
 export type RateLimitName = keyof typeof RATE_LIMITS;

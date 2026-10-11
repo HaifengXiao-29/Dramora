@@ -165,13 +165,13 @@ isOneToOne: false
                   ]
                 },"media_access": {
                   Row: {
-                    "granted_at": string,"granted_by": string | null,"user_id": string
+                    "granted_at": string,"granted_by": string | null,"user_id": string,"video_tester": boolean
                   }
                   Insert: {
-                    "granted_at"?: string,"granted_by"?: string | null,"user_id": string
+                    "granted_at"?: string,"granted_by"?: string | null,"user_id": string,"video_tester"?: boolean
                   }
                   Update: {
-                    "granted_at"?: string,"granted_by"?: string | null,"user_id"?: string
+                    "granted_at"?: string,"granted_by"?: string | null,"user_id"?: string,"video_tester"?: boolean
                   }
                   Relationships: [
                     
@@ -308,13 +308,13 @@ isOneToOne: false
                   ]
                 },"media_shots": {
                   Row: {
-                    "aspect": string,"audio_mode": string,"created_at": string,"duration_seconds": number,"episode_id": string,"episode_version_id": string,"id": string,"keyframe_asset_id": string | null,"position": number,"prompt": string,"resolution": string,"scene_number": number,"selected_take_asset_id": string | null,"story_id": string,"updated_at": string,"user_id": string
+                    "aspect": string,"audio_mode": string,"created_at": string,"duration_seconds": number,"episode_id": string,"episode_version_id": string,"id": string,"keyframe_asset_id": string | null,"position": number,"prompt": string,"resolution": string,"revision": number,"scene_number": number,"selected_take_asset_id": string | null,"story_id": string,"updated_at": string,"user_id": string
                   }
                   Insert: {
-                    "aspect"?: string,"audio_mode": string,"created_at"?: string,"duration_seconds": number,"episode_id": string,"episode_version_id": string,"id"?: string,"keyframe_asset_id"?: string | null,"position"?: number,"prompt": string,"resolution"?: string,"scene_number": number,"selected_take_asset_id"?: string | null,"story_id": string,"updated_at"?: string,"user_id": string
+                    "aspect"?: string,"audio_mode": string,"created_at"?: string,"duration_seconds": number,"episode_id": string,"episode_version_id": string,"id"?: string,"keyframe_asset_id"?: string | null,"position"?: number,"prompt": string,"resolution"?: string,"revision"?: number,"scene_number": number,"selected_take_asset_id"?: string | null,"story_id": string,"updated_at"?: string,"user_id": string
                   }
                   Update: {
-                    "aspect"?: string,"audio_mode"?: string,"created_at"?: string,"duration_seconds"?: number,"episode_id"?: string,"episode_version_id"?: string,"id"?: string,"keyframe_asset_id"?: string | null,"position"?: number,"prompt"?: string,"resolution"?: string,"scene_number"?: number,"selected_take_asset_id"?: string | null,"story_id"?: string,"updated_at"?: string,"user_id"?: string
+                    "aspect"?: string,"audio_mode"?: string,"created_at"?: string,"duration_seconds"?: number,"episode_id"?: string,"episode_version_id"?: string,"id"?: string,"keyframe_asset_id"?: string | null,"position"?: number,"prompt"?: string,"resolution"?: string,"revision"?: number,"scene_number"?: number,"selected_take_asset_id"?: string | null,"story_id"?: string,"updated_at"?: string,"user_id"?: string
                   }
                   Relationships: [
                     {

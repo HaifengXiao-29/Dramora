@@ -1,14 +1,17 @@
 /**
- * Shared set-up for the media integration tests (M11 P1.1, P1.2): throwaway
+ * Shared set-up for the media integration tests (M11 P1.1–P1.3): throwaway
  * users with credits (and, unless a test says otherwise, a media_access
- * invitation), stories and completed script versions written as the text
- * tools would, and a "rig" that wires the REAL media service and worker —
- * service-role repository, credit service, media quota, Supabase Storage —
- * to fake providers (tests/support/fake-media.ts), or to the local image
- * simulator (lib/media/providers/simulated-image.ts, no network either). No
- * provider is ever called over the network and no key is needed: the suite
- * also blanks GEMINI_API_KEY and MEDIA_DEV_SIMULATED (NO_REAL_PROVIDER_ENV),
- * so getMediaProviders() can't wire anything real.
+ * invitation as a video tester), stories and completed script versions
+ * written as the text tools would, and a "rig" that wires the REAL media
+ * service and worker — service-role repository, credit service, media quota,
+ * Supabase Storage, the production video-terms check — to fake providers
+ * (tests/support/fake-media.ts), or to the local simulators
+ * (lib/media/providers/simulated-image.ts / simulated-video.ts, no network
+ * either). No provider is ever called over the network and no key is
+ * needed: the suite also blanks every provider setting (GEMINI_API_KEY, the
+ * KLING_* settings, MEDIA_DEV_SIMULATED: NO_REAL_PROVIDER_ENV), so
+ * getMediaProviders() can't wire anything real — no Gemini or Kling adapter
+ * is ever constructed.
  *
  * Isolation: the worker leases due jobs from the whole local database, so a
  * rig only works on the jobs of the users it was told about (`own()`): any
@@ -34,8 +37,8 @@ import {
   type MediaRepository,
   type WorkerJobStatus,
 } from "@/lib/media/repository";
-import type { ImageProvider } from "@/lib/media/providers/types";
-import { createMediaService, type MediaServiceDeps } from "@/lib/media/service";
+import type { ImageProvider, VideoProvider } from "@/lib/media/providers/types";
+import { createMediaService, productionVideoTermsConfirmed, type MediaServiceDeps } from "@/lib/media/service";
 import { MEDIA_BUCKET, createSupabaseMediaStorage, mediaPath, type MediaStorage } from "@/lib/media/storage";
 import { runMediaWorker, type MediaTimings, type MediaWorkerDeps, type MediaWorkerSummary } from "@/lib/media/worker";
 import { userSubject } from "@/lib/rate-limit";
@@ -74,12 +77,18 @@ export const ROOMY_CAP_ENV = {
 } as const;
 
 /**
- * Settings that would wire a real provider (or the simulator) through
- * getMediaProviders(), blanked for every test: the rig injects its providers,
- * and nothing in this suite may ever construct the Gemini adapter.
+ * Settings that would wire a real provider (or the simulators) through
+ * getMediaProviders(), or confirm Kling's terms, blanked for every test: the
+ * rig injects its providers, and nothing in this suite may ever construct the
+ * Gemini or Kling adapter.
  */
 export const NO_REAL_PROVIDER_ENV = {
   GEMINI_API_KEY: "",
+  KLING_API_KEY: "",
+  KLING_RESULT_HOSTS: "",
+  KLING_WEBHOOK_SECRET: "",
+  KLING_CONCURRENCY: "",
+  KLING_COMMERCIAL_TERMS_CONFIRMED: "",
   MEDIA_DEV_SIMULATED: "",
 } as const;
 
@@ -104,9 +113,12 @@ export function createFixtures(admin: SupabaseClient<Database>) {
   /**
    * A confirmed user with the signup credits plus TOP_UP and — unless
    * `mediaAccess: false` — invited to media (a media_access row, as an
-   * operator grants it): media is invite-only since P1.2.
+   * operator grants it): media is invite-only since P1.2. The invitation
+   * makes a video tester unless `videoTester: false` (P1.3: clips with a
+   * video provider whose commercial-use terms aren't confirmed — every fake —
+   * are for video testers only).
    */
-  async function createUser(label = "media", options: { mediaAccess?: boolean } = {}): Promise<TestUser> {
+  async function createUser(label = "media", options: { mediaAccess?: boolean; videoTester?: boolean } = {}): Promise<TestUser> {
     const email = `${label}-${randomUUID()}@integration.test`;
     const password = randomUUID();
     const { data, error } = await admin.auth.admin.createUser({ email, password, email_confirm: true });
@@ -115,14 +127,23 @@ export function createFixtures(admin: SupabaseClient<Database>) {
     users.push(user);
     await initializeCredits(user.id);
     await grantCredits({ userId: user.id, amount: TOP_UP, type: "admin_grant", referenceId: `media-itest-${user.id}` });
-    if (options.mediaAccess !== false) await grantMediaAccess(user);
+    if (options.mediaAccess !== false) await grantMediaAccess(user, { videoTester: options.videoTester ?? true });
     return user;
   }
 
-  /** Invites the user to media (service role, as an operator would with SQL). */
-  async function grantMediaAccess(user: TestUser): Promise<void> {
-    const { error } = await admin.from("media_access").insert({ user_id: user.id, granted_by: ACCESS_GRANTED_BY });
+  /** Invites the user to media (service role, as an operator would with SQL); not a video tester unless asked. */
+  async function grantMediaAccess(user: TestUser, options: { videoTester?: boolean } = {}): Promise<void> {
+    const { error } = await admin
+      .from("media_access")
+      .insert({ user_id: user.id, granted_by: ACCESS_GRANTED_BY, video_tester: options.videoTester ?? false });
     if (error) throw error;
+  }
+
+  /** Sets or clears the user's video-tester flag (media_access.video_tester, as an operator would with SQL). */
+  async function setVideoTester(user: TestUser, videoTester: boolean): Promise<void> {
+    const { data, error } = await admin.from("media_access").update({ video_tester: videoTester }).eq("user_id", user.id).select("user_id");
+    if (error) throw error;
+    if (data.length !== 1) throw new Error("setVideoTester: no media_access row");
   }
 
   /** Withdraws the user's invitation (deletes the media_access row). */
@@ -255,7 +276,7 @@ export function createFixtures(admin: SupabaseClient<Database>) {
           duration_seconds: options.durationSeconds ?? 5,
           audio_mode: options.audioMode ?? "native",
         })
-        .select("id, story_id, duration_seconds, audio_mode")
+        .select("id, story_id, duration_seconds, audio_mode, revision")
         .single(),
     );
   }
@@ -311,6 +332,32 @@ export function createFixtures(admin: SupabaseClient<Database>) {
     const { error } = await admin.from("media_shots").update({ keyframe_asset_id: asset.id }).eq("id", shot.id);
     if (error) throw error;
     return { storyId, shot, keyframe: asset };
+  }
+
+  /** The shot's row as the service role sees it, or null when it is gone. */
+  async function shot(shotId: string) {
+    const { data, error } = await admin.from("media_shots").select("*").eq("id", shotId).maybeSingle();
+    if (error) throw error;
+    return data;
+  }
+
+  /** The shot's character links (character ids, in id order). */
+  async function shotCharactersOf(shotId: string): Promise<string[]> {
+    const { data, error } = await admin.from("media_shot_characters").select("character_id").eq("shot_id", shotId).order("character_id");
+    if (error) throw error;
+    return data.map((row) => row.character_id);
+  }
+
+  /** The user's uses of a rate limit in its windows (service role; bucket = the limit's snake_case name). */
+  async function rateLimitUses(bucket: string, userId: string): Promise<number[]> {
+    const { data, error } = await admin
+      .from("rate_limit_counters")
+      .select("count")
+      .eq("bucket", bucket)
+      .eq("subject", userSubject(userId))
+      .order("window_start");
+    if (error) throw error;
+    return data.map((row) => row.count);
   }
 
   /** The character's profile row as the service role sees it. */
@@ -431,6 +478,7 @@ export function createFixtures(admin: SupabaseClient<Database>) {
     extraPaths,
     createUser,
     grantMediaAccess,
+    setVideoTester,
     revokeMediaAccess,
     mediaAccessRow,
     single,
@@ -440,6 +488,9 @@ export function createFixtures(admin: SupabaseClient<Database>) {
     seedShot,
     seedAsset,
     seedClipShot,
+    shot,
+    shotCharactersOf,
+    rateLimitUses,
     character,
     charactersOf,
     mediaLedgerOf,
@@ -495,6 +546,21 @@ export type RigOptions = {
    * simulator: no network either). `rig.image` stays the unused fake.
    */
   imageProvider?: ImageProvider;
+  /**
+   * Wires this video provider instead of the rig's fake one (the local
+   * simulator: no network either; it needs no result host). `rig.video`
+   * stays the unused fake, and the worker's fetch stays the fake's.
+   */
+  videoProvider?: VideoProvider;
+  /** Options of the rig's fake video provider (e.g. Kling's no-resubmit rule: `supportsSameIdResubmit: false`). */
+  fakeVideo?: { supportsSameIdResubmit?: boolean };
+  /**
+   * The service's video-terms check (MediaServiceDeps.videoTermsConfirmed).
+   * Default: the production one (only Kling, only with
+   * KLING_COMMERCIAL_TERMS_CONFIRMED exactly "true") — so a fake provider's
+   * clips are for video testers only.
+   */
+  videoTermsConfirmed?: (provider: string) => boolean;
 };
 
 /**
@@ -504,10 +570,14 @@ export type RigOptions = {
 export function createRig(admin: SupabaseClient<Database>, options: RigOptions = {}) {
   const tag = randomBytes(4).toString("hex");
   const image = options.providersOf?.image ?? new FakeImageProvider(`fake-image-${tag}`);
-  const video = options.providersOf?.video ?? new FakeVideoProvider(`fake-video-${tag}`);
+  const video = options.providersOf?.video ?? new FakeVideoProvider(`fake-video-${tag}`, options.fakeVideo);
   const fakes = fakeMediaProviders({ image, video });
-  const providers: MediaConfig["providers"] = options.imageProvider ? { ...fakes, image: options.imageProvider } : fakes;
-  const slots = { [video.name]: options.slots ?? 3 };
+  const providers: MediaConfig["providers"] = {
+    ...fakes,
+    ...(options.imageProvider ? { image: options.imageProvider } : {}),
+    ...(options.videoProvider ? { video: options.videoProvider } : {}),
+  };
+  const slots = { [providers.video?.name ?? video.name]: options.slots ?? 3 };
   const config = () =>
     options.config ? options.config(providers, slots) : getMediaConfig({ providers, providerSlots: slots });
 
@@ -525,6 +595,7 @@ export function createRig(admin: SupabaseClient<Database>, options: RigOptions =
     // The production media quota: active jobs counted in media_jobs, budgets in rate_limit_counters.
     quota: getMediaQuota(),
     now: () => new Date(),
+    videoTermsConfirmed: options.videoTermsConfirmed ?? productionVideoTermsConfirmed,
   };
   const service = createMediaService(serviceDeps);
 

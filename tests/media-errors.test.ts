@@ -35,6 +35,7 @@ describe("MEDIA_ERROR_MESSAGES", () => {
   it("tells users that refusals before a charge cost nothing", () => {
     for (const code of [
       "MEDIA_UNAVAILABLE",
+      "NO_VIDEO_ACCESS",
       "SPEND_LIMIT",
       "GENERATION_IN_PROGRESS",
       "REGENERATION_LIMIT",
@@ -60,6 +61,26 @@ describe("MEDIA_ERROR_MESSAGES", () => {
       const error = new MediaError(code);
       expect(error.code).toBe(code);
       expect(error.message).toBe(message);
+    }
+  });
+
+  it("has the video-access, stale-shot, keyframe, take and removal refusals (P1.3)", () => {
+    const expected = {
+      NO_VIDEO_ACCESS: "Video clips are open only to testers for now. You haven't been charged.",
+      SHOT_CHANGED: "This shot changed (another tab?). Reload to see the latest, then try again.",
+      KEYFRAME_NOT_APPROVABLE: "That image can't be used as this shot's keyframe.",
+      TAKE_NOT_SELECTABLE: "That clip can't be used as this shot's take.",
+      SHOT_IN_USE: "This shot already has generations, so it can't be removed. Add a new shot instead.",
+    } as const;
+    for (const [code, message] of Object.entries(expected) as [keyof typeof expected, string][]) {
+      expect(MEDIA_ERROR_MESSAGES[code], code).toBe(message);
+      const error = new MediaError(code);
+      expect(error.code).toBe(code);
+      expect(error.message).toBe(message);
+    }
+    // The shot refusals the start and the edits share already exist (P1.1).
+    for (const code of ["SHOT_NOT_FOUND", "REFERENCE_REQUIRED", "KEYFRAME_REQUIRED"] as const) {
+      expect(MEDIA_ERROR_MESSAGES[code], code).toEqual(expect.any(String));
     }
   });
 
@@ -142,6 +163,12 @@ describe("media failures", () => {
     );
     expect(describeMediaFailure("CREDITS_FAILED", { refunded: false })).toBe(
       "The charge for the generation couldn't be completed. If a charge went through, your credits will be returned. You can try again.",
+    );
+  });
+
+  it("describes EXPIRED as an answer that never came — also a Kling submit two lookups couldn't find, not only a slow task", () => {
+    expect(describeMediaFailure("EXPIRED", { refunded: true })).toBe(
+      "The provider didn't confirm or finish the generation in time. Your credits were refunded. You can try again.",
     );
   });
 
