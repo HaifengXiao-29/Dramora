@@ -12,7 +12,7 @@ import { AI_OPERATIONS } from "@/lib/ai/operations";
 import { repositoryError } from "@/lib/ai/paid-operation";
 import { ANALYZER_SYSTEM_PROMPT } from "@/lib/ai/prompts/analyze-drama";
 import type { StructuredRequest, StructuredResponse } from "@/lib/ai/provider";
-import { dramaAnalysisSchema } from "@/lib/ai/schemas/drama-analysis";
+import { PROVIDER_SCHEMAS } from "@/lib/ai/schemas/provider";
 import { STORABLE_TEXT_MESSAGE } from "@/lib/ai/schemas/text";
 import { ANALYZER_ERROR_MESSAGES, AnalyzerError, type AnalyzerErrorCode } from "@/lib/analyzer/errors";
 import type { AnalysisRequestRow, AnalyzerRepository, NewAnalysisRequest } from "@/lib/analyzer/repository";
@@ -26,7 +26,7 @@ import type { CreditOperationResult } from "@/lib/credits/types";
 import { logger } from "@/lib/logger";
 import type { Json } from "@/types/database";
 import { SAMPLE_SOURCE } from "@/tests/support/drama-source";
-import { FakeAIProvider, createFakeQuota, sampleAnalysis } from "@/tests/support/fake-ai";
+import { FakeAIProvider, createFakeQuota, sampleAnalysis, toProviderAnalysis } from "@/tests/support/fake-ai";
 
 const USER = "3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b";
 const OTHER_USER = "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
@@ -361,7 +361,8 @@ describe("analyze — success", () => {
       effort: AI_OPERATIONS.analyzeDrama.effort,
       timeoutMs: AI_OPERATIONS.analyzeDrama.timeoutMs,
     });
-    expect(sent.schema).toBe(dramaAnalysisSchema);
+    // The provider's simpler schema (R-13): the full one doesn't compile.
+    expect(sent.schema).toBe(PROVIDER_SCHEMAS.analyzeDrama);
     expect(sent.prompt).toContain(`<source>\n${SAMPLE_SOURCE}\n</source>`);
     expect(sent.prompt).toContain('Title given by the user: "Signed in Rain"');
     expect(sent.prompt).toContain('Genre given by the user: "romance"');
@@ -389,6 +390,36 @@ describe("analyze — success", () => {
     const { analysisId } = await service.analyze(request());
 
     expect(store.rows.get(analysisId)?.latency_ms).toBe(1500);
+  });
+
+  it("stores the provider's line lists as the analysis's lists", async () => {
+    const { service, provider, store } = setup();
+    const expected = sampleAnalysis();
+    expected.retention.curiosityGaps = ["Who is the contract really for?", "Why did the stranger choose her?"];
+    expected.retention.reveals = [];
+    const answer = toProviderAnalysis(expected);
+    (answer.retention as Record<string, string>).curiosityGaps = "  Who is the contract really for?\r\n\nWhy did the stranger choose her?  \n";
+    provider.respondWith(answer);
+
+    const outcome = await service.analyze(request());
+
+    expect(outcome.status).toBe("completed");
+    expect(store.rows.get(outcome.analysisId)?.analysis).toEqual(expected);
+  });
+
+  it("validates the decoded lists with the full schema: too many lines are retried with a note", async () => {
+    const { service, provider, store, credits } = setup();
+    const tooMany = toProviderAnalysis(sampleAnalysis());
+    (tooMany.retention as Record<string, string>).reversals = ["1", "2", "3", "4", "5", "6", "7"].map((n) => `Reversal ${n}`).join("\n");
+    provider.respondWith(tooMany).respondWith(toProviderAnalysis(sampleAnalysis()));
+
+    const outcome = await service.analyze(request());
+
+    expect(outcome.status).toBe("completed");
+    expect(provider.requests).toHaveLength(2);
+    expect(provider.requests[1].prompt).toContain("- retention.reversals: too long: at most 6 items");
+    expect(store.rows.get(outcome.analysisId)?.analysis).toEqual(sampleAnalysis());
+    expect(credits.refund).not.toHaveBeenCalled();
   });
 
   it("retries once when the output fails validation, and sums the usage of both attempts", async () => {

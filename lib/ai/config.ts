@@ -27,7 +27,8 @@ export const DEFAULT_MODEL = "claude-sonnet-5-5";
  * ($2 / $10 per million input / output tokens); claude-opus-5-5 costs twice
  * as much per token and claude-fable-5-1 five times as much (and needs an org
  * with 30-day data retention) — switching needs a pricing review. Any other id
- * disables the AI tools (and logs a warning).
+ * disables the AI tools (and logs a warning); adding one needs a compile check
+ * of every provider schema on it first (lib/ai/schemas/provider.ts).
  */
 export const SUPPORTED_MODELS = ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1"] as const;
 export type SupportedModel = (typeof SUPPORTED_MODELS)[number];

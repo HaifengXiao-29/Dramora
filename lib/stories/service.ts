@@ -17,16 +17,13 @@ import {
 import type { AIProvider } from "@/lib/ai/provider";
 import { getAIQuota } from "@/lib/ai/quota";
 import { parseDramaAnalysis, type DramaAnalysis } from "@/lib/ai/schemas/drama-analysis";
+import { PROVIDER_SCHEMAS } from "@/lib/ai/schemas/provider";
 import {
-  characterRegenerationSchema,
-  episodeOutlineSchema,
-  episodeRegenerationSchema,
   parseCharacterRegeneration,
   parseEpisodeOutline,
   parseEpisodeRegeneration,
   parseStoryBible,
   parseStoryContent,
-  storyBibleSchema,
   type EpisodeOutline,
   type OutlineEpisode,
   type StoryBible,
@@ -248,7 +245,7 @@ export function createStoryService(deps: StoryServiceDeps) {
       case "story":
         return {
           prompt: buildStoryBiblePrompt({ brief, inspiration, previous: base?.bible ?? null, direction }),
-          schema: storyBibleSchema,
+          schema: PROVIDER_SCHEMAS.generateStoryBible,
           validate: snapshotValidator(
             parseStoryBible,
             // A new bible starts a new outline: the previous one stays in the earlier version.
@@ -266,7 +263,7 @@ export function createStoryService(deps: StoryServiceDeps) {
             previous: base.outline,
             direction,
           }),
-          schema: episodeOutlineSchema,
+          schema: PROVIDER_SCHEMAS.generateEpisodeOutline,
           validate: snapshotValidator(
             (output) => parseEpisodeOutline(output, brief.episodeCount),
             (outline: EpisodeOutline) => ({ bible: base.bible, outline }),
@@ -281,7 +278,7 @@ export function createStoryService(deps: StoryServiceDeps) {
         const otherNames = base.bible.characters.filter((_, i) => i !== index).map((c) => c.name);
         return {
           prompt: buildCharacterPrompt({ brief, bible: base.bible, outline: base.outline, index, direction }),
-          schema: characterRegenerationSchema,
+          schema: PROVIDER_SCHEMAS.regenerateStoryCharacter,
           validate: snapshotValidator(
             (output) => parseCharacterRegeneration(output, otherNames),
             ({ character }: { character: StoryCharacter }) => {
@@ -299,7 +296,7 @@ export function createStoryService(deps: StoryServiceDeps) {
         if (!outline.episodes.some((episode) => episode.number === number)) throw new StoryError("TARGET_NOT_FOUND");
         return {
           prompt: buildOutlineEpisodePrompt({ brief, bible: base.bible, outline, number, direction }),
-          schema: episodeRegenerationSchema,
+          schema: PROVIDER_SCHEMAS.regenerateOutlineEpisode,
           validate: snapshotValidator(
             (output) => parseEpisodeRegeneration(output, number),
             ({ episode }: { episode: OutlineEpisode }) => {

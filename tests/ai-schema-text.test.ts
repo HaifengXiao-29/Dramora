@@ -173,10 +173,11 @@ describe("every AI output schema", () => {
 });
 
 describe("schema versions", () => {
-  it("moved every operation to a schema version with storable strings (v2), stored with every result", () => {
+  it("moved every operation to a schema version with storable strings (v2 or later), stored with every result", () => {
     const versions = Object.fromEntries(Object.entries(AI_OPERATIONS).map(([name, operation]) => [name, operation.schemaVersion]));
     expect(versions).toEqual({
-      analyzeDrama: "drama-analysis-v2",
+      // v3: the provider writes the retention lists as text (R-13); the stored format is v2's.
+      analyzeDrama: "drama-analysis-v3",
       generateStoryBible: "story-bible-v2",
       generateEpisodeOutline: "episode-outline-v2",
       regenerateStoryCharacter: "story-character-v2",
@@ -203,6 +204,7 @@ describe("the provider's JSON schema", () => {
     const episode = await import("@/lib/ai/schemas/episode");
     const schemas: Record<string, z.ZodType> = {
       dramaAnalysis: drama.dramaAnalysisSchema,
+      dramaAnalysisProvider: drama.dramaAnalysisProviderSchema,
       storyBible: story.storyBibleSchema,
       episodeOutline: story.episodeOutlineSchema,
       characterRegeneration: story.characterRegenerationSchema,
@@ -236,7 +238,7 @@ describe("the provider's JSON schema", () => {
     withNul.overview.title = `A${NUL}B`;
     expect(unrefined.parseDramaAnalysis(withNul).success).toBe(true);
 
-    expect(Object.keys(refined)).toHaveLength(9);
+    expect(Object.keys(refined)).toHaveLength(10);
     expect(refined).toEqual(plain);
     // Sanity: the comparison sees the strings' limits.
     expect(JSON.stringify(refined.characterRegeneration.zod)).toContain('"maxLength":80');

@@ -8,7 +8,9 @@ import { CREDIT_COSTS } from "@/lib/config/credits";
  * it is stored with every result. (v2 prompts: a retry after rejected output
  * appends the correction note of lib/ai/prompts/correction.ts. v2 schemas:
  * every string must be storable — no U+0000 or lone surrogate,
- * lib/ai/schemas/text.ts.)
+ * lib/ai/schemas/text.ts. drama-analysis-v3: the provider writes the
+ * retention lists as text, one item per line (lib/ai/schemas/provider.ts);
+ * the stored analysis's format is unchanged.)
  */
 
 export type AIOperationConfig = {
@@ -66,7 +68,7 @@ export const AI_OPERATIONS = {
   analyzeDrama: {
     creditCost: CREDIT_COSTS.ANALYZE_DRAMA,
     promptVersion: "analyzer-v2",
-    schemaVersion: "drama-analysis-v2",
+    schemaVersion: "drama-analysis-v3",
     /** Room for long or CJK sources. */
     maxOutputTokens: 16_000,
     temperature: null,

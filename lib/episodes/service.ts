@@ -16,15 +16,13 @@ import type { AIProvider } from "@/lib/ai/provider";
 import { getAIQuota } from "@/lib/ai/quota";
 import {
   dialogueLineIndices,
-  dialogueRegenerationSchema,
-  episodeScriptSchema,
   parseDialogueInScript,
   parseEpisodeScript,
   parseSceneInScript,
   parseStoredEpisodeScript,
-  sceneRegenerationSchema,
   type EpisodeScript,
 } from "@/lib/ai/schemas/episode";
+import { PROVIDER_SCHEMAS } from "@/lib/ai/schemas/provider";
 import { parseStoryContent, type StoryContent } from "@/lib/ai/schemas/story";
 import {
   EPISODE_GENERATION_STALE_AFTER_MS,
@@ -261,7 +259,7 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
       if (!outline.episodes.some((e) => e.number === number)) throw new EpisodeError("EPISODE_NOT_FOUND");
       plan = {
         prompt: buildEpisodeScriptPrompt({ brief, bible: storyContent.bible, outline, number, previous: current, direction }),
-        schema: episodeScriptSchema,
+        schema: PROVIDER_SCHEMAS.generateEpisodeScript,
         validate: parseEpisodeScript,
       };
     } else {
@@ -282,14 +280,14 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
         if (dialogueLineIndices(scene).length === 0) throw new EpisodeError("NO_DIALOGUE");
         plan = {
           prompt: buildDialoguePrompt(context),
-          schema: dialogueRegenerationSchema,
+          schema: PROVIDER_SCHEMAS.regenerateEpisodeDialogue,
           // Exactly the scene's dialogue lines, merged into it; the whole script must stay valid (e.g. its length).
           validate: (output) => parseDialogueInScript(output, current, sceneNumber),
         };
       } else {
         plan = {
           prompt: buildScenePrompt(context),
-          schema: sceneRegenerationSchema,
+          schema: PROVIDER_SCHEMAS.regenerateEpisodeScene,
           // The scene must be valid on its own and the whole script with it (e.g. its length).
           validate: (output) => parseSceneInScript(output, current, sceneNumber),
         };

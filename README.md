@@ -657,11 +657,21 @@ the Analyzer reports itself unavailable before anything is recorded or
 charged. The browser never chooses the provider, model, token limits or cost.
 
 **Structured output.** The adapter sends Claude the JSON schema derived from
-the Zod schema (structured outputs). That fixes the shape (types and required
-fields); the SDK turns the schema's limits and enums into descriptions, so
-they are only hints — the service validates every response with the Zod
-schema before saving it (known limitation: an answer outside an enum or a
-limit costs a billed attempt and the retry). Invalid output and transient provider failures (5xx,
+the operation's provider schema (`PROVIDER_SCHEMAS`, `lib/ai/schemas/provider.ts`;
+structured outputs). That fixes the shape (types and required fields); the
+SDK turns the schema's limits and enums into descriptions, so they are only
+hints — the service validates every response with the full Zod schema before
+saving it (known limitation: an answer outside an enum or a limit costs a
+billed attempt and the retry). Claude compiles the schema into a grammar and
+refuses one that is too large (HTTP 400 "The compiled grammar is too large",
+review item R-13): the full analysis schema, with 15 arrays, was refused, so
+the Analyzer's provider schema has the seven retention lists as text, one
+item per line, which the service splits back into lists
+(`parseGeneratedAnalysis`) before validating with the unchanged full schema.
+Every provider schema was compile-checked against the real API on each
+supported model (`max_tokens: 1`, 2026-10-11) and
+`tests/ai-provider-schemas.test.ts` pins the exact JSON each one sends:
+changing one, or adding a model, means checking them against the API again. Invalid output and transient provider failures (5xx,
 overloaded, connection errors) are retried once, within the operation's time
 budget; a retry after rejected output carries a correction note built only
 from field paths and the schema's own rules (`lib/ai/prompts/correction.ts`),
@@ -751,7 +761,9 @@ prompts are at `v2` (the retry correction note) and so are the schemas (every
 string must be storable — no U+0000 or lone surrogate,
 `lib/ai/schemas/text.ts`); the dialogue rewrite added afterwards
 (`regenerateEpisodeDialogue`) was built with both and starts at
-`episode-dialogue-v1`.
+`episode-dialogue-v1`. The Analyzer's schema is at `drama-analysis-v3` since
+its provider schema writes the retention lists as text (R-13); the stored
+analysis's format is unchanged.
 
 **Limits.** Source text 200–30,000 characters, title ≤ 120 characters (checked
 by Zod and by database constraints); reasoning effort `low` (extraction and

@@ -20,16 +20,15 @@ import {
 import type { StructuredRequest, StructuredResponse } from "@/lib/ai/provider";
 import {
   SCREENPLAY_MAX,
-  dialogueRegenerationSchema,
   episodeScriptSchema,
   mergeDialogue,
   parseEpisodeScript,
   parseSceneRegeneration,
-  sceneRegenerationSchema,
   type EpisodeScript,
   type Scene,
   type ScriptLine,
 } from "@/lib/ai/schemas/episode";
+import { PROVIDER_SCHEMAS } from "@/lib/ai/schemas/provider";
 import type { StoryContent } from "@/lib/ai/schemas/story";
 import { STORABLE_TEXT_MESSAGE } from "@/lib/ai/schemas/text";
 import { CREDIT_COSTS } from "@/lib/config/credits";
@@ -642,7 +641,7 @@ describe("generate — episode script", () => {
       effort: config.effort,
       timeoutMs: config.timeoutMs,
     });
-    expect(sent.schema).toBe(episodeScriptSchema);
+    expect(sent.schema).toBe(PROVIDER_SCHEMAS.generateEpisodeScript);
     expect(sent.prompt).toBe(
       buildEpisodeScriptPrompt({
         brief: toStoryBrief(story),
@@ -939,7 +938,7 @@ describe("generate — scene regeneration", () => {
       system: EPISODE_SYSTEM_PROMPT,
       maxOutputTokens: AI_OPERATIONS.regenerateEpisodeScene.maxOutputTokens,
     });
-    expect(sent.schema).toBe(sceneRegenerationSchema);
+    expect(sent.schema).toBe(PROVIDER_SCHEMAS.regenerateEpisodeScene);
     expect(sent.prompt).toBe(
       buildScenePrompt({
         brief: toStoryBrief(story),
@@ -1178,7 +1177,7 @@ describe("generate — dialogue regeneration", () => {
       system: EPISODE_SYSTEM_PROMPT,
       maxOutputTokens: AI_OPERATIONS.regenerateEpisodeDialogue.maxOutputTokens,
     });
-    expect(sent.schema).toBe(dialogueRegenerationSchema);
+    expect(sent.schema).toBe(PROVIDER_SCHEMAS.regenerateEpisodeDialogue);
     expect(sent.prompt).toBe(
       buildDialoguePrompt({
         brief: toStoryBrief(story),

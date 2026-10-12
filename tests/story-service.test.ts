@@ -19,11 +19,8 @@ import {
   inspirationDigest,
 } from "@/lib/ai/prompts/story";
 import type { StructuredRequest, StructuredResponse } from "@/lib/ai/provider";
+import { PROVIDER_SCHEMAS } from "@/lib/ai/schemas/provider";
 import {
-  characterRegenerationSchema,
-  episodeOutlineSchema,
-  episodeRegenerationSchema,
-  storyBibleSchema,
   type EpisodeOutline,
   type OutlineEpisode,
   type StoryCharacter,
@@ -513,7 +510,7 @@ describe("generate — story bible", () => {
       effort: config.effort,
       timeoutMs: config.timeoutMs,
     });
-    expect(sent.schema).toBe(storyBibleSchema);
+    expect(sent.schema).toBe(PROVIDER_SCHEMAS.generateStoryBible);
     expect(sent.prompt).toBe(
       buildStoryBiblePrompt({ brief: toStoryBrief(story), inspiration: null, previous: null, direction: null }),
     );
@@ -650,7 +647,7 @@ describe("generate — episode outline", () => {
       system: STORY_SYSTEM_PROMPT,
       maxOutputTokens: AI_OPERATIONS.generateEpisodeOutline.maxOutputTokens,
     });
-    expect(sent.schema).toBe(episodeOutlineSchema);
+    expect(sent.schema).toBe(PROVIDER_SCHEMAS.generateEpisodeOutline);
     expect(sent.prompt).toBe(
       buildEpisodeOutlinePrompt({
         brief: toStoryBrief(story),
@@ -914,7 +911,7 @@ describe("generate — character regeneration", () => {
       operation: "regenerateStoryCharacter",
       maxOutputTokens: AI_OPERATIONS.regenerateStoryCharacter.maxOutputTokens,
     });
-    expect(sent.schema).toBe(characterRegenerationSchema);
+    expect(sent.schema).toBe(PROVIDER_SCHEMAS.regenerateStoryCharacter);
     expect(sent.prompt).toBe(
       buildCharacterPrompt({
         brief: toStoryBrief(story),
@@ -997,7 +994,7 @@ describe("generate — episode regeneration", () => {
     );
     const [sent] = provider.requests;
     expect(sent.operation).toBe("regenerateOutlineEpisode");
-    expect(sent.schema).toBe(episodeRegenerationSchema);
+    expect(sent.schema).toBe(PROVIDER_SCHEMAS.regenerateOutlineEpisode);
     expect(sent.prompt).toBe(
       buildOutlineEpisodePrompt({
         brief: toStoryBrief(story),

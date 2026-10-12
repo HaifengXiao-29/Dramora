@@ -12,7 +12,9 @@ import type { AIProvider, StructuredRequest, StructuredResponse } from "@/lib/ai
  * structured outputs (output_config.format = JSON schema) for the shape of
  * the answer — the SDK keeps only types and required fields from the schema
  * and turns its limits and enums into descriptions, so the caller still
- * validates the result with Zod before using it.
+ * validates the result with Zod before using it. The schema is the
+ * operation's provider schema (lib/ai/schemas/provider.ts), which must
+ * compile into the provider's grammar (tests/ai-provider-schemas.test.ts).
  *
  * Failures carry what is safe to log (HTTP status, provider error type,
  * request id — never the provider's message or content) and, when a response

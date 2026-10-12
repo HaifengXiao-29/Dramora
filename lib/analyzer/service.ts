@@ -7,7 +7,8 @@ import { createSettlement, generateValidated, type AIQuota } from "@/lib/ai/paid
 import { ANALYZER_SYSTEM_PROMPT, buildAnalyzerPrompt } from "@/lib/ai/prompts/analyze-drama";
 import type { AIProvider } from "@/lib/ai/provider";
 import { getAIQuota } from "@/lib/ai/quota";
-import { dramaAnalysisSchema, parseDramaAnalysis, type DramaAnalysis } from "@/lib/ai/schemas/drama-analysis";
+import { parseGeneratedAnalysis, type DramaAnalysis } from "@/lib/ai/schemas/drama-analysis";
+import { PROVIDER_SCHEMAS } from "@/lib/ai/schemas/provider";
 import { AnalyzerError, type AnalysisFailureCode } from "@/lib/analyzer/errors";
 import { createAnalyzerRepository, type AnalyzerRepository } from "@/lib/analyzer/repository";
 import { ANALYSIS_STALE_AFTER_MS, type SourceKind } from "@/lib/config/analyzer";
@@ -111,8 +112,9 @@ export function createAnalyzerService(deps: AnalyzerDeps) {
         genre: request.genre,
         sourceText: request.sourceText,
       }),
-      schema: dramaAnalysisSchema,
-      validate: parseDramaAnalysis,
+      schema: PROVIDER_SCHEMAS.analyzeDrama,
+      // The provider's answer (retention lists as text) decoded, then the full schema.
+      validate: parseGeneratedAnalysis,
       now: deps.now,
       logPrefix: "analyzer",
       logContext: { analysisId, userId: request.userId },

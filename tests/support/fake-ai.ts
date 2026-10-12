@@ -6,7 +6,7 @@
 import { AIError, type AIErrorCode, type AIUsage } from "@/lib/ai/errors";
 import { createAIQuota, type AIQuota, type AIQuotaLimiter } from "@/lib/ai/paid-operation";
 import type { AIProvider, StructuredRequest, StructuredResponse } from "@/lib/ai/provider";
-import type { DramaAnalysis } from "@/lib/ai/schemas/drama-analysis";
+import { RETENTION_LINE_LISTS, type DramaAnalysis } from "@/lib/ai/schemas/drama-analysis";
 import type { EpisodeScript, Scene } from "@/lib/ai/schemas/episode";
 import type { EpisodeOutline, OutlineEpisode, StoryBible, StoryCharacter } from "@/lib/ai/schemas/story";
 import { RATE_LIMITS } from "@/lib/config/rate-limits";
@@ -157,6 +157,16 @@ export function sampleAnalysis(): DramaAnalysis {
     weaknesses: ["The middle scene repeats exposition."],
     limitations: ["The excerpt ends before the climax."],
   };
+}
+
+/**
+ * An analysis as the provider writes it (PROVIDER_SCHEMAS.analyzeDrama): the
+ * retention lists as text, one item per line.
+ */
+export function toProviderAnalysis(analysis: DramaAnalysis): Record<string, unknown> {
+  const retention: Record<string, unknown> = { ...analysis.retention };
+  for (const key of RETENTION_LINE_LISTS) retention[key] = analysis.retention[key].join("\n");
+  return { ...analysis, retention };
 }
 
 // ------------------------------------------------------------- Story Generator
