@@ -30,7 +30,7 @@ export const MEDIA_JOB_STATUSES = [
   "running",
   "provider_processing",
   "reconciling",
-  "succeeded",
+  "completed",
   "failed",
   "cancelled",
 ] as const;
@@ -240,6 +240,13 @@ export type MediaTombstoneRow = { id: string; bucket: string; path: string; atte
 /** Another job of the same kind is active for the subject (one at a time). */
 export const SUBJECT_BUSY = Symbol("media-subject-busy");
 
+/**
+ * The subject's story already has MEDIA_LIMITS.inFlightPerStory jobs in
+ * progress: the claim was refused in the same statement (the
+ * media_jobs_story_in_flight trigger, hint media_story_in_flight).
+ */
+export const STORY_BUSY = Symbol("media-story-busy");
+
 /** A write the database refused with one of the media triggers' hints (P0001; see the migration). */
 export class MediaRuleError extends Error {
   readonly hint: string;
@@ -351,8 +358,14 @@ export type MediaRepository = {
    * re-created under the same name (P1.4 review).
    */
   countSubjectJobs(kind: MediaJobKind, subjectId: string, cap: number): Promise<number>;
-  /** Inserts the claim (status claimed); null when the user already sent this request id, SUBJECT_BUSY when the subject has an active job. */
-  claimJob(job: NewMediaJob): Promise<MediaJobRow | null | typeof SUBJECT_BUSY>;
+  /**
+   * Inserts the claim (status claimed); null when the user already sent this
+   * request id (never refused by a limit), SUBJECT_BUSY when the subject has
+   * an active job, STORY_BUSY when its story already has
+   * MEDIA_LIMITS.inFlightPerStory jobs in progress (counted from media_jobs
+   * in the same statement, under the story's lock).
+   */
+  claimJob(job: NewMediaJob): Promise<MediaJobRow | null | typeof SUBJECT_BUSY | typeof STORY_BUSY>;
   /** Deletes a claim that was refused before any charge (claimed rows only). */
   deleteClaim(jobId: string): Promise<void>;
   /** claimed → queued (runnable now). False if the row was no longer claimed. */
@@ -395,8 +408,8 @@ export type MediaRepository = {
   claimJobs(workerId: string, limit: number, leaseSeconds: number, slots: Record<string, number>): Promise<MediaJobRow[]>;
   /** A guarded update of a job the worker holds: only while `token` holds the lease and the status is in `from`. */
   updateLeased(jobId: string, token: string, from: readonly WorkerJobStatus[], patch: MediaJobPatch): Promise<boolean>;
-  /** → succeeded with its asset (and the actual cost, when known), under the lease. */
-  markSucceeded(
+  /** → completed with its asset (and the actual cost, when known), under the lease. */
+  markCompleted(
     jobId: string,
     token: string,
     from: readonly WorkerJobStatus[],
@@ -898,6 +911,7 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
         .select(JOB_COLUMNS);
       if (error) {
         if (error.code === "23505" && error.message?.includes("media_jobs_one_active_idx")) return SUBJECT_BUSY;
+        if (error.code === "P0001" && error.hint === "media_story_in_flight") return STORY_BUSY;
         fail("claimJob", error);
       }
       return (data?.[0] as MediaJobRow | undefined) ?? null;
@@ -1012,11 +1026,11 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
       return changed(data);
     },
 
-    async markSucceeded(jobId, token, from, result) {
+    async markCompleted(jobId, token, from, result) {
       const { data, error } = await db
         .from("media_jobs")
         .update({
-          status: "succeeded",
+          status: "completed",
           output_asset_id: result.outputAssetId,
           ...(result.actualUsdMicros === null ? {} : { actual_usd_micros: result.actualUsdMicros }),
         })
@@ -1024,7 +1038,7 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
         .eq("lease_owner", token)
         .in("status", [...from])
         .select("id");
-      if (error) fail("markSucceeded", error);
+      if (error) fail("markCompleted", error);
       return changed(data);
     },
 
@@ -1033,7 +1047,7 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
         .from("media_jobs")
         .update({ actual_usd_micros: actualMicros })
         .eq("id", jobId)
-        .in("status", ["succeeded", "failed", "cancelled"])
+        .in("status", ["completed", "failed", "cancelled"])
         .is("actual_usd_micros", null);
       if (error) fail("recordActualCost", error);
     },

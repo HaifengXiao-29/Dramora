@@ -30,7 +30,7 @@ export { SIMULATED_RESULT_SCHEME };
  * download): everything the result depends on is in the task id,
  *   sim-<jobId>-<submitMs>-<seconds><n|o>-<6 hex of the prompt's SHA-256>
  * (n = native audio, o = off). `status` reports "processing" for
- * SIMULATED_VIDEO_RENDER_MS after the submit, then "succeeded" with the
+ * SIMULATED_VIDEO_RENDER_MS after the submit, then "completed" with the
  * result URL "simulated:<taskId>", which the worker downloads through
  * `downloadResult` (only for that scheme; https results always go through
  * the host allow-list). A lookup by job id finds nothing (there is no task
@@ -49,7 +49,7 @@ export { SIMULATED_RESULT_SCHEME };
 export const SIMULATED_VIDEO_PROVIDER_NAME = "simulated-video";
 export const SIMULATED_VIDEO_MODEL = "simulated";
 export const SIMULATED_VIDEO_PRICE_VERSION = "simulated-2026-10";
-/** How long a simulated task reports "processing" before it succeeds. */
+/** How long a simulated task reports "processing" before it completes. */
 export const SIMULATED_VIDEO_RENDER_MS = 4_000;
 
 export const SIMULATED_VIDEO_WIDTH = 360;
@@ -291,7 +291,7 @@ export function createSimulatedVideoProvider(options: { now?: () => number } = {
 
   function statusOf(task: SimulatedTask, taskId: string): VideoTaskStatus {
     if (now() - task.submitMs < SIMULATED_VIDEO_RENDER_MS) return { state: "processing" };
-    return { state: "succeeded", resultUrl: `${SIMULATED_RESULT_SCHEME}${taskId}`, usage: { costUsdMicros: 0 } };
+    return { state: "completed", resultUrl: `${SIMULATED_RESULT_SCHEME}${taskId}`, usage: { costUsdMicros: 0 } };
   }
 
   return {

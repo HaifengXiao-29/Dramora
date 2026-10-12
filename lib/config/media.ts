@@ -61,6 +61,14 @@ export const MEDIA_LIMITS = {
   maxClipBytes: 50 * MIB,
   /** Paid generations per character reference, keyframe or clip (each a new job). */
   regenerationsPerSubject: 5,
+  /**
+   * Jobs in progress at once per story — its references, keyframes and clips
+   * together (PO-confirmed, review item R-3). Enforced by the database when a
+   * job is claimed (media_jobs_story_in_flight,
+   * 20261011174719_media_story_in_flight.sql: the same value); refused as
+   * STORY_BUSY before anything is charged.
+   */
+  inFlightPerStory: 2,
   /** Shots per episode version. */
   shotsPerVersion: 60,
   /** A clip's measured duration may differ from the requested one by at most this much. */

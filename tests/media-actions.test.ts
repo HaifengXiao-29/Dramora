@@ -405,6 +405,7 @@ describe("startCharacterReferenceAction", () => {
     "PROFILE_CHANGED",
     "APPEARANCE_REQUIRED",
     "GENERATION_IN_PROGRESS",
+    "STORY_BUSY",
     "REGENERATION_LIMIT",
     "RUNNING_LIMIT",
     "FAILURE_LIMIT",
@@ -416,6 +417,13 @@ describe("startCharacterReferenceAction", () => {
     expect(mocks.track).not.toHaveBeenCalled();
     expect(mocks.after).not.toHaveBeenCalled();
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/dashboard", "layout");
+  });
+
+  it("records nothing for QUOTA_UNAVAILABLE (the quota couldn't be checked: refused before anything started) and calls it retryable", async () => {
+    mocks.service.startJob.mockRejectedValue(new MediaError("QUOTA_UNAVAILABLE"));
+    expect(await start()).toEqual({ status: "error", message: MEDIA_ERROR_MESSAGES.QUOTA_UNAVAILABLE, retryable: true });
+    expect(mocks.track).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
   });
 
   it.each<[MediaErrorCode, boolean]>([
@@ -801,6 +809,7 @@ const SHOT_PRE_CLAIM: MediaErrorCode[] = [
   "REFERENCE_REQUIRED",
   "KEYFRAME_REQUIRED",
   "GENERATION_IN_PROGRESS",
+  "STORY_BUSY",
   "REGENERATION_LIMIT",
   "RUNNING_LIMIT",
   "FAILURE_LIMIT",
@@ -868,6 +877,13 @@ describe.each([
     expect(mocks.track).not.toHaveBeenCalled();
     expect(mocks.after).not.toHaveBeenCalled();
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/dashboard", "layout");
+  });
+
+  it("records nothing for QUOTA_UNAVAILABLE of this kind and calls it retryable", async () => {
+    mocks.service.startJob.mockRejectedValue(new MediaError("QUOTA_UNAVAILABLE"));
+    expect(await startShot()).toEqual({ status: "error", message: MEDIA_ERROR_MESSAGES.QUOTA_UNAVAILABLE, retryable: true });
+    expect(mocks.track).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
   });
 
   it.each<[MediaErrorCode, boolean]>([

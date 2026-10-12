@@ -232,18 +232,25 @@ end $$;
 
 -- ------------------------------------------------ media (20261010134800_media_ops)
 -- Media jobs are added only now, so every assertion above ran on the text
--- tools alone. Fixtures: characters on Alice's first story and on a story of
+-- tools alone. Fixtures: characters of Alice's, each on a story of its own
+-- (several of their jobs are in progress at once, and a story may have at
+-- most 2 — 20261011174719_media_story_in_flight.sql), and one on a story of
 -- Carol's (who had nothing to settle so far), one character_reference job
 -- per character.
 reset role;
 insert into public.stories (id, user_id, request_id, title, premise, episode_count, episode_length_seconds) values
   ('c0000000-0000-4000-8000-0000000005c1', 'c3c3c3c3-0000-4000-8000-000000000003', gen_random_uuid(),
    'Carol Story', repeat('c', 30), 5, 60);
+insert into public.stories (id, user_id, request_id, title, premise, episode_count, episode_length_seconds)
+select ('a0000000-0000-4000-8000-0000005a10' || lpad(g::text, 2, '0'))::uuid, 'a1a1a1a1-0000-4000-8000-000000000001',
+       gen_random_uuid(), 'Media Story ' || g, repeat('m', 30), 5, 60
+  from generate_series(1, 12) g;
 set local role service_role;
 
 insert into public.media_characters (id, user_id, story_id, display_name)
 select ('a0000000-0000-4000-8000-0000000c00' || lpad(g::text, 2, '0'))::uuid,
-       'a1a1a1a1-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-0000000005a1', 'Character ' || g
+       'a1a1a1a1-0000-4000-8000-000000000001', ('a0000000-0000-4000-8000-0000005a10' || lpad(g::text, 2, '0'))::uuid,
+       'Character ' || g
   from generate_series(1, 12) g;
 insert into public.media_characters (id, user_id, story_id, display_name) values
   ('c0000000-0000-4000-8000-0000000c0001', 'c3c3c3c3-0000-4000-8000-000000000003',
@@ -256,7 +263,7 @@ insert into public.media_characters (id, user_id, story_id, display_name) values
 --   mj04 Alice  failed 2 minutes ago, no charge in the ledger → not yet (refund deferred)
 --   mj05 Carol  cancelled 30 minutes ago, flag still unset   → to settle (old enough)
 --   mj06 Alice  failed, charged and refunded                 → settled
---   mj07 Alice  succeeded                                    → nothing to settle
+--   mj07 Alice  completed                                    → nothing to settle
 --   mj08 Alice  queued, due 20 minutes ago                   → the worker's: stalled (overdue)
 --   mj09 Alice  running, lease expired 10 minutes ago        → the worker's: stalled (lease_expired)
 --   mj10 Alice  at the provider, next poll in a minute       → the worker's: fine
@@ -299,11 +306,11 @@ update public.media_jobs set status = 'running'
               'a0000000-0000-4000-8000-0000000b0010');
 insert into public.media_assets
   (user_id, story_id, kind, character_id, job_id, bucket, path, mime, byte_size, width, height, sha256)
-values ('a1a1a1a1-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-0000000005a1', 'character_reference',
+values ('a1a1a1a1-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-0000005a1007', 'character_reference',
         'a0000000-0000-4000-8000-0000000c0007', 'a0000000-0000-4000-8000-0000000b0007', 'media', 'ops/mj07.png',
         'image/png', 100, 768, 1376, repeat('7', 64));
 update public.media_jobs
-   set status = 'succeeded', actual_usd_micros = 33600,
+   set status = 'completed', actual_usd_micros = 33600,
        output_asset_id = (select id from public.media_assets where job_id = 'a0000000-0000-4000-8000-0000000b0007')
  where id = 'a0000000-0000-4000-8000-0000000b0007';
 update public.media_jobs set next_run_at = now() - interval '20 minutes' where id = 'a0000000-0000-4000-8000-0000000b0008';
@@ -372,14 +379,14 @@ do $$
 declare r record;
 begin
   -- Summed over the days (the jobs were created up to an hour ago, which may be yesterday in UTC).
-  select sum(c.jobs) as jobs, sum(c.succeeded) as succeeded, sum(c.failed) as failed, sum(c.cancelled) as cancelled,
+  select sum(c.jobs) as jobs, sum(c.completed) as completed, sum(c.failed) as failed, sum(c.cancelled) as cancelled,
          sum(c.credits_charged) as credits_charged, sum(c.credits_refunded) as credits_refunded,
          sum(c.estimate_usd_micros) as estimate_usd_micros, sum(c.actual_usd_micros) as actual_usd_micros
     into r
     from public.ops_media_costs_daily c
    where c.kind = 'character_reference' and c.provider = 'fake' and c.model = 'fake-image';
   assert r.jobs = 11, format('every media job, got %s', r.jobs);
-  assert r.succeeded = 1 and r.failed = 4 and r.cancelled = 1, format('%s/%s/%s', r.succeeded, r.failed, r.cancelled);
+  assert r.completed = 1 and r.failed = 4 and r.cancelled = 1, format('%s/%s/%s', r.completed, r.failed, r.cancelled);
   assert r.credits_charged = 30 and r.credits_refunded = 10,
     format('charged mj03, mj06, mj07; refunded mj06 (ledger, not the flag): %s/%s', r.credits_charged, r.credits_refunded);
   assert r.estimate_usd_micros = 550000 and r.actual_usd_micros = 33600,
@@ -420,7 +427,7 @@ begin
   assert r.credits_charged = 10 and r.credits_refunded = 0 and r.refund_recorded,
     'mj03: the ledger''s charge and (missing) refund, whatever the flag says';
   select * into r from public.ops_media_job_costs where job_id = 'a0000000-0000-4000-8000-0000000b0007';
-  assert r.status = 'succeeded' and r.credits_charged = 10 and r.credits_refunded = 0 and not r.refund_recorded
+  assert r.status = 'completed' and r.credits_charged = 10 and r.credits_refunded = 0 and not r.refund_recorded
          and r.estimate_usd_micros = 50000 and r.actual_usd_micros = 33600
          and r.spend_reserved_micros = 50000 and r.spend_actual_micros = 33600 and not r.spend_released
          and r.completed_at is not null and r.provider = 'fake' and r.model = 'fake-image' and r.price_version = 'v1',

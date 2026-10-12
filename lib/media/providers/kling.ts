@@ -305,11 +305,14 @@ export function klingUsage(billing: unknown): MediaUsage {
 
 /**
  * A task object from a query (spec §10.4): submitted → queued, processing →
- * processing, succeeded → the first video output's https URL (never the
- * watermarked copy; the file itself is measured by the worker), failed →
- * PROVIDER_FAILED material (no failure code is documented and `message` is
- * free text, so content refusals are recognised only at submit). Anything
- * else — including the legacy "succeed" — throws UNAVAILABLE: keep polling.
+ * processing, succeeded → completed with the first video output's https URL
+ * (never the watermarked copy; the file itself is measured by the worker),
+ * failed → PROVIDER_FAILED material (no failure code is documented and
+ * `message` is free text, so content refusals are recognised only at submit).
+ * Anything else — including the legacy "succeed" — throws UNAVAILABLE: keep
+ * polling. Kling's own "succeeded" is spelled only here (and in the log's
+ * TASK_STATUSES); everything after this mapping says "completed", as our
+ * jobs do.
  */
 export function parseKlingTask(item: JsonObject): VideoTaskStatus {
   switch (item.status) {
@@ -321,7 +324,7 @@ export function parseKlingTask(item: JsonObject): VideoTaskStatus {
       const outputs = Array.isArray(item.outputs) ? item.outputs : [];
       const video = outputs.find((output): output is JsonObject => isObject(output) && output.type === "video" && typeof output.url === "string");
       if (!video || !isHttpsUrl(video.url as string)) throw new MediaProviderError("UNAVAILABLE");
-      return { state: "succeeded", resultUrl: video.url as string, usage: klingUsage(item.billing) };
+      return { state: "completed", resultUrl: video.url as string, usage: klingUsage(item.billing) };
     }
     case "failed": {
       const usage = klingUsage(item.billing);
@@ -553,6 +556,6 @@ function taskStatusOf(item: JsonObject): string {
 }
 
 function usageLog(status: VideoTaskStatus): { units?: number; costUsdMicros?: number } {
-  const usage = status.state === "succeeded" || status.state === "failed" ? status.usage : undefined;
+  const usage = status.state === "completed" || status.state === "failed" ? status.usage : undefined;
   return usage ? { units: usage.units, costUsdMicros: usage.costUsdMicros } : {};
 }

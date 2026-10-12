@@ -36,7 +36,7 @@ import type { MediaWorkerSummary } from "@/lib/media/worker";
 const SECRET = "cron-secret-0123456789abcdef";
 const DEPS = { fake: "deps" };
 
-const SUMMARY: MediaWorkerSummary = { claimed: 3, succeeded: 1, failed: 1, reconciling: 0, deferred: 1, tombstonesRemoved: 2 };
+const SUMMARY: MediaWorkerSummary = { claimed: 3, completed: 1, failed: 1, reconciling: 0, deferred: 1, tombstonesRemoved: 2 };
 
 const CAPS = {
   MEDIA_SPEND_USER_DAILY_USD: "8",

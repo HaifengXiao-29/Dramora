@@ -1226,16 +1226,17 @@ story page "Character references" / episode page "Video shots"
          → clips: a video tester, or the provider's terms confirmed (the simulator: neither needed)
    save profile / edit shot: compare-and-swap on the revision the page showed
    start: validate → replay (before the gate) → gate → own subject → shown revision (+ appearance;
-          a keyframe: approved references; a clip: an approved keyframe) → media quota
-          → claim (claimed: not runnable, not charged; input, cost, price frozen)
+          a keyframe: approved references; a clip: an approved keyframe) → media quota (fails closed)
+          → claim (claimed: not runnable, not charged; input, cost, price frozen;
+            ≤ 2 jobs in progress per story, counted by the database in the same statement)
           → checks again (claim undone if the profile / shot changed, or a clip's gate refuses now)
           → reserve spend (media_reserve_spend; refused on false or any error)
           → charge "media_job:{id}" (credit service) → queued → after() kick
    approve / select: only a ready file of that character or shot (service + database trigger)
 GET /api/cron/media (every minute) / after() kicks (starts, callbacks, the shots' polling) ─▶ worker
    media_claim_jobs (FOR UPDATE SKIP LOCKED, provider slots) → per job, guarded by status + lease:
-     image:  queued → running → generate → validate → store → succeeded
-     clip:   queued → running → submit → provider_processing → poll → fetch → validate → store → succeeded
+     image:  queued → running → generate → validate → store → completed
+     clip:   queued → running → submit → provider_processing → poll → fetch → validate → store → completed
      unknown outcome → reconciling: look the task up by job id → adopt | after 2 misses: resubmit (same id)
                        — or, for a provider that can't take it (Kling), EXPIRED + refund
      failures → failed + one refund (createSettlement); tombstones drained
@@ -1397,10 +1398,34 @@ GET /api/media/assets/<id> ─▶ session + owner check → stream from the priv
   (a retried image job reserves the estimate for each earlier call, at once),
   and each later call is made only if the caps still allow it
   (`media_extend_spend`; otherwise the job is refunded without calling).
-- Quota: its own instance of the shared quota (`lib/media/quota.ts`): 2 media
-  jobs in flight, 30 starts and 10 counted failures (refusals — a Gemini
-  answer without an image included — invalid output, timeouts) per user per
-  day — separate from the text tools' budgets.
+- Quota: its own quota (`lib/media/quota.ts`; the shared quota's steps, its
+  own implementation): 2 media jobs in flight, 30 starts and 10 counted
+  failures (refusals — a Gemini answer without an image included — invalid
+  output, timeouts) per user per day — separate from the text tools'
+  budgets. It **fails closed** (review item R-7): if the jobs in progress
+  can't be counted or the limiter can't answer (`consumeRateLimitStrict` /
+  `isRateLimitedStrict`), the start is refused as `QUOTA_UNAVAILABLE`
+  ("briefly unavailable … You haven't been charged") before anything is
+  claimed — or, after the claim, the claim is undone — and nothing is
+  charged (`media_quota.unavailable`, error; `rate_limit.unavailable` with
+  `failClosed: true` for the limiter). A failure that can't be counted is
+  only logged (`media_quota.record_failure_failed`; when the limiter is down
+  it comes with `rate_limit.unavailable`, `limit: "mediaFailures"`,
+  `failClosed: true`, and nothing is refused). The text tools' quota
+  and every other limiter still fail open; so does the shots' refresh kick
+  (`mediaRefreshKicks`: it starts nothing paid).
+- Per story: at most 2 media jobs in progress at once — its references,
+  keyframes and clips together (`MEDIA_LIMITS.inFlightPerStory`, review item
+  R-3). The database counts them from `media_jobs` in the statement that
+  claims the job (`media_jobs_story_in_flight`, a BEFORE INSERT trigger
+  under the story's advisory lock; migration
+  `20261011174719_media_story_in_flight.sql`), so concurrent starts can't
+  both pass; a retried request id skips the count (replays are never
+  refused), after locking the job it found so a claim deleted meanwhile
+  can't let an uncounted job in (`20261011182658_media_story_in_flight_replay.sql`). The
+  third start is refused as `STORY_BUSY` with nothing claimed or charged
+  (it used one of the day's attempts, like any start that reached the
+  claim).
 - Content rule: every media prompt (`lib/ai/prompts/media.ts`) fences the
   user's text as data and says every person shown is a fictional adult (18
   or older), never a child or teenager and never a real person's likeness
@@ -1503,7 +1528,7 @@ caps never move credits.
 
 | Outcome | Status (code) | Credits | Provider cost counted against the caps |
 |---|---|---|---|
-| Stored and valid | `succeeded` | charged once, kept | the actual cost (else the estimate) |
+| Stored and valid | `completed` | charged once, kept | the actual cost (else the estimate) |
 | Refused by the provider, invalid output, a save that failed after its retries, a permanent provider failure, a result from a host off the list | `failed` (`REFUSED`, `INVALID_OUTPUT`, `SAVE_FAILED`, `PROVIDER_FAILED`) | refunded once | what the provider reported (an image call may be billed: counted) |
 | Transient errors after the last attempt, before any task existed, or an image retry the spending caps no longer allow | `failed` (`PROVIDER_UNAVAILABLE`) | refunded once | each image call made; a clip that was never sent: released |
 | An image call cut off by its timeout, or its worker died mid-call | `failed` (`TIMEOUT`, `INTERRUPTED`) | refunded once | the estimate (it may have been billed) |
@@ -1539,7 +1564,7 @@ select kind, provider, count(*) as jobs, sum(credits_charged) as credits_charged
 -- ledger invariants: no rows (one charge of the price; at most one refund of the whole charge; a success charged, never refunded)
 select job_id, status, price_credits, credits_charged, credits_refunded, refund_recorded from ops_media_job_costs
  where credits_charged not in (0, price_credits) or credits_refunded not in (0, credits_charged)
-    or (status = 'succeeded' and (credits_charged <> price_credits or credits_refunded <> 0))
+    or (status = 'completed' and (credits_charged <> price_credits or credits_refunded <> 0))
     or (status not in ('failed', 'cancelled') and credits_refunded <> 0)
     or (refund_recorded and credits_refunded <> credits_charged);
 
@@ -1678,7 +1703,7 @@ start the dev server, then:
 ```bash
 curl -s -H "Authorization: Bearer $CRON_SECRET" http://localhost:3000/api/cron/media
 # media off (or no provider): {"ok":true,"skipped":"disabled"} — no database call
-# media available:    {"ok":true,"claimed":…,"succeeded":…,"failed":…,"reconciling":…,"deferred":…,"tombstonesRemoved":…}
+# media available:    {"ok":true,"claimed":…,"completed":…,"failed":…,"reconciling":…,"deferred":…,"tombstonesRemoved":…}
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3000/api/cron/media   # 401 (503 without CRON_SECRET)
 ```
 
@@ -2028,8 +2053,8 @@ cron prunes windows older than two days.
 | `callbackPerClient` | 10 per 10 min | Auth email links per client: `/auth/callback` code exchanges and signup confirmations, counted before Supabase is asked (refused: the normal "link can't be used" answer; the link stays unused) |
 | `sessionRefreshPerClient` | 30 per 5 min | Session refreshes per client, counted by the proxy only for a session cookie about to expire (over budget: signed out for that request, cookies untouched) |
 | `analyticsEvents` | 1,000 per day | Product-analytics rows stored per user (a backstop against loops; events past it are still logged, just not stored; `signup`, `checkout_completed` and `subscription_paid` are never counted or dropped) |
-| `mediaInFlight` / `mediaAttempts` / `mediaFailures` | 2 at once / 30 per day / 10 per day | The media quota (its own instance of the AI quota; see **Media generation**): media jobs running per user, media starts per user, counted media failures (refusals, invalid output, timeouts) |
-| `mediaRefreshKicks` | 4 per minute | Worker runs the episode page's shot polling may start per user (`refreshMediaAction`, only while the user has a job the worker works on; failing open is harmless — jobs are leased) |
+| `mediaInFlight` / `mediaAttempts` / `mediaFailures` | 2 at once / 30 per day / 10 per day | The media quota (its own quota, failing closed; see **Media generation**): media jobs running per user, media starts per user, counted media failures (refusals, invalid output, timeouts). The per-story limit (2 in progress) is `MEDIA_LIMITS.inFlightPerStory`, enforced by the database, not here |
+| `mediaRefreshKicks` | 4 per minute | Worker runs the episode page's shot polling may start per user (`refreshMediaAction`, only while the user has a job the worker works on; fails open on purpose — it starts nothing paid and jobs are leased) |
 
 - **AI limits** are checked before a run is claimed (and the in-flight limit
   again right after), so a refused run is never charged; a replayed
@@ -2062,7 +2087,11 @@ cron prunes windows older than two days.
   `ai_quota.refused`. While the limiter is down, the hourly attempts and the
   daily failure budget don't apply: refunded failing runs are then bounded
   only by the 3-runs-in-flight cap (counted from the runs themselves) and the
-  Anthropic spend limit.
+  Anthropic spend limit. **The one exception is the media quota**, which
+  fails closed (`consumeRateLimitStrict` / `isRateLimitedStrict`, used only
+  by `lib/media/quota.ts`): while the limiter or the job count is down, new
+  media starts are refused as `QUOTA_UNAVAILABLE` (nothing charged) and
+  `media_quota.refused` / `media_quota.unavailable` are logged.
 - **Other bounds:** credits (atomic, never negative); one running change per
   story and per episode; per-user caps of 500 projects and 1,000 stories and
   100 versions per episode (database triggers); input and output size limits
@@ -2356,7 +2385,7 @@ lib/
   credits/              Credit service (server-only mutations), queries, errors, types
   billing/              Stripe billing: plan resolver, gateway (stripe.ts), config (mode checks), credit policy,
                         credit top-up path, service, webhooks, actions
-  rate-limit/           Server-side fixed-window rate limiter (rate_limit_counters, service role; fails open)
+  rate-limit/           Server-side fixed-window rate limiter (rate_limit_counters, service role; fails open — strict fail-closed variants only for the media quota)
   ops/                  Maintenance sweep, cron authorization, config.status startup summary
   analytics/            Event catalog, track(), public-page counter
   media/                Media (M11): config (caps, timings, providers), service, worker, repository and storage

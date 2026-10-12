@@ -177,7 +177,7 @@ const REFUNDED_IF_FAILS = "If it fails, your credits are refunded automatically.
 
 /**
  * What a shot's newest keyframe or clip job is doing, or null when there is
- * nothing to say (none yet, or it succeeded — the result is in the list). A
+ * nothing to say (none yet, or it completed — the result is in the list). A
  * clip waits for a free generation slot before it is sent, then renders at
  * the provider (often several minutes); once it was sent it can't be
  * cancelled. Never a progress figure: there is none to report.

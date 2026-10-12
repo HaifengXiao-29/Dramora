@@ -272,23 +272,26 @@ describe.skipIf(!runnable)("maintenance sweep integration (local Supabase)", () 
     const userId = await createUser();
     const startBalance = (await getBalance(userId))?.balance;
     const longAgo = new Date(Date.now() - 15 * 60_000).toISOString();
-    const story = await single(
-      admin
-        .from("stories")
-        .insert({
-          user_id: userId,
-          request_id: randomUUID(),
-          title: "Ops sweep media",
-          premise: "A courier finds a letter that rewrites her past.",
-          episode_count: 5,
-          episode_length_seconds: 60,
-        })
-        .select("id")
-        .single(),
-    );
     const COST = 10;
-    /** A media job on its own character, as the media service claims it (status claimed). */
+    /**
+     * A media job on its own character, as the media service claims it (status claimed). Each on a story of
+     * its own: several stay in progress at once, and a story may have at most 2 (media_jobs_story_in_flight).
+     */
     async function mediaJob(name: string, createdAt?: string): Promise<string> {
+      const story = await single(
+        admin
+          .from("stories")
+          .insert({
+            user_id: userId,
+            request_id: randomUUID(),
+            title: "Ops sweep media",
+            premise: "A courier finds a letter that rewrites her past.",
+            episode_count: 5,
+            episode_length_seconds: 60,
+          })
+          .select("id")
+          .single(),
+      );
       const character = await single(
         admin.from("media_characters").insert({ user_id: userId, story_id: story.id, display_name: name }).select("id").single(),
       );

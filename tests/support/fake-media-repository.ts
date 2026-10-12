@@ -3,10 +3,13 @@
  * enforces (supabase/migrations/*_media.sql), so the media service and worker
  * are tested against the database's rules, not a permissive stub:
  *
- *   - jobs start claimed; unique (user, request id); one active job per
- *     (kind, subject); legal transitions only; settled jobs frozen except the
+ *   - jobs start claimed; unique (user, request id); at most
+ *     MEDIA_LIMITS.inFlightPerStory jobs in progress per story (any kinds
+ *     together; a retried request id is never refused by it —
+ *     media_jobs_story_in_flight); one active job per (kind, subject); legal
+ *     transitions only; settled jobs frozen except the
  *     refund flag, the actual cost and a cleared output; a provider task id
- *     is set once and a job with one is never queued again; succeeding needs
+ *     is set once and a job with one is never queued again; completing needs
  *     a ready asset of the job; only claims can be deleted (their spend
  *     reservation is released);
  *   - media_claim_jobs: due jobs, free or expired leases, provider slots for
@@ -40,11 +43,12 @@
 import { randomUUID } from "node:crypto";
 
 import { repositoryError, type RunFailure, type SettlementStore } from "@/lib/ai/paid-operation";
-import type { MediaJobKind } from "@/lib/config/media";
+import { MEDIA_LIMITS, type MediaJobKind } from "@/lib/config/media";
 import { isRetryableMediaFailure } from "@/lib/media/errors";
 import {
   ACTIVE_JOB_STATUSES,
   MediaRuleError,
+  STORY_BUSY,
   SUBJECT_BUSY,
   type EpisodeVersionForShot,
   type MediaAccess,
@@ -68,16 +72,16 @@ import { CreditError } from "@/lib/credits/errors";
 import type { deductCredits, refundCredits } from "@/lib/credits/service";
 import type { Json } from "@/types/database";
 
-const SETTLED: readonly MediaJobStatus[] = ["succeeded", "failed", "cancelled"];
+const SETTLED: readonly MediaJobStatus[] = ["completed", "failed", "cancelled"];
 const RUNNABLE: readonly MediaJobStatus[] = ["queued", "provider_processing", "reconciling"];
 const ACTIVE: readonly MediaJobStatus[] = ACTIVE_JOB_STATUSES;
 
 const LEGAL: Record<string, readonly MediaJobStatus[]> = {
   claimed: ["queued", "failed", "cancelled"],
   queued: ["running", "cancelled", "failed"],
-  running: ["queued", "provider_processing", "reconciling", "succeeded", "failed"],
-  provider_processing: ["reconciling", "succeeded", "failed"],
-  reconciling: ["provider_processing", "queued", "succeeded", "failed"],
+  running: ["queued", "provider_processing", "reconciling", "completed", "failed"],
+  provider_processing: ["reconciling", "completed", "failed"],
+  reconciling: ["provider_processing", "queued", "completed", "failed"],
 };
 
 type Reservation = {
@@ -405,7 +409,7 @@ export class FakeMediaRepository implements MediaRepository {
       next.lease_expires_at = null;
       next.next_run_at = null;
       next.completed_at = next.completed_at ?? this.iso();
-      if (next.status === "succeeded") {
+      if (next.status === "completed") {
         const asset = next.output_asset_id ? this.assets.get(next.output_asset_id) : undefined;
         if (!asset || asset.job_id !== next.id || asset.status !== "ready") throw new MediaRuleError(operation, "media_job_output");
         next.error_code = null;
@@ -420,7 +424,7 @@ export class FakeMediaRepository implements MediaRepository {
     if (next.status === "failed" && !next.error_code) throw dbError(operation, "23514", "media_jobs_failed_has_error");
     if ((next.status === "cancelled") !== (next.error_code === "CANCELLED")) throw dbError(operation, "23514", "media_jobs_cancelled_error");
     if (next.credits_refunded && next.status !== "failed" && next.status !== "cancelled") throw dbError(operation, "23514", "refund_after_failure");
-    if (next.output_asset_id !== null && next.status !== "succeeded") throw dbError(operation, "23514", "output_on_success");
+    if (next.output_asset_id !== null && next.status !== "completed") throw dbError(operation, "23514", "output_on_success");
     if (next.status === "provider_processing" && next.provider_task_id === null) throw dbError(operation, "23514", "processing_has_task");
     if (next.provider_task_id !== null) {
       for (const other of this.jobs.values()) {
@@ -804,10 +808,25 @@ export class FakeMediaRepository implements MediaRepository {
     });
   }
 
+  /** The story of a job's subject (its character's or shot's), or null when there is no such subject. */
+  private storyOf(row: { character_id: string | null; shot_id: string | null }): string | null {
+    if (row.character_id) return this.characters.get(row.character_id)?.story_id ?? null;
+    if (row.shot_id) return this.shots.get(row.shot_id)?.story_id ?? null;
+    return null;
+  }
+
   claimJob(job: NewMediaJob) {
-    return this.run("claimJob", [job], (): MediaJobRow | null | typeof SUBJECT_BUSY => {
+    return this.run("claimJob", [job], (): MediaJobRow | null | typeof SUBJECT_BUSY | typeof STORY_BUSY => {
       const all = [...this.jobs.values()];
       if (all.some((row) => row.user_id === job.userId && row.request_id === job.requestId)) return null;
+      // media_jobs_story_in_flight (BEFORE INSERT, so before the unique keys): the user's subject's story
+      // may have at most MEDIA_LIMITS.inFlightPerStory jobs in progress.
+      const owner = job.characterId ? this.characters.get(job.characterId)?.user_id : this.shots.get(job.shotId ?? "")?.user_id;
+      const story = this.storyOf({ character_id: job.characterId, shot_id: job.shotId });
+      if (story !== null && owner === job.userId) {
+        const inStory = all.filter((row) => row.user_id === job.userId && ACTIVE.includes(row.status) && this.storyOf(row) === story);
+        if (inStory.length >= MEDIA_LIMITS.inFlightPerStory) return STORY_BUSY;
+      }
       const subject = job.characterId ?? job.shotId;
       if (all.some((row) => row.kind === job.kind && (row.character_id ?? row.shot_id) === subject && ACTIVE.includes(row.status))) {
         return SUBJECT_BUSY;
@@ -1040,14 +1059,14 @@ export class FakeMediaRepository implements MediaRepository {
     );
   }
 
-  markSucceeded(jobId: string, token: string, from: readonly WorkerJobStatus[], result: { outputAssetId: string; actualUsdMicros: number | null }) {
-    return this.run("markSucceeded", [jobId, token, from, result], () =>
+  markCompleted(jobId: string, token: string, from: readonly WorkerJobStatus[], result: { outputAssetId: string; actualUsdMicros: number | null }) {
+    return this.run("markCompleted", [jobId, token, from, result], () =>
       this.writeJob(
-        "markSucceeded",
+        "markCompleted",
         jobId,
         (job) => job.lease_owner === token && (from as readonly string[]).includes(job.status),
         {
-          status: "succeeded",
+          status: "completed",
           output_asset_id: result.outputAssetId,
           ...(result.actualUsdMicros === null ? {} : { actual_usd_micros: result.actualUsdMicros }),
         },

@@ -1,8 +1,9 @@
 import "server-only";
 
-import { createSettlement, type AIQuota, type SettlementStore } from "@/lib/ai/paid-operation";
+import { createSettlement, type SettlementStore } from "@/lib/ai/paid-operation";
 import type { refundCredits } from "@/lib/credits/service";
 import { MEDIA_TIMINGS } from "@/lib/media/config";
+import type { MediaQuota } from "@/lib/media/quota";
 
 /**
  * How a media job's charge is settled: the shared createSettlement
@@ -25,7 +26,7 @@ export const MEDIA_REFUND_DESCRIPTION = "Refund: media generation failed";
 
 export type MediaSettlementDeps = {
   refundCredits: typeof refundCredits;
-  quota: Pick<AIQuota, "recordFailure">;
+  quota: Pick<MediaQuota, "recordFailure">;
   now: () => Date;
 };
 

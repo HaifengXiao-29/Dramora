@@ -187,11 +187,14 @@ download, so no clip is lost.
 
 ### 3.2 The staging database
 
-- Migrations applied to staging up to `20261011162753_media_spend_extend.sql`
+- Migrations applied to staging up to `20261011182658_media_story_in_flight_replay.sql`
   (checklist §2.2: `supabase link` with the database password typed at the
   prompt, then `supabase db push`). Check in the staging SQL editor:
   `select max(version) from supabase_migrations.schema_migrations;` →
-  `20261011162753` or later, and Storage → Buckets lists `media` (private).
+  `20261011182658` or later (the app writes the job status `completed`,
+  which schemas before `20261011173042` refuse, and the per-story limit of
+  2 jobs in progress — review item R-3 — is the database's), and Storage →
+  Buckets lists `media` (private).
 
 ### 3.3 The test account: invitation, video tester, test credits
 
@@ -320,9 +323,11 @@ task). Start time: ________ UTC.
   "Rendering at the provider" (`provider_processing`; §9 Q1 shows the
   `provider_task_id`), **stop the dev server** (Ctrl-C) — no worker runs
   now. Run K2 with the job id right away (lookup consistency, item 2), then
-  K1 every minute until `status: "succeeded"`. Put the `urlHost` value(s)
-  into `KLING_RESULT_HOSTS` (comma-separated, exactly as printed; the
-  `watermarkHost` is never downloaded and stays out). Our own logs and ops
+  K1 every minute until Kling says `status: "succeeded"` (Kling's own
+  status; our job ends `completed` once the worker stores the clip). Put
+  the `urlHost` value(s) into `KLING_RESULT_HOSTS` (comma-separated,
+  exactly as printed; the `watermarkHost` is never downloaded and stays
+  out). Our own logs and ops
   views never carry a result URL or host (`media.result_url_refused` logs
   only the job id and a reason): the host comes from K1, or from the task's
   details in the Kling console (copy the host name only, never the link —
@@ -330,10 +335,10 @@ task). Start time: ________ UTC.
   optionally, ffprobe (item 3). Restart `npm run dev`, open the episode page:
   the worker resumes the job (its lease expired), downloads the clip from
   the allowed host, validates and stores it — **one** Kling task (Kling
-  console). If the worker saw `succeeded` before the hosts were set, the job
-  ends `PROVIDER_FAILED` (`media.result_url_refused`), refunded — record it,
-  keep the clip's facts from K1/K3, and continue (the plan's 4.0 units are
-  spent either way).
+  console). If the worker saw Kling's `succeeded` before the hosts were
+  set, the job ends `PROVIDER_FAILED` (`media.result_url_refused`),
+  refunded — record it, keep the clip's facts from K1/K3, and continue
+  (the plan's 4.0 units are spent either way).
 - **T0.4 Lookups (free).** K2 again for V1's job id (one task) and the
   unknown id (record: an empty `data`, or which code).
 - **T0.5 Duplicate external id (0 or 1.8 units).** One direct create that
@@ -518,7 +523,7 @@ select job_id, kind, provider, status, error_code, provider_task_id, attempts, c
 
 -- Q2 charges vs refunds vs provider USD, per kind and provider
 select kind, provider, count(*) as jobs,
-       count(*) filter (where status = 'succeeded') as succeeded,
+       count(*) filter (where status = 'completed') as completed,
        count(*) filter (where status in ('failed', 'cancelled')) as failed_or_cancelled,
        sum(credits_charged) as credits_charged, sum(credits_refunded) as credits_refunded,
        sum(credits_charged) - sum(credits_refunded) as credits_net,
@@ -534,7 +539,7 @@ select job_id, status, price_credits, credits_charged, credits_refunded, refund_
  where created_at >= '<test start>'
    and (credits_charged not in (0, price_credits)                       -- one charge, of the priced amount
         or credits_refunded not in (0, credits_charged)                 -- at most one refund, of the whole charge
-        or (status = 'succeeded' and (credits_charged <> price_credits or credits_refunded <> 0))
+        or (status = 'completed' and (credits_charged <> price_credits or credits_refunded <> 0))
         or (status not in ('failed', 'cancelled') and credits_refunded <> 0)
         or (refund_recorded and credits_refunded <> credits_charged));  -- the flag matches the ledger (0 = 0: never charged)
 

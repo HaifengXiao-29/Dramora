@@ -48,7 +48,7 @@ const expiredReasons = (jobId: string) =>
     .mocked(logger.warn)
     .mock.calls.filter(([event, context]) => event === "media.expired" && (context as { jobId?: string } | undefined)?.jobId === jobId)
     .map(([, context]) => (context as { reason?: unknown }).reason);
-const settled = (h: MediaHarness, jobId: string) => ["succeeded", "failed", "cancelled"].includes(statusOf(h, jobId));
+const settled = (h: MediaHarness, jobId: string) => ["completed", "failed", "cancelled"].includes(statusOf(h, jobId));
 
 /** After the job settled: more ticks and sweeps change nothing — refunded exactly once. */
 async function expectRefundedOnce(h: MediaHarness, jobId: string, code: string) {
@@ -84,10 +84,10 @@ describe("image jobs", () => {
 
     const summary = await h.tick();
 
-    expect(summary).toEqual({ claimed: 1, succeeded: 1, failed: 0, reconciling: 0, deferred: 0, tombstonesRemoved: 0 });
+    expect(summary).toEqual({ claimed: 1, completed: 1, failed: 0, reconciling: 0, deferred: 0, tombstonesRemoved: 0 });
     const job = h.repo.job(jobId);
     expect(job).toMatchObject({
-      status: "succeeded",
+      status: "completed",
       output_asset_id: jobId,
       actual_usd_micros: FAKE_IMAGE_PRICES["1K"],
       lease_owner: null,
@@ -136,7 +136,7 @@ describe("image jobs", () => {
 
     await h.tick();
 
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.image.requests[0].referenceImages).toHaveLength(2);
     expect(h.image.requests[0].referenceImages.every((image) => image.mime === "image/png" && image.bytes.byteLength > 0)).toBe(true);
     expect(h.repo.assets.get(jobId)).toMatchObject({ kind: "keyframe", shot_id: shot.id, character_id: null });
@@ -158,7 +158,7 @@ describe("image jobs", () => {
     script(h);
     const { jobId } = await startReference(h);
 
-    expect(await h.tick()).toMatchObject({ claimed: 1, failed: 1, succeeded: 0 });
+    expect(await h.tick()).toMatchObject({ claimed: 1, failed: 1, completed: 0 });
 
     await expectRefundedOnce(h, jobId, code);
     expect(h.image.calls).toBe(1);
@@ -202,7 +202,7 @@ describe("image jobs", () => {
 
     await h.tickUntil(() => settled(h, jobId), { stepMs: 5 * 60_000 });
 
-    expect(h.repo.job(jobId)).toMatchObject({ status: "succeeded", attempts: 3 });
+    expect(h.repo.job(jobId)).toMatchObject({ status: "completed", attempts: 3 });
     expect(h.image.calls).toBe(3);
     expect(h.refundCallsOf(jobId)).toBe(0);
   });
@@ -212,7 +212,7 @@ describe("image jobs", () => {
     ok.storage.failNext("upload", MEDIA_TIMINGS.saveMaxAttempts - 1);
     const first = await startReference(ok);
     await ok.tick();
-    expect(statusOf(ok, first.jobId)).toBe("succeeded");
+    expect(statusOf(ok, first.jobId)).toBe("completed");
     expect(ok.storage.uploads).toHaveLength(1);
     expect(ok.image.calls).toBe(1);
 
@@ -241,22 +241,22 @@ describe("image jobs", () => {
     h.repo.loseNext("insertAsset");
     const { jobId } = await startReference(h);
     await h.tick();
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.repo.assets.size).toBe(1);
     expect(h.storage.objects.size).toBe(1);
   });
 
-  it("completes a job whose asset was stored but not marked succeeded (on recovery, never calling again)", async () => {
+  it("completes a job whose asset was stored but not marked completed (on recovery, never calling again)", async () => {
     const h = createMediaHarness();
-    h.repo.failNext("markSucceeded", MEDIA_TIMINGS.saveMaxAttempts);
+    h.repo.failNext("markCompleted", MEDIA_TIMINGS.saveMaxAttempts);
     const { jobId } = await startReference(h);
 
     // Handed back (it is due again at once: the same tick leaves it to the next one).
-    expect(await h.tick()).toMatchObject({ succeeded: 0, failed: 0 });
+    expect(await h.tick()).toMatchObject({ completed: 0, failed: 0 });
     expect(h.repo.job(jobId)).toMatchObject({ status: "running", lease_owner: null });
 
-    expect(await h.tick()).toMatchObject({ claimed: 1, succeeded: 1 });
-    expect(h.repo.job(jobId)).toMatchObject({ status: "succeeded", output_asset_id: jobId });
+    expect(await h.tick()).toMatchObject({ claimed: 1, completed: 1 });
+    expect(h.repo.job(jobId)).toMatchObject({ status: "completed", output_asset_id: jobId });
     expect(h.image.calls).toBe(1);
     expect(h.refundCallsOf(jobId)).toBe(0);
   });
@@ -277,7 +277,7 @@ describe("image jobs", () => {
     await h.tick("worker-a");
 
     expect(other).toMatchObject({ claimed: 0 });
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.refundCallsOf(jobId)).toBe(0);
   });
 
@@ -314,7 +314,7 @@ describe("image jobs", () => {
     await h.tick("worker-b");
     expect(statusOf(h, jobId)).toBe("failed");
 
-    expect(await stale).toMatchObject({ succeeded: 0 });
+    expect(await stale).toMatchObject({ completed: 0 });
     expect(h.storage.uploads).toHaveLength(0);
     expect(h.repo.assets.size).toBe(0);
     await expectRefundedOnce(h, jobId, "INTERRUPTED");
@@ -390,7 +390,7 @@ describe("video jobs", () => {
 
     await h.tickUntil(() => settled(h, jobId), { stepMs: 60_000 });
 
-    expect(h.repo.job(jobId)).toMatchObject({ status: "succeeded", output_asset_id: jobId, actual_usd_micros: 5 * FAKE_VIDEO_PRICES_PER_SECOND.native });
+    expect(h.repo.job(jobId)).toMatchObject({ status: "completed", output_asset_id: jobId, actual_usd_micros: 5 * FAKE_VIDEO_PRICES_PER_SECOND.native });
     expect(h.repo.assets.get(jobId)).toMatchObject({
       kind: "video_clip",
       shot_id: shot.id,
@@ -422,29 +422,29 @@ describe("video jobs", () => {
       "PROVIDER_FAILED",
       false,
     ],
-    ["oversized result", (h: MediaHarness) => h.video.nextTask({ outcome: { kind: "succeeded", output: { kind: "oversize" } } }), "INVALID_OUTPUT", false],
+    ["oversized result", (h: MediaHarness) => h.video.nextTask({ outcome: { kind: "completed", output: { kind: "oversize" } } }), "INVALID_OUTPUT", false],
     [
       "wrong duration",
-      (h: MediaHarness) => h.video.nextTask({ outcome: { kind: "succeeded", output: { kind: "wrong_duration" } } }),
+      (h: MediaHarness) => h.video.nextTask({ outcome: { kind: "completed", output: { kind: "wrong_duration" } } }),
       "INVALID_OUTPUT",
       false,
     ],
     [
       "missing audio",
-      (h: MediaHarness) => h.video.nextTask({ outcome: { kind: "succeeded", output: { kind: "missing_audio" } } }),
+      (h: MediaHarness) => h.video.nextTask({ outcome: { kind: "completed", output: { kind: "missing_audio" } } }),
       "INVALID_OUTPUT",
       false,
     ],
     [
       "not an MP4",
-      (h: MediaHarness) => h.video.nextTask({ outcome: { kind: "succeeded", output: { kind: "wrong_signature" } } }),
+      (h: MediaHarness) => h.video.nextTask({ outcome: { kind: "completed", output: { kind: "wrong_signature" } } }),
       "INVALID_OUTPUT",
       false,
     ],
     [
       "a redirect off the allowed hosts",
       (h: MediaHarness) =>
-        h.video.nextTask({ outcome: { kind: "succeeded", output: { kind: "redirect", location: "https://evil.example/clip.mp4" } } }),
+        h.video.nextTask({ outcome: { kind: "completed", output: { kind: "redirect", location: "https://evil.example/clip.mp4" } } }),
       "PROVIDER_FAILED",
       false,
     ],
@@ -479,7 +479,7 @@ describe("video jobs", () => {
     const status = FakeVideoProvider.prototype.status;
     h.video.status = async function (taskId, signal): Promise<VideoTaskStatus> {
       const result = await status.call(this, taskId, signal);
-      return result.state === "succeeded" ? { ...result, resultUrl: result.resultUrl.replace("/results/", "/hop/") } : result;
+      return result.state === "completed" ? { ...result, resultUrl: result.resultUrl.replace("/results/", "/hop/") } : result;
     };
     const serve = h.video.fetch;
     h.workerDeps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -494,14 +494,14 @@ describe("video jobs", () => {
 
     await h.tickUntil(() => settled(h, jobId), { stepMs: 60_000 });
 
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.video.fetches.map((url) => new URL(url).pathname.split("/")[1])).toEqual(["hop", "results"]);
   });
 
   it("refuses result URLs that aren't https on an allowed host, without fetching them", async () => {
     for (const bad of ["http://results.fake-video.test/x.mp4", "https://user:pw@results.fake-video.test/x.mp4", "https://results.fake-video.test:8443/x.mp4", "https://169.254.169.254/latest", "not a url"]) {
       const h = createMediaHarness();
-      h.video.status = async (): Promise<VideoTaskStatus> => ({ state: "succeeded", resultUrl: bad, usage: {} });
+      h.video.status = async (): Promise<VideoTaskStatus> => ({ state: "completed", resultUrl: bad, usage: {} });
       const { jobId } = await startClip(h);
       await h.tickUntil(() => settled(h, jobId), { stepMs: 60_000 });
       await expectRefundedOnce(h, jobId, "PROVIDER_FAILED");
@@ -543,7 +543,7 @@ describe("video jobs", () => {
 
   it("retries fetching a result that isn't available across ticks, then SAVE_FAILED (refunded once)", async () => {
     const h = createMediaHarness();
-    h.video.nextTask({ outcome: { kind: "succeeded", output: { kind: "gone" } } });
+    h.video.nextTask({ outcome: { kind: "completed", output: { kind: "gone" } } });
     const { jobId } = await startClip(h);
 
     await h.tickUntil(() => settled(h, jobId), { stepMs: 5 * 60_000 });
@@ -557,10 +557,10 @@ describe("video jobs", () => {
     const h = createMediaHarness();
     const { jobId } = await startClip(h);
     await h.tick();
-    h.video.setOutcome("fake-task-1", { kind: "succeeded" });
+    h.video.setOutcome("fake-task-1", { kind: "completed" });
     h.storage.failNext("upload", 1);
     await h.tickUntil(() => settled(h, jobId), { stepMs: 5 * 60_000 });
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.video.fetches).toHaveLength(2);
     expect(h.storage.objects.size).toBe(2); // the keyframe and the clip
   });
@@ -575,8 +575,8 @@ describe("video jobs", () => {
     expect(h.video.submits).toHaveLength(1);
 
     await h.tickUntil(() => settled(h, first.jobId) && settled(h, second.jobId), { stepMs: 60_000 });
-    expect(statusOf(h, first.jobId)).toBe("succeeded");
-    expect(statusOf(h, second.jobId)).toBe("succeeded");
+    expect(statusOf(h, first.jobId)).toBe("completed");
+    expect(statusOf(h, second.jobId)).toBe("completed");
     expect(h.video.submits).toHaveLength(2);
   });
 });
@@ -595,7 +595,7 @@ describe("reconciliation", () => {
 
     await h.tickUntil(() => settled(h, jobId), { stepMs: 60_000 });
 
-    expect(h.repo.job(jobId)).toMatchObject({ status: "succeeded", provider_task_id: "fake-task-1" });
+    expect(h.repo.job(jobId)).toMatchObject({ status: "completed", provider_task_id: "fake-task-1" });
     expect(h.video.submitsFor(jobId)).toHaveLength(1);
     expect(h.video.tasksFor(jobId)).toHaveLength(1);
     expect(h.video.lookups).toContain(jobId);
@@ -629,7 +629,7 @@ describe("reconciliation", () => {
     expect(statusOf(h, jobId)).toBe("queued");
     await h.tickUntil(() => settled(h, jobId), { stepMs: 60_000 });
 
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.video.submitsFor(jobId).map((submit) => [submit.jobId, submit.outcome])).toEqual([
       [jobId, "ambiguous_not_created"],
       [jobId, "accepted"],
@@ -647,7 +647,7 @@ describe("reconciliation", () => {
 
     await h.tickUntil(() => settled(h, jobId), { stepMs: MEDIA_TIMINGS.reconcileLookupGapMs });
 
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.video.submitsFor(jobId).map((submit) => submit.outcome)).toEqual(["ambiguous_created", "duplicate"]);
     expect(h.video.tasksFor(jobId)).toHaveLength(1);
     expect(h.refundCallsOf(jobId)).toBe(0);
@@ -658,7 +658,7 @@ describe("reconciliation", () => {
     h.video.ambiguousSubmitCreated({ hiddenFromLookups: 1 });
     const { jobId } = await startClip(h);
     await h.tickUntil(() => settled(h, jobId), { stepMs: MEDIA_TIMINGS.reconcileLookupGapMs });
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.video.submitsFor(jobId)).toHaveLength(1);
     expect(h.video.lookups.length).toBeGreaterThanOrEqual(2);
   });
@@ -668,7 +668,7 @@ describe("reconciliation", () => {
     h.video.onSubmit({ kind: "ambiguous", created: true, code: "TIMEOUT" });
     const { jobId } = await startClip(h);
     await h.tickUntil(() => settled(h, jobId), { stepMs: 60_000 });
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.video.submitsFor(jobId)).toHaveLength(1);
   });
 
@@ -684,7 +684,7 @@ describe("reconciliation", () => {
     expect(statusOf(h, jobId)).toBe("reconciling");
     delete (h.video as { submit?: unknown }).submit;
     await h.tickUntil(() => settled(h, jobId), { stepMs: 60_000 });
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.video.submitsFor(jobId)).toHaveLength(1);
   });
 
@@ -712,10 +712,10 @@ describe("reconciliation", () => {
     h.clock.advance(PROVIDER_CALL_TIMEOUT_MS + LEASE_MS + 1);
     await h.tick("worker-c");
     expect(h.repo.job(jobId)).toMatchObject({ provider_task_id: "fake-task-1" });
-    expect(["provider_processing", "succeeded"]).toContain(statusOf(h, jobId));
+    expect(["provider_processing", "completed"]).toContain(statusOf(h, jobId));
 
     await h.tickUntil(() => settled(h, jobId), { stepMs: 60_000 });
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.video.submitsFor(jobId)).toHaveLength(1);
     expect(h.video.tasksFor(jobId)).toHaveLength(1);
     expect(h.refundCallsOf(jobId)).toBe(0);
@@ -730,9 +730,9 @@ describe("reconciliation", () => {
     Object.assign(row, { status: "running", lease_owner: "worker-dead", lease_expires_at: new Date(h.clock.nowMs - 1).toISOString() });
 
     await h.tick();
-    expect(["provider_processing", "succeeded"]).toContain(statusOf(h, jobId));
+    expect(["provider_processing", "completed"]).toContain(statusOf(h, jobId));
     await h.tickUntil(() => settled(h, jobId), { stepMs: 60_000 });
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.video.submitsFor(jobId)).toHaveLength(1);
   });
 
@@ -756,7 +756,7 @@ describe("reconciliation", () => {
 
     // The provider finished after all: delivered without charging again, cost recorded.
     delete (h.video as { findByJobId?: unknown }).findByJobId;
-    h.video.setOutcome("fake-task-1", { kind: "succeeded" });
+    h.video.setOutcome("fake-task-1", { kind: "completed" });
     expect(await handleMediaCallback(h.workerDeps, { provider: h.video.name, jobId })).toBe("delivered");
 
     expect(h.repo.job(jobId)).toMatchObject({ status: "failed", error_code: "EXPIRED", credits_refunded: true, actual_usd_micros: 5 * FAKE_VIDEO_PRICES_PER_SECOND.native });
@@ -789,7 +789,7 @@ describe("reconciliation", () => {
     expect(expiredReasons(jobId)).toEqual(["horizon"]);
     expect(h.video.submitsFor(jobId)).toHaveLength(1);
 
-    h.video.setOutcome("fake-task-1", { kind: "succeeded" });
+    h.video.setOutcome("fake-task-1", { kind: "completed" });
     const results = await Promise.all([
       handleMediaCallback(h.workerDeps, { provider: h.video.name, taskId: "fake-task-1" }),
       handleMediaCallback(h.workerDeps, { provider: h.video.name, taskId: "fake-task-1" }),
@@ -862,9 +862,9 @@ describe("callbacks, tombstones and the budget", () => {
       return Object.getPrototypeOf(this).generate.call(this, request, signal);
     }) as typeof h.image.generate;
     const summary = await h.tick();
-    expect(summary).toMatchObject({ claimed: 2, succeeded: 1, deferred: 1 });
+    expect(summary).toMatchObject({ claimed: 2, completed: 1, deferred: 1 });
     const jobs = [...h.repo.jobs.values()];
-    expect(jobs.map((job) => job.status).sort()).toEqual(["queued", "succeeded"]);
+    expect(jobs.map((job) => job.status).sort()).toEqual(["completed", "queued"]);
     expect(jobs.every((job) => job.lease_owner === null)).toBe(true);
   });
 
@@ -877,7 +877,7 @@ describe("callbacks, tombstones and the budget", () => {
 
   it("validates clips against the shot's duration and audio mode", async () => {
     const h = createMediaHarness();
-    h.video.nextTask({ outcome: { kind: "succeeded", output: { kind: "valid", audio: false } } });
+    h.video.nextTask({ outcome: { kind: "completed", output: { kind: "valid", audio: false } } });
     const { jobId } = await startClip(h, { durationSeconds: 8, audioMode: "off" });
     await h.tickUntil(() => settled(h, jobId), { stepMs: 60_000 });
     expect(h.repo.assets.get(jobId)).toMatchObject({ duration_ms: 8000, has_audio: false });
@@ -928,11 +928,11 @@ describe("a clip whose provider task may exist is never settled early", () => {
     // The task may still bill: its estimate keeps counting.
     expect(h.repo.reservations.get(jobId)).toMatchObject({ released_at: null });
 
-    // The provider finally lists the task and it succeeded: delivered free on its callback.
+    // The provider finally lists the task and it completed: delivered free on its callback.
     const task = h.video.tasks.get("fake-task-1");
     if (!task) throw new Error("no task");
     task.hiddenFromLookups = 0;
-    h.video.setOutcome("fake-task-1", { kind: "succeeded" });
+    h.video.setOutcome("fake-task-1", { kind: "completed" });
     expect(await handleMediaCallback(h.workerDeps, { provider: h.video.name, jobId })).toBe("delivered");
     expect(h.repo.assets.get(jobId)).toMatchObject({ status: "ready", job_id: jobId });
     expect(h.ledger.deductCalls).toHaveLength(1);
@@ -1057,7 +1057,7 @@ describe("a clip whose provider task may exist is never settled early", () => {
     await expectRefundedOnce(h, jobId, code);
 
     // The provider's result is (or becomes) fetchable, and storage works again.
-    h.video.setOutcome("fake-task-1", { kind: "succeeded" });
+    h.video.setOutcome("fake-task-1", { kind: "completed" });
     const fetches = h.video.fetches.length;
     expect(await handleMediaCallback(h.workerDeps, { provider: h.video.name, jobId })).toBe("ignored");
     expect(await handleMediaCallback(h.workerDeps, { provider: h.video.name, taskId: "fake-task-1" })).toBe("ignored");
@@ -1170,10 +1170,10 @@ describe("spend and stored results of settled jobs", () => {
       const h = createMediaHarness();
       const { jobId } = await startReference(h);
       await h.tick();
-      expect(h.repo.job(jobId).status).toBe("succeeded");
+      expect(h.repo.job(jobId).status).toBe("completed");
       const clip = await startClip(h);
       await h.tickUntil(() => settled(h, clip.jobId));
-      expect(h.repo.job(clip.jobId).status).toBe("succeeded");
+      expect(h.repo.job(clip.jobId).status).toBe("completed");
       expect(h.repo.callsOf("extendSpend")).toHaveLength(0);
     });
   });
@@ -1184,7 +1184,7 @@ describe("spend and stored results of settled jobs", () => {
     const { jobId } = await startReference(h);
     await h.tickUntil(() => settled(h, jobId), { stepMs: 5 * 60_000 });
 
-    expect(h.repo.job(jobId)).toMatchObject({ status: "succeeded", attempts: 3, actual_usd_micros: FAKE_IMAGE_PRICES["1K"] });
+    expect(h.repo.job(jobId)).toMatchObject({ status: "completed", attempts: 3, actual_usd_micros: FAKE_IMAGE_PRICES["1K"] });
     expect(h.repo.reservations.get(jobId)).toMatchObject({ actual_micros: 3 * FAKE_IMAGE_PRICES["1K"], released_at: null });
   });
 
@@ -1279,7 +1279,7 @@ describe("spend and stored results of settled jobs", () => {
     expect(h.repo.job(jobId)).toMatchObject({ status: "failed", error_code: "EXPIRED" });
 
     delete (h.video as { findByJobId?: unknown }).findByJobId;
-    h.video.setOutcome("fake-task-1", { kind: "succeeded" });
+    h.video.setOutcome("fake-task-1", { kind: "completed" });
     h.repo.loseNext("insertAsset");
     expect(await deliverLateResult(h.workerDeps, jobId)).toBe("delivered");
     const asset = h.repo.assets.get(jobId);
@@ -1294,7 +1294,7 @@ describe("spend and stored results of settled jobs", () => {
     const { jobId } = await startClip(h);
     await h.tickUntil(() => settled(h, jobId), { stepMs: 60 * 60_000 });
     expect(h.repo.job(jobId).error_code).toBe("EXPIRED");
-    h.video.setOutcome("fake-task-1", { kind: "succeeded" });
+    h.video.setOutcome("fake-task-1", { kind: "completed" });
     expect(await deliverLateResult(h.workerDeps, jobId)).toBe("delivered");
 
     // A second delivery that raced past the "already delivered" check: its file is a duplicate.
@@ -1343,7 +1343,7 @@ describe("time: deadlines, leases and timeouts", () => {
     const h = createMediaHarness();
     const { jobId } = await startClip(h);
     await h.tick();
-    h.video.setOutcome("fake-task-1", { kind: "succeeded" });
+    h.video.setOutcome("fake-task-1", { kind: "completed" });
     h.storage.failNext("upload", 1_000);
 
     let firstFailure: number | null = null;
@@ -1367,25 +1367,25 @@ describe("time: deadlines, leases and timeouts", () => {
     const worst = jobWorstCaseMs({ kind: "character_reference", status: "queued" }, timingsOf(h));
 
     expect(await runMediaWorker(h.workerDeps, { workerId: "w-short", deadlineMs: worst - 1 })).toMatchObject({
-      succeeded: 0,
+      completed: 0,
       failed: 0,
       reconciling: 0,
     });
     expect(h.repo.job(jobId)).toMatchObject({ status: "queued", attempts: 0, lease_owner: null });
     expect(h.image.calls).toBe(0);
 
-    expect(await runMediaWorker(h.workerDeps, { workerId: "w-full", deadlineMs: worst })).toMatchObject({ succeeded: 1 });
+    expect(await runMediaWorker(h.workerDeps, { workerId: "w-full", deadlineMs: worst })).toMatchObject({ completed: 1 });
   });
 
   it("leaves a result's download to the next tick when this one can't fit it (the status is read again then)", async () => {
     const h = createMediaHarness();
     const { jobId } = await startClip(h);
     await h.tick();
-    h.video.setOutcome("fake-task-1", { kind: "succeeded" });
+    h.video.setOutcome("fake-task-1", { kind: "completed" });
     h.clock.advance(5 * 60_000);
 
     expect(await runMediaWorker(h.workerDeps, { workerId: "w-short", deadlineMs: deliveryWorstCaseMs(timingsOf(h)) - 1 })).toMatchObject({
-      succeeded: 0,
+      completed: 0,
       failed: 0,
     });
     expect(h.video.fetches).toHaveLength(0);
@@ -1393,7 +1393,7 @@ describe("time: deadlines, leases and timeouts", () => {
     expect(Date.parse(h.repo.job(jobId).next_run_at as string)).toBe(h.clock.nowMs);
 
     await h.tick();
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.video.fetches).toHaveLength(1);
   });
 
@@ -1401,7 +1401,7 @@ describe("time: deadlines, leases and timeouts", () => {
     const h = createMediaHarness();
     const { jobId } = await startClip(h);
     await h.tick();
-    h.video.setOutcome("fake-task-1", { kind: "succeeded" });
+    h.video.setOutcome("fake-task-1", { kind: "completed" });
     const serve = h.video.fetch;
     let other: Awaited<ReturnType<MediaHarness["tick"]>> | undefined;
     let slow = true;
@@ -1419,7 +1419,7 @@ describe("time: deadlines, leases and timeouts", () => {
     await h.tick("worker-a");
 
     expect(other).toMatchObject({ claimed: 0 });
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.video.fetches).toHaveLength(1);
   });
 
@@ -1438,7 +1438,7 @@ describe("time: deadlines, leases and timeouts", () => {
 
     await h.tick();
 
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.storage.uploads).toHaveLength(1);
     expect(h.refundCallsOf(jobId)).toBe(0);
   });
@@ -1539,7 +1539,7 @@ describe("a provider that can't take the same job id again (Kling: supportsSameI
     expect(h.repo.job(jobId)).toMatchObject({ status: "failed", error_code: "EXPIRED", credits_refunded: true });
     expect(h.video.submitsFor(jobId).map((submit) => submit.outcome)).toEqual(["ambiguous_created"]);
 
-    h.video.setOutcome("fake-task-1", { kind: "succeeded" });
+    h.video.setOutcome("fake-task-1", { kind: "completed" });
     expect(await handleMediaCallback(h.workerDeps, { provider: h.video.name, jobId })).toBe("delivered");
     expect(h.repo.assets.get(jobId)).toMatchObject({ job_id: jobId, kind: "video_clip", status: "ready" });
     expect(h.repo.job(jobId)).toMatchObject({ status: "failed", error_code: "EXPIRED", actual_usd_micros: 5 * FAKE_VIDEO_PRICES_PER_SECOND.native });
@@ -1553,7 +1553,7 @@ describe("a provider that can't take the same job id again (Kling: supportsSameI
     h.video.ambiguousSubmitCreated({ hiddenFromLookups: 1 });
     const { jobId } = await startClip(h);
     await h.tickUntil(() => settled(h, jobId), { stepMs: MEDIA_TIMINGS.reconcileLookupGapMs });
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.video.submitsFor(jobId)).toHaveLength(1);
     expect(h.refundCallsOf(jobId)).toBe(0);
   });
@@ -1606,7 +1606,7 @@ describe("simulated results (VideoProvider.downloadResult, the local simulator's
     const status = FakeVideoProvider.prototype.status;
     h.video.status = async function (taskId, signal): Promise<VideoTaskStatus> {
       const result = await status.call(this, taskId, signal);
-      return result.state === "succeeded" ? { ...result, resultUrl: `${SIMULATED_RESULT_SCHEME}${taskId}` } : result;
+      return result.state === "completed" ? { ...result, resultUrl: `${SIMULATED_RESULT_SCHEME}${taskId}` } : result;
     };
     const downloads: string[] = [];
     h.video.downloadResult = async (resultUrl, signal) => {
@@ -1626,7 +1626,7 @@ describe("simulated results (VideoProvider.downloadResult, the local simulator's
 
     await h.tickUntil(() => settled(h, jobId), { stepMs: 60_000 });
 
-    expect(h.repo.job(jobId)).toMatchObject({ status: "succeeded", output_asset_id: jobId });
+    expect(h.repo.job(jobId)).toMatchObject({ status: "completed", output_asset_id: jobId });
     expect(h.repo.assets.get(jobId)).toMatchObject({ kind: "video_clip", mime: "video/mp4", duration_ms: 5_000, has_audio: true });
     expect(downloads).toEqual(["simulated:fake-task-1"]);
     expect(fetch).not.toHaveBeenCalled();
@@ -1650,7 +1650,7 @@ describe("simulated results (VideoProvider.downloadResult, the local simulator's
 
   it("refuses a simulated: result from a provider without the hook (PROVIDER_FAILED), without fetching anything", async () => {
     const h = createMediaHarness();
-    h.video.status = async (): Promise<VideoTaskStatus> => ({ state: "succeeded", resultUrl: "simulated:fake-task-1", usage: {} });
+    h.video.status = async (): Promise<VideoTaskStatus> => ({ state: "completed", resultUrl: "simulated:fake-task-1", usage: {} });
     const { jobId } = await startClip(h);
     await h.tickUntil(() => settled(h, jobId), { stepMs: 60_000 });
     await expectRefundedOnce(h, jobId, "PROVIDER_FAILED");
@@ -1663,14 +1663,14 @@ describe("simulated results (VideoProvider.downloadResult, the local simulator's
     h.video.downloadResult = hook;
     const { jobId } = await startClip(h);
     await h.tickUntil(() => settled(h, jobId), { stepMs: 60_000 });
-    expect(statusOf(h, jobId)).toBe("succeeded");
+    expect(statusOf(h, jobId)).toBe("completed");
     expect(h.video.fetches.every((url) => new URL(url).hostname === FAKE_RESULT_HOST)).toBe(true);
     expect(h.video.fetches.length).toBeGreaterThan(0);
     expect(hook).not.toHaveBeenCalled();
 
     const off = createMediaHarness();
     off.video.downloadResult = hook;
-    off.video.status = async (): Promise<VideoTaskStatus> => ({ state: "succeeded", resultUrl: "https://evil.example/clip.mp4", usage: {} });
+    off.video.status = async (): Promise<VideoTaskStatus> => ({ state: "completed", resultUrl: "https://evil.example/clip.mp4", usage: {} });
     const { jobId: offJob } = await startClip(off);
     await off.tickUntil(() => settled(off, offJob), { stepMs: 60_000 });
     await expectRefundedOnce(off, offJob, "PROVIDER_FAILED");
@@ -1699,7 +1699,7 @@ describe("simulated results (VideoProvider.downloadResult, the local simulator's
 
       await h.tickUntil(() => settled(h, jobId), { stepMs: 5_000 });
 
-      expect(h.repo.job(jobId)).toMatchObject({ status: "succeeded", actual_usd_micros: 0 });
+      expect(h.repo.job(jobId)).toMatchObject({ status: "completed", actual_usd_micros: 0 });
       const asset = h.repo.assets.get(jobId);
       expect(asset).toMatchObject({
         kind: "video_clip",

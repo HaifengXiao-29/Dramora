@@ -4,6 +4,7 @@ import { ContentRejectedError } from "@/lib/ai/paid-operation";
 import { MEDIA_LIMITS } from "@/lib/config/media";
 import {
   MediaRuleError,
+  STORY_BUSY,
   SUBJECT_BUSY,
   WORKER_STATUSES,
   createMediaRepository,
@@ -73,12 +74,12 @@ describe("the media repository's worker writes", () => {
     await expect(repo.updateLeased(JOB, "worker-1", ["running"], { lease_owner: null })).resolves.toBe(false);
   });
 
-  it("marks a job succeeded only under the lease, with its asset and cost", async () => {
+  it("marks a job completed only under the lease, with its asset and cost", async () => {
     const { db, repo } = setup();
     db.respond({ data: [{ id: JOB }], error: null });
-    await expect(repo.markSucceeded(JOB, "w", ["provider_processing"], { outputAssetId: JOB, actualUsdMicros: 7 })).resolves.toBe(true);
+    await expect(repo.markCompleted(JOB, "w", ["provider_processing"], { outputAssetId: JOB, actualUsdMicros: 7 })).resolves.toBe(true);
     const calls = db.last("media_jobs");
-    expect(has(calls, "update", { status: "succeeded", output_asset_id: JOB, actual_usd_micros: 7 })).toBe(true);
+    expect(has(calls, "update", { status: "completed", output_asset_id: JOB, actual_usd_micros: 7 })).toBe(true);
     expect(has(calls, "eq", "lease_owner", "w")).toBe(true);
     expect(has(calls, "in", "status", ["provider_processing"])).toBe(true);
   });
@@ -184,6 +185,23 @@ describe("the media repository's claims, spend and assets", () => {
     await expect(repo.claimJob(NEW_JOB)).rejects.toThrow(/claimJob failed: 23503/);
   });
 
+  it("reports a story with its jobs in progress at the limit (the claim trigger's hint) as STORY_BUSY, nothing else", async () => {
+    const { db, repo } = setup();
+    db.respond(
+      {
+        data: null,
+        error: { code: "P0001", hint: "media_story_in_flight", message: "media story s already has 2 generations in progress" },
+      },
+      // Another media rule stays a MediaRuleError; the same hint with another code is an ordinary failure.
+      { data: null, error: { code: "P0001", hint: "media_job_transition", message: "nope" } },
+      { data: null, error: { code: "XX000", hint: "media_story_in_flight", message: "odd" } },
+    );
+    await expect(repo.claimJob(NEW_JOB)).resolves.toBe(STORY_BUSY);
+    const refused = repo.claimJob(NEW_JOB);
+    await expect(refused).rejects.toBeInstanceOf(MediaRuleError);
+    await expect(repo.claimJob(NEW_JOB)).rejects.toThrow(/claimJob failed: XX000/);
+  });
+
   it("reserves spend fail-closed: only an explicit true reserves; errors throw", async () => {
     const { db, repo } = setup();
     const caps = { userDayMicros: 1, userMonthMicros: 2, globalDayMicros: 3, globalMonthMicros: 4 };
@@ -214,8 +232,8 @@ describe("the media repository's claims, spend and assets", () => {
     expect(has(jobs.calls, "eq", "shot_id", NEW_JOB.characterId)).toBe(true);
     expect(has(jobs.calls, "in", "status", ["claimed", "queued", "running", "provider_processing", "reconciling"])).toBe(true);
     expect(has(jobs.calls, "limit", MEDIA_LIMITS.regenerationsPerSubject)).toBe(true);
-    // Succeeded jobs aren't counted by status: only their files that are still ready (retention frees the limit).
-    expect(jobs.calls.some((call) => call.method === "in" && JSON.stringify(call.args).includes("succeeded"))).toBe(false);
+    // Completed jobs aren't counted by status: only their files that are still ready (retention frees the limit).
+    expect(jobs.calls.some((call) => call.method === "in" && JSON.stringify(call.args).includes("completed"))).toBe(false);
     expect(assets.table).toBe("media_assets");
     expect(has(assets.calls, "eq", "kind", "keyframe")).toBe(true);
     expect(has(assets.calls, "eq", "shot_id", NEW_JOB.characterId)).toBe(true);
@@ -382,7 +400,7 @@ describe("the media repository's claims, spend and assets", () => {
     await repo.recordActualCost(JOB, 5);
     const calls = db.last("media_jobs");
     expect(has(calls, "update", { actual_usd_micros: 5 })).toBe(true);
-    expect(has(calls, "in", "status", ["succeeded", "failed", "cancelled"])).toBe(true);
+    expect(has(calls, "in", "status", ["completed", "failed", "cancelled"])).toBe(true);
     expect(has(calls, "is", "actual_usd_micros", null)).toBe(true);
   });
 });

@@ -17,7 +17,13 @@
 --     status transitions (full matrix); no resubmission once a provider task
 --     exists; identity frozen; settled rows frozen except refund bookkeeping
 --     and the actual cost; success needs an asset the job produced; only
---     unstarted claims can be deleted on their own
+--     unstarted claims can be deleted on their own; the success status is
+--     `completed` (20261011173042_media_job_completed.sql): `succeeded` is
+--     refused by the guard and the status check, and no media constraint,
+--     index, function, trigger, view or column spells it; at most 2 jobs in
+--     progress per story (20261011174719_media_story_in_flight.sql): any
+--     kinds together, every in-progress status counts, finished jobs and
+--     other stories don't, a retried claim reaches the unique key
 --   * assets: integrity checks, the producing job (active, or EXPIRED for a
 --     late result), one-way soft delete, tombstones, pointers cleared; a job
 --     settled as failed or cancelled (not EXPIRED) keeps no result
@@ -49,8 +55,9 @@
 --     (produced or read as input), tombstones what it marks, is idempotent
 --     and never changes a job, the ledger or a spend reservation; server-only;
 --     ops_media_job_costs reads a job's length, sound and reference count
--- Concurrency (SKIP LOCKED, slots and caps under parallel callers) is in
--- scripts/db/media-concurrency.sh. Runs in a rolled-back transaction.
+-- Concurrency (SKIP LOCKED, slots, caps and the per-story limit under
+-- parallel callers) is in scripts/db/media-concurrency.sh. Runs in a
+-- rolled-back transaction.
 
 \set ON_ERROR_STOP on
 \set QUIET on
@@ -82,7 +89,11 @@ end;
 $$;
 
 -- A fresh character_reference (or shot) job of Alice's in `p_status`,
--- reached through legal transitions only.
+-- reached through legal transitions only. Its subject is on a story of its
+-- own (a fresh story, with an episode and a generated script version for a
+-- shot), so the jobs these fixtures leave in progress never meet the
+-- per-story in-flight limit (20261011174719_media_story_in_flight.sql),
+-- which has its own tests below.
 create function pg_temp.job_at(
   p_status text, p_kind text default 'character_reference', p_provider text default 'fake'
 )
@@ -90,13 +101,18 @@ returns uuid
 language plpgsql
 as $$
 declare
+  v_story uuid;
+  v_episode uuid;
+  v_version uuid;
   v_subject uuid;
   v_job uuid;
 begin
+  insert into public.stories (user_id, request_id, title, premise, episode_count, episode_length_seconds)
+  values ('a1a1a1a1-0000-4000-8000-000000000001', gen_random_uuid(), 'Job story', repeat('j', 30), 5, 60)
+  returning id into v_story;
   if p_kind = 'character_reference' then
     insert into public.media_characters (user_id, story_id, display_name)
-    values ('a1a1a1a1-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-0000000005a1',
-            'Character ' || gen_random_uuid())
+    values ('a1a1a1a1-0000-4000-8000-000000000001', v_story, 'Character ' || gen_random_uuid())
     returning id into v_subject;
     insert into public.media_jobs
       (user_id, request_id, kind, character_id, credits_charged, estimate_usd_micros, provider, model, price_version, input)
@@ -104,10 +120,19 @@ begin
             'fake-model', 'v1', '{"prompt": "p"}')
     returning id into v_job;
   else
+    insert into public.episodes (user_id, story_id, episode_number)
+    values ('a1a1a1a1-0000-4000-8000-000000000001', v_story, 1)
+    returning id into v_episode;
+    insert into public.episode_versions
+      (episode_id, user_id, request_id, kind, credits_charged, provider, model, prompt_version, schema_version)
+    values (v_episode, 'a1a1a1a1-0000-4000-8000-000000000001', gen_random_uuid(), 'episode', 0, 'fake', 'm', 'v1', 'v1')
+    returning id into v_version;
+    update public.episode_versions
+       set status = 'completed', content = '{"title": "J", "scenes": [{"number": 1}]}', script_text = 'J'
+     where id = v_version;
     insert into public.media_shots
       (user_id, story_id, episode_id, episode_version_id, scene_number, prompt, duration_seconds, audio_mode)
-    values ('a1a1a1a1-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-0000000005a1',
-            'a0000000-0000-4000-8000-0000000e0a11', 'a0000000-0000-4000-8000-0000000e5a01', 1, 'Shot', 5, 'native')
+    values ('a1a1a1a1-0000-4000-8000-000000000001', v_story, v_episode, v_version, 1, 'Shot', 5, 'native')
     returning id into v_subject;
     insert into public.media_jobs
       (user_id, request_id, kind, shot_id, credits_charged, estimate_usd_micros, provider, model, price_version, input)
@@ -134,8 +159,8 @@ begin
     update public.media_jobs set status = 'reconciling' where id = v_job;
   elsif p_status = 'failed' then
     update public.media_jobs set status = 'failed', error_code = 'PROVIDER_FAILED' where id = v_job;
-  elsif p_status = 'succeeded' then
-    update public.media_jobs set status = 'succeeded', output_asset_id = pg_temp.asset_for(v_job) where id = v_job;
+  elsif p_status = 'completed' then
+    update public.media_jobs set status = 'completed', output_asset_id = pg_temp.asset_for(v_job) where id = v_job;
   else
     raise exception 'job_at: unknown status %', p_status;
   end if;
@@ -281,7 +306,7 @@ insert into public.media_shot_characters (shot_id, character_id, user_id) values
   ('b0000000-0000-4000-8000-0000000d0001', 'b0000000-0000-4000-8000-0000000c0001', 'b2b2b2b2-0000-4000-8000-000000000002');
 
 -- Jobs: JA1 Alice's keyframe for S1 and JA2 her reference for C1 (both
--- succeeded, with assets AA1/AC1); JB1 Bob's keyframe for SB (queued, with an
+-- completed, with assets AA1/AC1); JB1 Bob's keyframe for SB (queued, with an
 -- asset AB1).
 insert into public.media_jobs
   (id, user_id, request_id, kind, character_id, shot_id, credits_charged, estimate_usd_micros, provider, model,
@@ -308,9 +333,9 @@ insert into public.media_assets
   ('b0000000-0000-4000-8000-0000000fb001', 'b2b2b2b2-0000-4000-8000-000000000002', 'b0000000-0000-4000-8000-0000000005b1',
    'keyframe', null, 'b0000000-0000-4000-8000-0000000d0001', 'b0000000-0000-4000-8000-0000000b0001', 'media',
    'bob/kf1.png', 'image/png', 2048, 768, 1376, repeat('3', 64), 'fake', 'fake-image');
-update public.media_jobs set status = 'succeeded', output_asset_id = 'a0000000-0000-4000-8000-0000000fa001', actual_usd_micros = 50400
+update public.media_jobs set status = 'completed', output_asset_id = 'a0000000-0000-4000-8000-0000000fa001', actual_usd_micros = 50400
  where id = 'a0000000-0000-4000-8000-0000000b0001';
-update public.media_jobs set status = 'succeeded', output_asset_id = 'a0000000-0000-4000-8000-0000000fa002'
+update public.media_jobs set status = 'completed', output_asset_id = 'a0000000-0000-4000-8000-0000000fa002'
  where id = 'a0000000-0000-4000-8000-0000000b0002';
 update public.media_characters set approved_asset_id = 'a0000000-0000-4000-8000-0000000fa002'
  where id = 'a0000000-0000-4000-8000-0000000c0001';
@@ -323,7 +348,7 @@ reset role;
 
 do $$
 begin
-  assert (select status from public.media_jobs where id = 'a0000000-0000-4000-8000-0000000b0001') = 'succeeded';
+  assert (select status from public.media_jobs where id = 'a0000000-0000-4000-8000-0000000b0001') = 'completed';
   assert (select lease_owner is null and lease_expires_at is null and next_run_at is null and completed_at = now()
             from public.media_jobs where id = 'a0000000-0000-4000-8000-0000000b0001'),
     'a settled job has no lease or schedule and is stamped';
@@ -440,7 +465,7 @@ begin
   end loop;
   assert (select count(*) from public.media_characters) = 5;
   assert (select name_key from public.media_characters where id = 'a0000000-0000-4000-8000-0000000c0001') = 'mei lin';
-  assert (select status from public.media_jobs where id = 'a0000000-0000-4000-8000-0000000b0001') = 'succeeded';
+  assert (select status from public.media_jobs where id = 'a0000000-0000-4000-8000-0000000b0001') = 'completed';
   assert (select mime from public.media_assets where id = 'a0000000-0000-4000-8000-0000000fa002') = 'image/jpeg';
   -- The shot revision the page sends back with a start (a pointer change didn't bump it).
   assert (select revision from public.media_shots where id = 'a0000000-0000-4000-8000-0000000d0001') = 1,
@@ -1019,7 +1044,7 @@ begin
      error_code, actual_usd_micros, completed_at)
   values ('a1a1a1a1-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-00000000aa10', 'character_reference',
           'a0000000-0000-4000-8000-0000000c0003', 10, 50400, 'fake', 'fake-image', 'v1', '{"prompt": "p"}',
-          'succeeded', true, 'task-x', 'w', now(), now(), 3, 'REFUSED', 7, now())
+          'completed', true, 'task-x', 'w', now(), now(), 3, 'REFUSED', 7, now())
   returning * into j;
   assert j.status = 'claimed' and not j.credits_refunded and j.provider_task_id is null and j.lease_owner is null
      and j.lease_expires_at is null and j.next_run_at is null and j.attempts = 0 and j.error_code is null
@@ -1049,6 +1074,135 @@ begin
   returning id into v;
   delete from public.media_jobs where id = v;
   raise notice 'PASS jobs start claimed; one per request id per user; one active job per kind and subject';
+end $$;
+
+-- At most 2 jobs in progress per story (20261011174719_media_story_in_flight.sql;
+-- MEDIA_LIMITS.inFlightPerStory, review item R-3): a story's character
+-- references, keyframes and clips together, counted from media_jobs when a
+-- job is claimed. A retried claim (same request id) still reaches the unique
+-- key; finished jobs (EXPIRED included) and other stories don't count.
+do $$
+declare
+  alice constant uuid := 'a1a1a1a1-0000-4000-8000-000000000001';
+  sp constant uuid := 'a0000000-0000-4000-8000-0000000005f1';
+  sq constant uuid := 'a0000000-0000-4000-8000-0000000005f2';
+  ep constant uuid := 'a0000000-0000-4000-8000-0000000e0f11';
+  vp constant uuid := 'a0000000-0000-4000-8000-0000000e5f11';
+  p1 constant uuid := 'a0000000-0000-4000-8000-0000000c0f01';
+  p2 constant uuid := 'a0000000-0000-4000-8000-0000000c0f02';
+  p3 constant uuid := 'a0000000-0000-4000-8000-0000000c0f03';
+  q1 constant uuid := 'a0000000-0000-4000-8000-0000000c0f11';
+  shot constant uuid := 'a0000000-0000-4000-8000-0000000d0f01';
+  req1 constant uuid := 'a0000000-0000-4000-8000-00000000af01';
+  job constant text := $s$
+    insert into public.media_jobs
+      (user_id, request_id, kind, character_id, shot_id, credits_charged, estimate_usd_micros, provider, model,
+       price_version, input)
+    values ('a1a1a1a1-0000-4000-8000-000000000001', %L, %L, %L, %L, 10, 0, 'fake', 'm', 'v1', '{}') $s$;
+  j1 uuid;
+  j2 uuid;
+  j3 uuid;
+  j4 uuid;
+  v_status text;
+begin
+  assert (select count(*) from information_schema.triggers
+           where event_object_table = 'media_jobs' and trigger_name = 'media_jobs_story_in_flight') = 1
+     and exists (select 1 from information_schema.triggers
+                  where event_object_table = 'media_jobs' and trigger_name = 'media_jobs_story_in_flight'
+                    and event_manipulation = 'INSERT' and action_timing = 'BEFORE' and action_orientation = 'ROW')
+     and (select tgenabled from pg_trigger where tgname = 'media_jobs_story_in_flight') = 'O',
+    'the per-story cap is an enabled BEFORE INSERT row trigger on media_jobs (insert only)';
+
+  -- Story SP: three characters and a shot; story SQ (also Alice's): one character.
+  insert into public.stories (id, user_id, request_id, title, premise, episode_count, episode_length_seconds) values
+    (sp, alice, gen_random_uuid(), 'In Flight', repeat('f', 30), 5, 60),
+    (sq, alice, gen_random_uuid(), 'In Flight Two', repeat('f', 30), 5, 60);
+  insert into public.episodes (id, user_id, story_id, episode_number) values (ep, alice, sp, 1);
+  perform pg_temp.add_version(vp, ep, alice, 'episode', 'completed', '{"title": "F", "scenes": [{"number": 1}]}');
+  insert into public.media_characters (id, user_id, story_id, display_name) values
+    (p1, alice, sp, 'Flight One'), (p2, alice, sp, 'Flight Two'), (p3, alice, sp, 'Flight Three'),
+    (q1, alice, sq, 'Flight Four');
+  insert into public.media_shots
+    (id, user_id, story_id, episode_id, episode_version_id, scene_number, prompt, duration_seconds, audio_mode)
+  values (shot, alice, sp, ep, vp, 1, 'Flight shot', 5, 'native');
+
+  -- A character reference and a keyframe of the same story: two in progress (any kinds count together).
+  execute format(job || ' returning id', req1, 'character_reference', p1, null) into j1;
+  execute format(job || ' returning id', gen_random_uuid(), 'keyframe', null, shot) into j2;
+  -- A third — another character's reference, the shot's clip — is refused, whatever its kind and subject.
+  perform pg_temp.expect_error('a third job in progress in the story (a reference)',
+    format(job, gen_random_uuid(), 'character_reference', p2, null), 'P0001', 'media_story_in_flight');
+  perform pg_temp.expect_error('a third job in progress in the story (a clip)',
+    format(job, gen_random_uuid(), 'video_clip', null, shot), 'P0001', 'media_story_in_flight');
+
+  -- A retried claim (same user and request id) isn't counted: it reaches the unique key, so ON CONFLICT
+  -- DO NOTHING (the repository's claim) inserts nothing and raises nothing, and a plain insert gets 23505.
+  execute format(job || ' on conflict (user_id, request_id) do nothing returning id', req1, 'character_reference', p3, null)
+    into j3;
+  assert j3 is null, 'a replay of a claimed request inserts nothing and is never refused by the cap';
+  perform pg_temp.expect_error('a replay without on conflict', format(job, req1, 'character_reference', p3, null), '23505');
+  assert (select count(*) from public.media_jobs where character_id in (p1, p2, p3) or shot_id = shot) = 2,
+    'nothing past the two was written';
+
+  -- Other stories are unaffected: Alice's other story takes a job while SP is full; Bob's story, full
+  -- itself (his queued keyframe and clip above), refuses his third — and counts nothing of Alice's.
+  execute format(job || ' returning id', gen_random_uuid(), 'character_reference', q1, null) into j3;
+  assert j3 is not null, 'another story of the same user has its own two';
+  delete from public.media_jobs where id = j3;
+  assert (select count(*) from public.media_jobs j join public.media_shots s on s.id = j.shot_id
+           where s.story_id = 'b0000000-0000-4000-8000-0000000005b1'
+             and j.status in ('claimed', 'queued', 'running', 'provider_processing', 'reconciling')) = 2,
+    'fixture: Bob''s story has two jobs in progress';
+  perform pg_temp.expect_error('a third job in progress in Bob''s story', $s$
+    insert into public.media_jobs
+      (user_id, request_id, kind, character_id, credits_charged, estimate_usd_micros, provider, model, price_version, input)
+    values ('b2b2b2b2-0000-4000-8000-000000000002', gen_random_uuid(), 'character_reference',
+            'b0000000-0000-4000-8000-0000000c0001', 10, 0, 'fake', 'm', 'v1', '{}') $s$, 'P0001', 'media_story_in_flight');
+
+  -- Every status in progress counts.
+  update public.media_jobs set status = 'queued' where id = j2;
+  foreach v_status in array array['queued', 'running', 'provider_processing', 'reconciling'] loop
+    if v_status = 'running' then
+      update public.media_jobs set status = 'running', lease_owner = 'w', lease_expires_at = now() + interval '2 minutes'
+       where id = j2;
+    elsif v_status = 'provider_processing' then
+      update public.media_jobs set status = 'provider_processing', provider_task_id = 'flight-' || j2::text,
+                                   submitted_at = now()
+       where id = j2;
+    elsif v_status = 'reconciling' then
+      update public.media_jobs set status = 'reconciling' where id = j2;
+    end if;
+    assert (select status from public.media_jobs where id = j2) = v_status, 'fixture: ' || v_status;
+    perform pg_temp.expect_error('a third job while one is ' || v_status,
+      format(job, gen_random_uuid(), 'character_reference', p2, null), 'P0001', 'media_story_in_flight');
+  end loop;
+
+  -- Finished jobs don't count: failed (EXPIRED: its task may still run, but it is settled), cancelled,
+  -- completed — and an unstarted claim deleted (refused before any charge) frees its place.
+  update public.media_jobs set status = 'failed', error_code = 'EXPIRED' where id = j2;
+  execute format(job || ' returning id', gen_random_uuid(), 'character_reference', p2, null) into j3;
+  perform pg_temp.expect_error('full again (j1 and j3)',
+    format(job, gen_random_uuid(), 'character_reference', p3, null), 'P0001', 'media_story_in_flight');
+  update public.media_jobs set status = 'cancelled' where id = j1;
+  update public.media_jobs set status = 'queued' where id = j3;
+  update public.media_jobs set status = 'running', lease_owner = 'w', lease_expires_at = now() + interval '2 minutes'
+   where id = j3;
+  update public.media_jobs set status = 'completed', output_asset_id = pg_temp.asset_for(j3) where id = j3;
+  execute format(job || ' returning id', gen_random_uuid(), 'character_reference', p3, null) into j4;
+  execute format(job || ' returning id', gen_random_uuid(), 'video_clip', null, shot) into j1;
+  perform pg_temp.expect_error('full again (two new claims)',
+    format(job, gen_random_uuid(), 'character_reference', p1, null), 'P0001', 'media_story_in_flight');
+  delete from public.media_jobs where id = j4;
+  execute format(job || ' returning id', gen_random_uuid(), 'character_reference', p1, null) into j4;
+  assert j4 is not null, 'a deleted claim frees its place';
+
+  -- Leave the story with nothing in progress.
+  update public.media_jobs set status = 'cancelled' where id in (j1, j4);
+  assert not exists (select 1 from public.media_jobs j
+                      where (j.character_id in (p1, p2, p3) or j.shot_id = shot)
+                        and j.status in ('claimed', 'queued', 'running', 'provider_processing', 'reconciling')),
+    'fixture: the story has nothing in progress';
+  raise notice 'PASS at most 2 jobs in progress per story (any kinds together); replays reach the unique key; finished jobs and other stories don''t count';
 end $$;
 
 do $$
@@ -1105,21 +1259,21 @@ declare
   want constant text[] := array[
     'claimed>claimed', 'claimed>queued', 'claimed>failed', 'claimed>cancelled',
     'queued>queued', 'queued>running', 'queued>failed', 'queued>cancelled',
-    'running>queued', 'running>running', 'running>provider_processing', 'running>reconciling', 'running>succeeded',
+    'running>queued', 'running>running', 'running>provider_processing', 'running>reconciling', 'running>completed',
     'running>failed',
-    'provider_processing>provider_processing', 'provider_processing>reconciling', 'provider_processing>succeeded',
+    'provider_processing>provider_processing', 'provider_processing>reconciling', 'provider_processing>completed',
     'provider_processing>failed',
-    'reconciling>queued', 'reconciling>provider_processing', 'reconciling>reconciling', 'reconciling>succeeded',
+    'reconciling>queued', 'reconciling>provider_processing', 'reconciling>reconciling', 'reconciling>completed',
     'reconciling>failed'
   ];
   statuses constant text[] := array['claimed', 'queued', 'running', 'provider_processing', 'reconciling',
-                                    'succeeded', 'failed', 'cancelled'];
+                                    'completed', 'failed', 'cancelled'];
 begin
   foreach f in array statuses[1:5] loop
     foreach t in array statuses loop
       begin
         v_job := pg_temp.job_at(f);
-        v_asset := case when t = 'succeeded' then pg_temp.asset_for(v_job) end;
+        v_asset := case when t = 'completed' then pg_temp.asset_for(v_job) end;
         begin
           update public.media_jobs
              set status = t,
@@ -1155,9 +1309,9 @@ declare
   v_job uuid;
   stmt text;
 begin
-  foreach f in array array['succeeded', 'failed', 'cancelled'] loop
+  foreach f in array array['completed', 'failed', 'cancelled'] loop
     v_job := pg_temp.job_at(f);
-    foreach t in array array['claimed', 'queued', 'running', 'provider_processing', 'reconciling', 'succeeded', 'failed',
+    foreach t in array array['claimed', 'queued', 'running', 'provider_processing', 'reconciling', 'completed', 'failed',
                              'cancelled'] loop
       continue when t = f;
       perform pg_temp.expect_error(format('%s > %s', f, t), format(
@@ -1180,7 +1334,7 @@ begin
     update public.media_jobs set actual_usd_micros = 43 where id = v_job;
     perform pg_temp.expect_error(format('%s: clear the cost', f), format(
       'update public.media_jobs set actual_usd_micros = null where id = %L', v_job), 'P0001', 'media_job_settled');
-    if f = 'succeeded' then
+    if f = 'completed' then
       perform pg_temp.expect_error('refund a success', format(
         'update public.media_jobs set credits_refunded = true where id = %L', v_job), '23514');
       perform pg_temp.expect_error('another output', format(
@@ -1275,17 +1429,17 @@ begin
   update public.media_jobs set status = 'cancelled', error_code = 'PROVIDER_FAILED' where id = v returning * into j;
   assert j.error_code = 'CANCELLED' and j.completed_at = now() and j.next_run_at is null, 'cancelled';
 
-  -- Succeeding needs a ready asset this job produced.
+  -- Completing needs a ready asset this job produced.
   v := pg_temp.job_at('running');
   update public.media_jobs set error_code = 'PROVIDER_UNAVAILABLE', error_retryable = true where id = v;
-  perform pg_temp.expect_error('succeed without an asset', format(
-    $s$update public.media_jobs set status = 'succeeded' where id = %L$s$, v), 'P0001', 'media_job_output');
-  perform pg_temp.expect_error('succeed with another job''s asset', format(
-    $s$update public.media_jobs set status = 'succeeded', output_asset_id = %L where id = %L$s$,
+  perform pg_temp.expect_error('complete without an asset', format(
+    $s$update public.media_jobs set status = 'completed' where id = %L$s$, v), 'P0001', 'media_job_output');
+  perform pg_temp.expect_error('complete with another job''s asset', format(
+    $s$update public.media_jobs set status = 'completed', output_asset_id = %L where id = %L$s$,
     pg_temp.asset_for(other), v), 'P0001', 'media_job_output');
   perform pg_temp.expect_error('an output before success', format(
     'update public.media_jobs set output_asset_id = %L where id = %L', pg_temp.asset_for(v), v), '23514');
-  update public.media_jobs set status = 'succeeded',
+  update public.media_jobs set status = 'completed',
          output_asset_id = (select id from public.media_assets where job_id = v)
    where id = v returning * into j;
   assert j.error_code is null and j.error_retryable is null and j.lease_owner is null and j.completed_at = now(),
@@ -1294,11 +1448,89 @@ begin
   v := pg_temp.job_at('running');
   other := pg_temp.asset_for(v);
   update public.media_assets set status = 'deleted' where id = other;
-  perform pg_temp.expect_error('succeed with a deleted asset', format(
-    $s$update public.media_jobs set status = 'succeeded', output_asset_id = (select id from public.media_assets
+  perform pg_temp.expect_error('complete with a deleted asset', format(
+    $s$update public.media_jobs set status = 'completed', output_asset_id = (select id from public.media_assets
         where job_id = %L) where id = %L$s$, v, v), 'P0001', 'media_job_output');
   raise notice 'PASS entering a status: due when queued, lease and expiry together, reasons recorded, success needs its asset';
 end $$;
+
+-- The success status is `completed`, as in the text tools (review item R-1,
+-- 20261011173042_media_job_completed.sql): the old name `succeeded` is no
+-- status — the guard refuses it as a transition and the status check refuses
+-- it even past every trigger — and no media constraint, index, function,
+-- trigger, view or column spells it any more (Kling's own `succeeded` lives
+-- only in lib/media/providers/kling.ts). As the table owner: only a superuser
+-- may switch session_replication_role (the server's role is restored after).
+reset role;
+do $$
+declare
+  v uuid;
+  done uuid;
+  c text;
+  hits text[];
+begin
+  v := pg_temp.job_at('running');
+  done := pg_temp.job_at('completed');
+  perform pg_temp.expect_error('running > succeeded', format(
+    $s$update public.media_jobs set status = 'succeeded' where id = %L$s$, v), 'P0001', 'media_job_transition');
+  perform pg_temp.expect_error('completed > succeeded', format(
+    $s$update public.media_jobs set status = 'succeeded' where id = %L$s$, done), 'P0001', 'media_job_settled');
+
+  -- The CHECK constraints themselves: replica mode skips the triggers (not the checks) for these statements only.
+  perform set_config('session_replication_role', 'replica', true);
+  begin
+    update public.media_jobs set status = 'succeeded' where id = v;
+    raise exception 'FAIL the status check accepts succeeded';
+  exception when check_violation then
+    get stacked diagnostics c = constraint_name;
+    assert c = 'media_jobs_status_check', format('the status check refuses succeeded, got %s', c);
+  end;
+  begin
+    update public.media_jobs set error_code = 'REFUSED' where id = done;
+    raise exception 'FAIL a completed job accepts an error code';
+  exception when check_violation then
+    get stacked diagnostics c = constraint_name;
+    assert c = 'media_jobs_completed_no_error', format('a completed job has no error, got %s', c);
+  end;
+  begin
+    update public.media_jobs set output_asset_id = (select output_asset_id from public.media_jobs where id = done)
+     where id = v;
+    raise exception 'FAIL a running job accepts an output';
+  exception when check_violation then
+    get stacked diagnostics c = constraint_name;
+    assert c = 'media_jobs_output_on_success', format('an output only on a completed job, got %s', c);
+  end;
+  perform set_config('session_replication_role', 'origin', true);
+  assert current_setting('session_replication_role') = 'origin';
+
+  select array_agg(x order by x) into hits from (
+    select 'constraint ' || conrelid::regclass::text || '.' || conname
+      from pg_constraint
+     where connamespace = 'public'::regnamespace and conrelid::regclass::text ~ '^(public\.)?media_'
+       and (conname ~* 'succeed' or pg_get_constraintdef(oid) ~* 'succeed')
+    union all
+    select 'index ' || indexname from pg_indexes
+     where schemaname = 'public' and tablename ~ '^media_' and (indexname ~* 'succeed' or indexdef ~* 'succeed')
+    union all
+    select 'function ' || proname from pg_proc
+     where pronamespace = 'public'::regnamespace and proname ~ '^(media|ops)_' and prosrc ~* 'succeed'
+    union all
+    select 'trigger ' || t.tgname from pg_trigger t join pg_class r on r.oid = t.tgrelid
+     where r.relnamespace = 'public'::regnamespace and r.relname ~ '^media_' and not t.tgisinternal
+       and pg_get_triggerdef(t.oid) ~* 'succeed'
+    union all
+    select 'view ' || viewname from pg_views
+     where schemaname = 'public' and viewname ~ '^(media|ops_media)_' and definition ~* 'succeed'
+    union all
+    select 'column ' || table_name || '.' || column_name from information_schema.columns
+     where table_schema = 'public' and table_name ~ '^(media|ops_media)_' and column_name ~* 'succeed'
+  ) s(x);
+  assert hits is null, format('media objects still spell succeeded: %s', hits);
+  assert (select pg_get_constraintdef(oid) ~ '''completed''' from pg_constraint
+           where conrelid = 'public.media_jobs'::regclass and conname = 'media_jobs_status_check');
+  raise notice 'PASS the success status is completed: succeeded is refused (guard and check) and no media object spells it';
+end $$;
+set local role service_role;
 
 -- Only an unstarted claim is deleted on its own.
 do $$
@@ -1308,7 +1540,7 @@ declare
 begin
   delete from public.media_jobs where id = v;
   assert not exists (select 1 from public.media_jobs where id = v);
-  foreach s in array array['queued', 'running', 'provider_processing', 'reconciling', 'succeeded', 'failed', 'cancelled'] loop
+  foreach s in array array['queued', 'running', 'provider_processing', 'reconciling', 'completed', 'failed', 'cancelled'] loop
     perform pg_temp.expect_error(format('delete a %s job', s), format(
       'delete from public.media_jobs where id = %L', pg_temp.job_at(s)), 'P0001', 'media_job_delete');
   end loop;
@@ -1384,7 +1616,7 @@ end $$;
 
 -- A result is stored only for a job that can still produce one (active), or
 -- an EXPIRED job (a late result, delivered free) — never for one refunded
--- (failed or cancelled otherwise) or already succeeded
+-- (failed or cancelled otherwise) or already completed
 -- (20261010213900_media_engine_fixes.sql).
 do $$
 declare
@@ -1402,7 +1634,7 @@ begin
   update public.media_jobs set status = 'failed', error_code = 'INTERRUPTED', credits_refunded = true where id = v;
   perform pg_temp.expect_error('a result for an interrupted, refunded job', format('select pg_temp.asset_for(%L)', v),
     'P0001', 'media_asset_job_settled');
-  foreach s in array array['failed', 'cancelled', 'succeeded'] loop
+  foreach s in array array['failed', 'cancelled', 'completed'] loop
     v := pg_temp.job_at(s, 'video_clip');
     perform pg_temp.expect_error(format('a result for a %s job', s), format('select pg_temp.asset_for(%L)', v),
       'P0001', 'media_asset_job_settled');
@@ -1503,7 +1735,7 @@ begin
   -- Removing the row too: still one tombstone; the job keeps its record without the pointer.
   delete from public.media_assets where id = 'a0000000-0000-4000-8000-0000000fa002';
   assert (select count(*) from public.media_storage_tombstones where path = 'alice/ref1.jpg') = 1;
-  assert (select output_asset_id is null and status = 'succeeded' from public.media_jobs
+  assert (select output_asset_id is null and status = 'completed' from public.media_jobs
            where id = 'a0000000-0000-4000-8000-0000000b0002'), 'a settled job loses only the pointer';
   -- A removed keyframe clears the shot's first frame and the job's output.
   delete from public.media_assets where id = 'a0000000-0000-4000-8000-0000000fa001';
@@ -1534,7 +1766,7 @@ declare
   k8 uuid := pg_temp.job_at('queued');
   k9 uuid := pg_temp.job_at('claimed');
   k10 uuid := pg_temp.job_at('failed');
-  k11 uuid := pg_temp.job_at('succeeded');
+  k11 uuid := pg_temp.job_at('completed');
   k12 uuid := pg_temp.job_at('running');
   got uuid[];
   m1 uuid;
@@ -1557,7 +1789,7 @@ begin
          lease_expires_at = now() - interval '1 second' where id = k8;
   -- k12 running without any lease (dropped): recoverable.
   update public.media_jobs set next_run_at = now() - interval '6 minutes', lease_owner = null where id = k12;
-  -- k9 claimed, k10 failed and k11 succeeded are never leased.
+  -- k9 claimed, k10 failed and k11 completed are never leased.
 
   select array_agg(c.id order by c.ordinality) into got
     from public.media_claim_jobs('w1', 10, 120, '{}') with ordinality c;
@@ -2124,8 +2356,10 @@ end $$;
 -- the unapproved rule takes only files nothing points at, the approved rule
 -- only pointed-at ones (their pointers clear); files an active job produced
 -- or reads are skipped; marking tombstones the file; jobs, the ledger and
--- spend reservations never change; idempotent. Fixtures (all Alice's on her
--- first story unless noted, created N days ago):
+-- spend reservations never change; idempotent. Fixtures (all Alice's unless
+-- noted, created N days ago; R2 on a story of its own, R1 and S9 on another —
+-- the three jobs in progress below would be one more than a story may have,
+-- 20261011174719_media_story_in_flight.sql):
 --   r1 (character R1) unapproved 40 d   r2 (R1) unapproved 10 d (too young for 30 d)
 --   r3 (R2) approved 100 d              r4 (R1) unapproved 100 d, a queued keyframe job's reference input
 --   r5 (R2) unapproved 100 d, produced by R2's running job
@@ -2136,7 +2370,11 @@ do $$
 declare
   alice constant uuid := 'a1a1a1a1-0000-4000-8000-000000000001';
   bob constant uuid := 'b2b2b2b2-0000-4000-8000-000000000002';
-  a1 constant uuid := 'a0000000-0000-4000-8000-0000000005a1';
+  -- R2's story, and R1's and S9's (with an episode and its generated script version).
+  ra constant uuid := 'a0000000-0000-4000-8000-0000000005e1';
+  rb constant uuid := 'a0000000-0000-4000-8000-0000000005e2';
+  rb_episode constant uuid := 'a0000000-0000-4000-8000-0000000e0e21';
+  rb_version constant uuid := 'a0000000-0000-4000-8000-0000000e5e21';
   r1c constant uuid := 'a0000000-0000-4000-8000-0000000c0101';
   r2c constant uuid := 'a0000000-0000-4000-8000-0000000c0102';
   s9 constant uuid := 'a0000000-0000-4000-8000-0000000d0101';
@@ -2150,17 +2388,23 @@ declare
   v_fresh bigint;
   r record;
 begin
+  insert into public.stories (id, user_id, request_id, title, premise, episode_count, episode_length_seconds) values
+    (ra, alice, gen_random_uuid(), 'Retention Story A', repeat('r', 30), 5, 60),
+    (rb, alice, gen_random_uuid(), 'Retention Story B', repeat('r', 30), 5, 60);
+  insert into public.episodes (id, user_id, story_id, episode_number) values (rb_episode, alice, rb, 1);
+  perform pg_temp.add_version(rb_version, rb_episode, alice, 'episode', 'completed',
+    '{"title": "R", "scenes": [{"number": 1}]}');
   insert into public.media_characters (id, user_id, story_id, display_name) values
-    (r1c, alice, a1, 'Retention One'), (r2c, alice, a1, 'Retention Two');
+    (r1c, alice, rb, 'Retention One'), (r2c, alice, ra, 'Retention Two');
   insert into public.media_shots
     (id, user_id, story_id, episode_id, episode_version_id, scene_number, prompt, duration_seconds, audio_mode)
-  values (s9, alice, a1, 'a0000000-0000-4000-8000-0000000e0a12', 'a0000000-0000-4000-8000-0000000e5a11', 1,
-          'Retention shot', 8, 'native');
+  values (s9, alice, rb, rb_episode, rb_version, 1, 'Retention shot', 8, 'native');
 
   insert into public.media_assets
     (id, user_id, story_id, kind, character_id, shot_id, bucket, path, mime, byte_size, width, height,
      duration_ms, video_codec, has_audio, sha256, created_at)
-  select v.id::uuid, alice, a1, v.kind, v.character_id::uuid, v.shot_id::uuid, 'media', 'retention/' || v.name,
+  select v.id::uuid, alice, case when v.character_id::uuid = r2c then ra else rb end, v.kind, v.character_id::uuid,
+         v.shot_id::uuid, 'media', 'retention/' || v.name,
          case when v.kind = 'video_clip' then 'video/mp4' else 'image/png' end, 100, 720, 1280,
          case when v.kind = 'video_clip' then 8000 end, case when v.kind = 'video_clip' then 'avc1' end,
          case when v.kind = 'video_clip' then true end, repeat('e', 64), now() - make_interval(days => v.age)
@@ -2204,7 +2448,7 @@ begin
    where id = r2_job;
   insert into public.media_assets
     (id, user_id, story_id, kind, character_id, job_id, bucket, path, mime, byte_size, width, height, sha256, created_at)
-  values ('a0000000-0000-4000-8000-0000000fe005', alice, a1, 'character_reference', r2c, r2_job, 'media',
+  values ('a0000000-0000-4000-8000-0000000fe005', alice, ra, 'character_reference', r2c, r2_job, 'media',
           'retention/r5.png', 'image/png', 100, 768, 1376, repeat('e', 64), now() - interval '100 days');
   set constraints all immediate;
   set constraints all deferred;
@@ -2292,7 +2536,7 @@ begin
 
   -- Once the jobs are over, their files follow the rules like any other.
   update public.media_jobs set status = 'cancelled' where id in (kf_job, clip_job);
-  update public.media_jobs set status = 'succeeded', output_asset_id = 'a0000000-0000-4000-8000-0000000fe005'
+  update public.media_jobs set status = 'completed', output_asset_id = 'a0000000-0000-4000-8000-0000000fe005'
    where id = r2_job;
   select md5(string_agg(j::text, ',' order by j.id)) into v_jobs from public.media_jobs j;
   select * into r from public.media_retention_sweep(now() - interval '30 days', now() - interval '90 days', 500);

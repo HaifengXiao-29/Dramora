@@ -75,7 +75,7 @@ const storyPath = (id: string) => `/dashboard/stories/${id}`;
 const EPISODE_PAGES = "/dashboard/stories/[id]/episodes/[number]";
 
 /** Errors a fresh try (a new request) may get past; every other refusal needs something to change first. */
-const RETRYABLE: readonly MediaErrorCode[] = ["START_FAILED", "SAVE_FAILED"];
+const RETRYABLE: readonly MediaErrorCode[] = ["START_FAILED", "SAVE_FAILED", "QUOTA_UNAVAILABLE"];
 
 /**
  * Start refusals that started nothing — no job claimed (or the claim undone
@@ -99,10 +99,12 @@ const MEDIA_START_PRE_CLAIM: readonly MediaErrorCode[] = [
   "REFERENCE_REQUIRED",
   "KEYFRAME_REQUIRED",
   "GENERATION_IN_PROGRESS",
+  "STORY_BUSY",
   "REGENERATION_LIMIT",
   "RUNNING_LIMIT",
   "FAILURE_LIMIT",
   "ATTEMPT_LIMIT",
+  "QUOTA_UNAVAILABLE",
   "SPEND_LIMIT",
 ];
 
@@ -548,10 +550,13 @@ export async function selectTakeAction(input: { shotId: string; assetId: string 
  * worker to run after the response — only while media is available (like
  * the cron tick: with media off, queued jobs wait), only when the signed-in
  * user has a job the worker still works on, and at most
- * RATE_LIMITS.mediaRefreshKicks times per window (about every 15 s; the
- * limiter failing open is fine, leases make extra runs harmless). Without a
- * cron (local development) this is what moves a clip along. Changes nothing
- * itself, revalidates nothing (the page refreshes on its own) and never throws.
+ * RATE_LIMITS.mediaRefreshKicks times per window (about every 15 s). This
+ * limiter deliberately stays fail-open (consumeRateLimit), unlike the media
+ * quota's fail-closed checks (lib/media/quota.ts, review item R-7): a kick
+ * starts and charges nothing, and leases make extra worker runs harmless.
+ * Without a cron (local development) this is what moves a clip along.
+ * Changes nothing itself, revalidates nothing (the page refreshes on its own)
+ * and never throws.
  */
 export async function refreshMediaAction(): Promise<MediaRefreshResult> {
   const startedAt = Date.now();
@@ -562,6 +567,7 @@ export async function refreshMediaAction(): Promise<MediaRefreshResult> {
     userId = context.user.id;
     if (!getMediaConfig().enabled) return { kicked: false };
     if (!(await hasActiveMediaJob())) return { kicked: false };
+    // Fail-open on purpose (see above): never the media quota's strict checks.
     if (!(await consumeRateLimit("mediaRefreshKicks", userSubject(userId)))) return { kicked: false };
     kickWorker({ userId, source: "refresh" }, startedAt);
     return { kicked: true };

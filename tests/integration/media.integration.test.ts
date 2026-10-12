@@ -125,7 +125,9 @@ import {
   parseSimulatedTaskId,
   renderSimulatedMp4,
 } from "@/lib/media/providers/simulated-video";
-import { isMediaRuleError } from "@/lib/media/repository";
+import { createMediaQuota } from "@/lib/media/quota";
+import { createMediaRepository, isMediaRuleError } from "@/lib/media/repository";
+import { consumeRateLimitStrict, isRateLimitedStrict, userSubject } from "@/lib/rate-limit";
 import { productionVideoTermsConfirmed } from "@/lib/media/service";
 import { MEDIA_BUCKET, MediaStorageError, isMediaStorageError, mediaPath } from "@/lib/media/storage";
 import { validateImage, validateVideo } from "@/lib/media/validate";
@@ -411,10 +413,10 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
         released_at: null,
       });
 
-      expect(await r.tick()).toMatchObject({ claimed: 1, succeeded: 1, failed: 0 });
+      expect(await r.tick()).toMatchObject({ claimed: 1, completed: 1, failed: 0 });
       const refJob = await fx.job(refStart.jobId);
       expect(refJob).toMatchObject({
-        status: "succeeded",
+        status: "completed",
         output_asset_id: refStart.jobId,
         actual_usd_micros: FAKE_IMAGE_PRICES["1K"],
         credits_refunded: false,
@@ -473,7 +475,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       const keyStart = await startKeyframe(r, user, shot.id, randomUUID(), shot.revision);
       expect(keyStart).toMatchObject({ status: "queued", creditsCharged: IMAGE_COST });
       await r.untilSettled(keyStart.jobId);
-      expect(await fx.job(keyStart.jobId)).toMatchObject({ status: "succeeded", output_asset_id: keyStart.jobId });
+      expect(await fx.job(keyStart.jobId)).toMatchObject({ status: "completed", output_asset_id: keyStart.jobId });
       // The provider got the approved reference, read back from the bucket byte for byte.
       expect(r.image.requests).toHaveLength(2);
       expect(r.image.requests[1].referenceImages).toHaveLength(1);
@@ -509,7 +511,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
 
       const clipJob = await r.untilSettled(clipStart.jobId);
       expect(clipJob).toMatchObject({
-        status: "succeeded",
+        status: "completed",
         output_asset_id: clipStart.jobId,
         actual_usd_micros: FAKE_VIDEO_PRICES_PER_SECOND.native * 5,
         credits_refunded: false,
@@ -605,11 +607,11 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       // Sent again after it started: replayed, not charged again.
       expect(await startClip(r, user, shot.id, requestId)).toMatchObject({ jobId, replayed: true });
 
-      expect(await r.untilSettled(jobId)).toMatchObject({ status: "succeeded" });
+      expect(await r.untilSettled(jobId)).toMatchObject({ status: "completed" });
       expect(r.video.submits).toHaveLength(1);
       expect(r.video.tasksFor(jobId)).toHaveLength(1);
       expect(await fx.ledgerFor(user.id, jobId)).toEqual([{ type: "generation", amount: -CLIP_COST }]);
-      expect(await startClip(r, user, shot.id, requestId)).toMatchObject({ jobId, status: "succeeded", replayed: true });
+      expect(await startClip(r, user, shot.id, requestId)).toMatchObject({ jobId, status: "completed", replayed: true });
       expect(await fx.balanceOf(user.id)).toBe(startBalance - CLIP_COST);
     });
 
@@ -625,7 +627,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       expect(new Set(outcomes.map((outcome) => outcome.jobId)).size).toBe(1);
       await r.untilSettled(jobId);
 
-      expect(await fx.job(jobId)).toMatchObject({ status: "succeeded" });
+      expect(await fx.job(jobId)).toMatchObject({ status: "completed" });
       expect(r.image.calls).toBe(1);
       expect(await fx.ledgerFor(user.id, jobId)).toEqual([{ type: "generation", amount: -IMAGE_COST }]);
       expect(await fx.assetsOf(user.id)).toHaveLength(1);
@@ -751,39 +753,39 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       {
         name: "the clip is over the size limit",
         code: "INVALID_OUTPUT",
-        script: (r) => r.video.nextTask({ outcome: { kind: "succeeded", output: { kind: "oversize" } } }),
+        script: (r) => r.video.nextTask({ outcome: { kind: "completed", output: { kind: "oversize" } } }),
       },
       {
         name: "the clip has the wrong duration",
         code: "INVALID_OUTPUT",
-        script: (r) => r.video.nextTask({ outcome: { kind: "succeeded", output: { kind: "wrong_duration" } } }),
+        script: (r) => r.video.nextTask({ outcome: { kind: "completed", output: { kind: "wrong_duration" } } }),
       },
       {
         name: "the clip has no audio track",
         code: "INVALID_OUTPUT",
-        script: (r) => r.video.nextTask({ outcome: { kind: "succeeded", output: { kind: "missing_audio" } } }),
+        script: (r) => r.video.nextTask({ outcome: { kind: "completed", output: { kind: "missing_audio" } } }),
       },
       {
         name: "a PNG served as the clip",
         code: "INVALID_OUTPUT",
-        script: (r) => r.video.nextTask({ outcome: { kind: "succeeded", output: { kind: "wrong_signature" } } }),
+        script: (r) => r.video.nextTask({ outcome: { kind: "completed", output: { kind: "wrong_signature" } } }),
       },
       {
         name: "HTML served as the clip",
         code: "INVALID_OUTPUT",
         script: (r) =>
-          r.video.nextTask({ outcome: { kind: "succeeded", output: { kind: "bytes", bytes: NOT_MEDIA.html, contentType: "video/mp4" } } }),
+          r.video.nextTask({ outcome: { kind: "completed", output: { kind: "bytes", bytes: NOT_MEDIA.html, contentType: "video/mp4" } } }),
       },
       {
         name: "the result redirects off the provider's hosts",
         code: "PROVIDER_FAILED",
         script: (r) =>
-          r.video.nextTask({ outcome: { kind: "succeeded", output: { kind: "redirect", location: "https://attacker.example/x.mp4" } } }),
+          r.video.nextTask({ outcome: { kind: "completed", output: { kind: "redirect", location: "https://attacker.example/x.mp4" } } }),
       },
       {
         name: "the result can't be fetched through every save attempt",
         code: "SAVE_FAILED",
-        script: (r) => r.video.nextTask({ outcome: { kind: "succeeded", output: { kind: "gone" } } }),
+        script: (r) => r.video.nextTask({ outcome: { kind: "completed", output: { kind: "gone" } } }),
       },
     ];
 
@@ -847,7 +849,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       await expectRefundedOnce(r, user, jobId, "EXPIRED", CLIP_COST, startBalance);
 
       // The provider finishes after all: delivered without charging again, its cost recorded.
-      r.video.setOutcome(atProvider.provider_task_id!, { kind: "succeeded" });
+      r.video.setOutcome(atProvider.provider_task_id!, { kind: "completed" });
       expect(await deliverLateResult(r.workerDeps, jobId)).toBe("delivered");
       expect(await deliverLateResult(r.workerDeps, jobId)).toBe("already_delivered");
       const [late] = (await fx.assetsOf(user.id)).filter((asset) => asset.job_id === jobId);
@@ -942,7 +944,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       const provider = crashing.video;
       const settled = await recovering.untilSettled(jobId);
 
-      expect(settled).toMatchObject({ status: "succeeded", provider_task_id: provider.tasksFor(jobId)[0].taskId });
+      expect(settled).toMatchObject({ status: "completed", provider_task_id: provider.tasksFor(jobId)[0].taskId });
       expect(provider.lookups).toContain(jobId);
       expect(provider.submitsFor(jobId)).toHaveLength(1);
       expect(provider.tasksFor(jobId)).toHaveLength(1);
@@ -961,7 +963,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       expect(await fx.job(jobId)).toMatchObject({ status: "reconciling", provider_task_id: null });
       const settled = await r.untilSettled(jobId);
 
-      expect(settled.status).toBe("succeeded");
+      expect(settled.status).toBe("completed");
       expect(r.video.lookups).toContain(jobId);
       expect(r.video.submitsFor(jobId)).toHaveLength(1);
       expect(r.video.tasksFor(jobId)).toHaveLength(1);
@@ -990,7 +992,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       expect(Date.now() - firstMissAt).toBeGreaterThanOrEqual(gapMs);
 
       const settled = await r.untilSettled(jobId);
-      expect(settled.status).toBe("succeeded");
+      expect(settled.status).toBe("completed");
       expect(r.video.submitsFor(jobId).map((submit) => [submit.jobId, submit.outcome])).toEqual([
         [jobId, "ambiguous_not_created"],
         [jobId, "accepted"],
@@ -1135,7 +1137,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       const otherCharacter = await characterOf(other);
       ok.image.failTransiently(1);
       const second = await startRef(ok, other, otherCharacter.id);
-      expect(await ok.untilSettled(second.jobId)).toMatchObject({ status: "succeeded", attempts: 2 });
+      expect(await ok.untilSettled(second.jobId)).toMatchObject({ status: "completed", attempts: 2 });
       expect(ok.image.calls).toBe(2);
       expect(await fx.reservation(second.jobId)).toMatchObject({ actual_micros: 2 * FAKE_IMAGE_PRICES["1K"], released_at: null });
     });
@@ -1193,6 +1195,136 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
 
       await expectMediaError(startRef(r, user, character.id), "SPEND_LIMIT");
       await expectNothingStarted(user, startBalance);
+      expect(r.image.calls).toBe(0);
+    });
+  });
+
+  // ======================================================================
+  // The per-story limit (R-3) and the fail-closed media quota (R-7)
+  // ======================================================================
+
+  describe("at most 2 jobs in progress per story (R-3) and the media quota failing closed (R-7)", () => {
+    /** Everything the user has that a start writes: jobs, the whole ledger, spend reservations, the balance. */
+    async function written(user: TestUser) {
+      return {
+        jobs: (await fx.jobsOf(user.id)).map((job) => `${job.id}:${job.status}`),
+        ledger: await fx.ledgerOf(user.id),
+        spend: (await fx.reservationsOf(user.id)).map((row) => row.job_id).sort(),
+        balance: await fx.balanceOf(user.id),
+      };
+    }
+
+    it("two jobs in progress in a story: a third start is refused as STORY_BUSY by the database's claim, the ledger unchanged", async () => {
+      expect(MEDIA_LIMITS.inFlightPerStory).toBe(2);
+      const user = await fx.createUser("media-story-limit");
+      // Room per user, so the per-story limit (counted by media_jobs_story_in_flight at the claim) is what refuses.
+      const r = rig(user, { maxRunning: 10 });
+      const { storyId } = await fx.seedStory(user);
+      const mara = await fx.seedCharacter(user, storyId, "Mara Quinn");
+      const elias = await fx.seedCharacter(user, storyId, "Elias Venn");
+      const juno = await fx.seedCharacter(user, storyId, "Juno Park");
+      const firstRequest = randomUUID();
+      const first = await startRef(r, user, mara.id, firstRequest);
+      const second = await startRef(r, user, elias.id);
+      expect([first.status, second.status]).toEqual(["queued", "queued"]);
+      const before = await written(user);
+      expect(await fx.mediaLedgerOf(user.id)).toEqual([
+        { type: "generation", amount: -IMAGE_COST },
+        { type: "generation", amount: -IMAGE_COST },
+      ]);
+      expect(before.spend).toHaveLength(2);
+
+      await expectMediaError(startRef(r, user, juno.id), "STORY_BUSY");
+      expect(await written(user)).toEqual(before);
+
+      // The database refuses it on its own too (the service role, the repository's own insert).
+      const { error } = await admin.from("media_jobs").insert({
+        user_id: user.id,
+        request_id: randomUUID(),
+        kind: "character_reference",
+        character_id: juno.id,
+        credits_charged: IMAGE_COST,
+        estimate_usd_micros: 1,
+        provider: r.image.name,
+        model: r.image.model,
+        price_version: r.image.priceVersion,
+        input: {},
+      });
+      expect(error).toMatchObject({ code: "P0001", hint: "media_story_in_flight" });
+      expect(await written(user)).toEqual(before);
+
+      // A retry of a claimed request is still answered with its job, charged once.
+      await expect(startRef(r, user, mara.id, firstRequest)).resolves.toMatchObject({ jobId: first.jobId, replayed: true });
+      expect(await fx.ledgerFor(user.id, first.jobId)).toEqual([{ type: "generation", amount: -IMAGE_COST }]);
+
+      // Another story of the same user is unaffected.
+      const other = await fx.seedStory(user);
+      const elsewhere = await fx.seedCharacter(user, other.storyId, "Mara Quinn");
+      const third = await startRef(r, user, elsewhere.id);
+      expect(third.status).toBe("queued");
+
+      // Once one of the story's jobs is done, it has room again.
+      expect(await r.untilSettled(first.jobId)).toMatchObject({ status: "completed" });
+      const fourth = await startRef(r, user, juno.id);
+      expect(fourth.status).toBe("queued");
+      await r.untilSettled(second.jobId);
+      await r.untilSettled(third.jobId);
+      await r.untilSettled(fourth.jobId);
+    });
+
+    it("five starts for one story at once: exactly two are claimed and charged, three are STORY_BUSY with nothing written", async () => {
+      const user = await fx.createUser("media-story-race");
+      const r = rig(user, { maxRunning: 10 });
+      const { storyId } = await fx.seedStory(user);
+      const characters = [];
+      for (const name of ["Mara Quinn", "Elias Venn", "Juno Park", "Ada Low", "Iris Bell"]) {
+        characters.push(await fx.seedCharacter(user, storyId, name));
+      }
+      const startBalance = await fx.balanceOf(user.id);
+
+      const results = await Promise.allSettled(characters.map((character) => startRef(r, user, character.id)));
+      const started = results.filter((result) => result.status === "fulfilled");
+      const refused = results.filter((result) => result.status === "rejected") as PromiseRejectedResult[];
+      expect(started).toHaveLength(2);
+      expect(refused.map((result) => (result.reason as MediaError).code)).toEqual(["STORY_BUSY", "STORY_BUSY", "STORY_BUSY"]);
+      expect(await fx.jobsOf(user.id)).toHaveLength(2);
+      expect(await fx.mediaLedgerOf(user.id)).toEqual([
+        { type: "generation", amount: -IMAGE_COST },
+        { type: "generation", amount: -IMAGE_COST },
+      ]);
+      expect(await fx.balanceOf(user.id)).toBe(startBalance - 2 * IMAGE_COST);
+      expect(await fx.reservationsOf(user.id)).toHaveLength(2);
+      for (const job of await fx.jobsOf(user.id)) await r.untilSettled(job.id);
+    });
+
+    it.each([
+      ["counting the jobs in progress fails", "in_flight"],
+      ["the failure budget can't be checked", "failures"],
+      ["the daily attempt can't be counted", "attempts"],
+    ] as const)("%s: the start is refused as QUOTA_UNAVAILABLE, nothing claimed, charged or reserved", async (_, broken) => {
+      const user = await fx.createUser(`media-quota-${broken}`);
+      const down = () => Promise.reject(new Error("08006 connection failure"));
+      const jobs = createMediaRepository(admin);
+      const r = rig(user, {
+        // The production quota's parts (media_jobs, the strict limiter over rate_limit_counters), one of them failing.
+        quota: createMediaQuota({
+          repo: { countActiveJobs: broken === "in_flight" ? down : (userId, cap) => jobs.countActiveJobs(userId, cap) },
+          counters: {
+            isLimited: (limit, userId) => (broken === "failures" ? down() : isRateLimitedStrict(limit, userSubject(userId))),
+            consume: (limit, userId) => (broken === "attempts" ? down() : consumeRateLimitStrict(limit, userSubject(userId))),
+          },
+        }),
+      });
+      const { storyId } = await fx.seedStory(user);
+      const character = await fx.seedCharacter(user, storyId);
+      const before = await written(user);
+      const attempts = await fx.rateLimitUses("media_attempts", user.id);
+
+      await expectMediaError(startRef(r, user, character.id), "QUOTA_UNAVAILABLE");
+      expect(await written(user)).toEqual(before);
+      expect(before.jobs).toEqual([]);
+      // No attempt was counted.
+      expect(await fx.rateLimitUses("media_attempts", user.id)).toEqual(attempts);
       expect(r.image.calls).toBe(0);
     });
   });
@@ -1607,8 +1739,8 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       const started = await startRef(r, user, saved.id, randomUUID(), revision);
       expect(started).toMatchObject({ kind: "character_reference", status: "queued", creditsCharged: IMAGE_COST, replayed: false });
       expect(await fx.ledgerFor(user.id, started.jobId)).toEqual([{ type: "generation", amount: -IMAGE_COST }]);
-      expect(await r.tick()).toMatchObject({ claimed: 1, succeeded: 1, failed: 0 });
-      expect(await fx.job(started.jobId)).toMatchObject({ status: "succeeded", output_asset_id: started.jobId, credits_refunded: false });
+      expect(await r.tick()).toMatchObject({ claimed: 1, completed: 1, failed: 0 });
+      expect(await fx.job(started.jobId)).toMatchObject({ status: "completed", output_asset_id: started.jobId, credits_refunded: false });
       // The prompt carried the saved description the page showed.
       expect(r.image.requests).toHaveLength(1);
       expect(r.image.requests[0].prompt).toContain(winner.wardrobe);
@@ -1680,7 +1812,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       expect(media[0].latestJob).toMatchObject({
         id: started.jobId,
         characterId: saved.id,
-        status: "succeeded",
+        status: "completed",
         creditsCharged: IMAGE_COST,
         creditsRefunded: false,
         outputAssetId: asset.id,
@@ -1762,7 +1894,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       // The subject's slot was freed: the page showing revision 4 starts normally (control).
       const started = await startRef(r, user, first.id, randomUUID(), 4);
       expect(started).toMatchObject({ status: "queued", replayed: false });
-      expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "succeeded" });
+      expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "completed" });
       expect(r.image.requests[0].prompt).toContain("Silver hair in a braid.");
       expect(await fx.mediaLedgerOf(user.id)).toEqual([{ type: "generation", amount: -IMAGE_COST }]);
       expect(await fx.balanceOf(user.id)).toBe(startBalance - IMAGE_COST);
@@ -1790,7 +1922,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       const described = await save(r, user, storyId, "Elias Venn", { appearance: "Tall, silver-rimmed glasses.", wardrobe: "Navy peacoat.", consistentTraits: "Limps." }, 2);
       const started = await startRef(r, user, bare.id, randomUUID(), described.profile_revision);
       expect(started).toMatchObject({ status: "queued", creditsCharged: IMAGE_COST });
-      expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "succeeded" });
+      expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "completed" });
       expect(await fx.balanceOf(user.id)).toBe(startBalance - IMAGE_COST);
     });
 
@@ -1862,7 +1994,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       expect(await r.service.getAvailability(user.id)).toEqual({ available: true, imageProvider: "gemini", video: VIDEO_NOT_FOR_INVITEE });
       const started = await startRef(r, user, character.id);
       expect(started).toMatchObject({ status: "queued", creditsCharged: IMAGE_COST });
-      expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "succeeded" });
+      expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "completed" });
     });
 
     it("media_access is server-only under real RLS: no session — anon key, the invited user's own, another user's — can read or write it; the service role can", async () => {
@@ -2104,7 +2236,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       const started = await startRef(r, user, character.id);
       expect(started).toMatchObject({ status: "queued", creditsCharged: IMAGE_COST });
       expect(await r.untilSettled(started.jobId)).toMatchObject({
-        status: "succeeded",
+        status: "completed",
         provider: SIMULATED_IMAGE_PROVIDER_NAME,
         model: "simulated",
         actual_usd_micros: 0,
@@ -2235,7 +2367,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       expect(await fx.jobsOf(user.id)).toEqual([]);
       const keyStart = await startKeyframe(r, user, shot.id, randomUUID(), 2);
       expect(keyStart).toMatchObject({ kind: "keyframe", status: "queued", creditsCharged: IMAGE_COST, replayed: false });
-      expect(await r.untilSettled(keyStart.jobId)).toMatchObject({ status: "succeeded", output_asset_id: keyStart.jobId });
+      expect(await r.untilSettled(keyStart.jobId)).toMatchObject({ status: "completed", output_asset_id: keyStart.jobId });
       expect(r.image.requests).toHaveLength(1);
       expect(r.image.requests[0].prompt).toContain(edited.prompt);
       // The approved reference, read back from the bucket byte for byte.
@@ -2261,7 +2393,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       expect(clipStart).toMatchObject({ kind: "video_clip", status: "queued", creditsCharged: clipCost, replayed: false });
       expect(await fx.reservation(clipStart.jobId)).toMatchObject({ estimate_micros: FAKE_VIDEO_PRICES_PER_SECOND.off * 8 });
       expect(await r.untilSettled(clipStart.jobId)).toMatchObject({
-        status: "succeeded",
+        status: "completed",
         output_asset_id: clipStart.jobId,
         actual_usd_micros: FAKE_VIDEO_PRICES_PER_SECOND.off * 8,
         credits_refunded: false,
@@ -2353,8 +2485,8 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
             byteSize: take.byte_size,
           },
         ],
-        keyframeJob: { id: keyStart.jobId, kind: "keyframe", status: "succeeded", creditsCharged: IMAGE_COST, creditsRefunded: false },
-        clipJob: { id: clipStart.jobId, kind: "video_clip", status: "succeeded", creditsCharged: clipCost, outputAssetId: take.id },
+        keyframeJob: { id: keyStart.jobId, kind: "keyframe", status: "completed", creditsCharged: IMAGE_COST, creditsRefunded: false },
+        clipJob: { id: clipStart.jobId, kind: "video_clip", status: "completed", creditsCharged: clipCost, outputAssetId: take.id },
         keyframesUsed: 1,
         clipsUsed: 1,
         hasJobs: true,
@@ -2461,7 +2593,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       const cost = mediaJobCost({ kind: "video_clip", durationSeconds: 5, audioMode: "off" });
       const started = await startClip(r, user, shot.id, randomUUID(), 4);
       expect(started).toMatchObject({ status: "queued", creditsCharged: cost, replayed: false });
-      expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "succeeded" });
+      expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "completed" });
       expect(r.video.submitsFor(started.jobId)).toEqual([
         expect.objectContaining({ prompt: expect.stringContaining("Mara pauses on the landing."), durationSeconds: 5, audio: "off" }),
       ]);
@@ -2521,7 +2653,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       // Approved again: the keyframe starts from both references, in character id order (control).
       await r.service.approveReference(user.id, elias.id, eliasRef.id);
       const first = await startKeyframe(r, user, both.id);
-      expect(await r.untilSettled(first.jobId)).toMatchObject({ status: "succeeded" });
+      expect(await r.untilSettled(first.jobId)).toMatchObject({ status: "completed" });
       const inIdOrder = [
         [mara.id, maraRef.id],
         [elias.id, eliasRef.id],
@@ -2535,7 +2667,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       // A shot without characters: a scene-only keyframe (no reference images at all).
       const scene = await addShot(r, user, versionId, [], { prompt: "The empty lighthouse stairs at dawn." });
       const sceneKey = await startKeyframe(r, user, scene.id);
-      expect(await r.untilSettled(sceneKey.jobId)).toMatchObject({ status: "succeeded" });
+      expect(await r.untilSettled(sceneKey.jobId)).toMatchObject({ status: "completed" });
       expect(r.image.requests[1].referenceImages).toEqual([]);
       expect(r.image.requests[1].prompt).toContain("The empty lighthouse stairs at dawn.");
 
@@ -2551,7 +2683,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       // Another keyframe approved right after the claim (another tab): the frozen first frame is no longer the
       // approved one — refused (SHOT_CHANGED), undone.
       const other = await startKeyframe(r, user, both.id);
-      expect(await r.untilSettled(other.jobId)).toMatchObject({ status: "succeeded" });
+      expect(await r.untilSettled(other.jobId)).toMatchObject({ status: "completed" });
       await r.service.approveKeyframe(user.id, both.id, first.jobId);
       hook.afterClaim = async () => {
         await r.base.approveKeyframe(user.id, both.id, other.jobId);
@@ -2567,7 +2699,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       // The keyframe the page shows as approved: the clip starts from exactly it (control).
       const clip = await startClip(r, user, both.id);
       expect(clip).toMatchObject({ status: "queued", creditsCharged: CLIP_COST });
-      expect(await r.untilSettled(clip.jobId)).toMatchObject({ status: "succeeded" });
+      expect(await r.untilSettled(clip.jobId)).toMatchObject({ status: "completed" });
       expect((await fx.job(clip.jobId)).input).toMatchObject({ keyframe: { assetId: other.jobId } });
       const frame = await fetch(r.video.submitsFor(clip.jobId)[0].firstFrameUrl);
       const otherAsset = (await fx.assetsOf(user.id)).find((asset) => asset.id === other.jobId)!;
@@ -2619,7 +2751,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       const started = await startClip(r, user, shot.id);
       expect(started).toMatchObject({ status: "queued", creditsCharged: CLIP_COST });
       await fx.setVideoTester(user, false);
-      expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "succeeded" });
+      expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "completed" });
       expect(await fx.ledgerFor(user.id, started.jobId)).toEqual([{ type: "generation", amount: -CLIP_COST }]);
 
       // The production terms check (productionVideoTermsConfirmed) with a FAKE provider under Kling's name — the
@@ -2704,7 +2836,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       const next = await fx.seedClipShot(user);
       r.video.ambiguousSubmitCreated();
       const adopted = await startClip(r, user, next.shot.id);
-      expect(await r.untilSettled(adopted.jobId, 80)).toMatchObject({ status: "succeeded", credits_refunded: false });
+      expect(await r.untilSettled(adopted.jobId, 80)).toMatchObject({ status: "completed", credits_refunded: false });
       expect(r.video.submitsFor(adopted.jobId)).toHaveLength(1);
       expect(r.video.tasksFor(adopted.jobId)).toHaveLength(1);
       expect(await fx.ledgerFor(user.id, adopted.jobId)).toEqual([{ type: "generation", amount: -CLIP_COST }]);
@@ -2859,7 +2991,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       expect((await fx.job(started.jobId)).status).toBe("provider_processing");
       ahead = SIMULATED_VIDEO_RENDER_MS + 1_000;
       expect(await r.untilSettled(started.jobId)).toMatchObject({
-        status: "succeeded",
+        status: "completed",
         output_asset_id: started.jobId,
         actual_usd_micros: 0,
         credits_refunded: false,
@@ -3026,7 +3158,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       expect(await fx.ledgerOf(user.id)).toEqual(ledger);
 
       // The job runs with its (still stored) input and succeeds; then the input follows the approved rule like any file.
-      expect(await r.untilSettled(job.jobId)).toMatchObject({ status: "succeeded", output_asset_id: job.jobId });
+      expect(await r.untilSettled(job.jobId)).toMatchObject({ status: "completed", output_asset_id: job.jobId });
       expect(r.image.requests[0].referenceImages.map((image) => sha256(image.bytes))).toEqual([maraApproved.sha256]);
       const afterJob = await fx.ledgerOf(user.id);
       const second = await sweep();
@@ -3038,9 +3170,9 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
         await createMaintenanceDeps().drainMediaTombstones();
       }
       expect(await fx.download(maraApproved.path)).toBeNull();
-      // The new keyframe (fresh) stays; the succeeded job still names it.
+      // The new keyframe (fresh) stays; the completed job still names it.
       expect(await fx.asset(job.jobId)).toMatchObject({ status: "ready" });
-      expect(await fx.job(job.jobId)).toMatchObject({ status: "succeeded", output_asset_id: job.jobId, credits_refunded: false });
+      expect(await fx.job(job.jobId)).toMatchObject({ status: "completed", output_asset_id: job.jobId, credits_refunded: false });
       expect(await fx.ledgerOf(user.id)).toEqual(afterJob);
       expect(await fx.balanceOf(user.id)).toBe(balance);
 
@@ -3057,7 +3189,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       const jobs: string[] = [];
       for (let i = 0; i < MEDIA_LIMITS.regenerationsPerSubject; i++) {
         const started = await startRef(r, user, character.id);
-        expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "succeeded", output_asset_id: started.jobId });
+        expect(await r.untilSettled(started.jobId)).toMatchObject({ status: "completed", output_asset_id: started.jobId });
         jobs.push(started.jobId);
       }
       const ownerCookie = await sessionCookieFor(user);
@@ -3067,11 +3199,11 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       await expectMediaError(startRef(r, user, character.id), "REGENERATION_LIMIT");
       expect(await fx.balanceOf(user.id)).toBe(balance);
 
-      // What media_retention_sweep does to an expired file (the job stays succeeded and keeps naming it).
+      // What media_retention_sweep does to an expired file (the job stays completed and keeps naming it).
       const expire = async (assetId: string) =>
         expect((await admin.from("media_assets").update({ status: "deleted" }).eq("id", assetId)).error).toBeNull();
       await expire(jobs[0]);
-      expect(await fx.job(jobs[0])).toMatchObject({ status: "succeeded", output_asset_id: jobs[0] });
+      expect(await fx.job(jobs[0])).toMatchObject({ status: "completed", output_asset_id: jobs[0] });
       // The server and the page (RLS reads) agree: one generation is free again.
       expect(await r.repo.countSubjectJobs("character_reference", character.id, MEDIA_LIMITS.regenerationsPerSubject)).toBe(
         MEDIA_LIMITS.regenerationsPerSubject - 1,
@@ -3082,7 +3214,7 @@ describe.skipIf(!runnable)("media integration (local Supabase + Storage, fake pr
       expect(await fx.ledgerFor(user.id, again.jobId)).toEqual([{ type: "generation", amount: -IMAGE_COST }]);
       // While it runs it counts (with the four kept files): the limit is reached again.
       await expectMediaError(startRef(r, user, character.id), "REGENERATION_LIMIT");
-      expect(await r.untilSettled(again.jobId)).toMatchObject({ status: "succeeded" });
+      expect(await r.untilSettled(again.jobId)).toMatchObject({ status: "completed" });
       await expectMediaError(startRef(r, user, character.id), "REGENERATION_LIMIT");
       expect(await used()).toBe(MEDIA_LIMITS.regenerationsPerSubject);
     });

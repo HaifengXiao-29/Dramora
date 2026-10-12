@@ -36,7 +36,7 @@ export type JobStatusCopy = { tone: "progress" | "failed" | "cancelled"; title: 
 
 /**
  * What the card says about its newest job, or null when there is nothing to
- * say (none yet, or it succeeded — the new image is in the grid). Running
+ * say (none yet, or it completed — the new image is in the grid). Running
  * jobs get no progress figure: there is none to report.
  */
 export function jobStatusCopy(job: CharacterMediaJob | null): JobStatusCopy | null {

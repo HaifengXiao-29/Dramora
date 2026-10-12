@@ -9,10 +9,6 @@ Decision record: `docs/milestones/M11-decision-record.md`.
 
 ## Execution Rules
 
-I am currently working on M9 Production.
-
-For now, treat this as a future implementation specification. Do not interrupt, modify, reset, or interfere with M9. Do not begin implementation until I explicitly authorize Phase 1 after M9 is complete, verified, committed, and pushed to `origin/dev`.
-
 Before implementation, inspect `AGENTS.md`, `PROJECT_SPEC.md`, the milestone roadmap, `docs/PRODUCTION_CHECKLIST.md`, and the existing M5–M9 implementation.
 
 Do not deploy. Do not push to `main`. Work on `dev` only when implementation is authorized.
@@ -141,6 +137,8 @@ Use explicit persisted job states appropriate to the provider, such as:
 * cancelled
 * refund_pending
 * refunded
+
+(Implementation note, 2026-10-11: the success state is named `completed`, matching the repository's other tools — the PO's naming decision, review item R-1. Kling's own `succeeded` appears only in its adapter's status mapping. Refund state is the `credits_refunded` flag on a `failed` or `cancelled` job — see the decision record D-2.)
 
 Define valid state transitions and terminal states. Prevent invalid transitions and duplicate execution.
 
@@ -329,11 +327,25 @@ this authorization overrides `PROJECT_SPEC.md` §49 (MVP scope boundary:
 video editing, music, subtitles, TTS and assembly stay out of scope (M12, not
 authorized). M10 (launch) is not started; Phase 1 was authorized ahead of it.
 
+## Commit and push authorizations
+
+Each commit to `dev` and push to `origin/dev` was made only after the PO's explicit instruction in chat:
+
+| Commit | Content | PO instruction (2026-10-11) |
+|---|---|---|
+| `5e84c1e` | P1.0a docs + P1.1 job engine | "commit and push to origin/dev, then start P1.2" |
+| `b72e2e5` | P1.2 character references | "commit and push to origin/dev, then start P1.3" |
+| `889db71` | P1.3 shots and clips | "commit and push to origin/dev, then start P1.4" |
+| `215c2d5` | P1.4 overview, retention (off), hardening, runbook | "commit P1.4 and push to origin/dev" |
+
+The review-round changes (R-1, R-2, R-3, R-6, R-7, R-12) are not committed or pushed; that needs the PO's approval.
+
 ## Phase plan
 
 | Step | Scope | Status |
 |---|---|---|
-| P1.0 | Spec, decision record, roadmap entry; provider-facts table | Done (2026-10-10) |
+| P1.0a — docs | Spec, decision record, roadmap entry; provider-facts table (no provider calls) | Done (2026-10-10) |
+| P1.0 — paid provider spike | Real Gemini/Kling calls within the approved $50 ceiling (`docs/milestones/M11-paid-acceptance-runbook.md`) | **NOT authorized** — needs the PO's separate explicit approval |
 | P1.1 | Schema, job engine, credits and refunds, spending caps, private storage and delivery, callbacks, sweep integration — **fake providers only, no UI** | Implemented (2026-10-10); tested with fake providers and local Storage; final completion gates and PO review pending |
 | P1.2 | Gemini image adapter; character visual profiles, references, approval UI | Implemented (2026-10-11): Gemini adapter (tested only with a fake `fetch` — no real Gemini call has been made), local-only image simulator, invite-only `media_access`, profiles, references and approval on the story page; tested with fakes, the simulator and the local stack. Browser smoke test, final completion gates and PO review pending; real Gemini calls need the separately approved paid test |
 | P1.3 | Kling image-to-video adapter; shots, first frames, takes, preview and download | Implemented (2026-10-11): Kling 3.0 Omni adapter (tested only with a fake `fetch` and dummy keys — **no real Kling call has been made**; never wired without a key and result hosts, and even then clips only for video testers until the commercial-use terms are confirmed in writing), no same-id resubmit for Kling (EXPIRED + refund instead), shots with revisions, keyframes from approved references, approval, clips, takes, preview and download on the episode page, the refresh kick for local progress, and a local-only video simulator; tested with fakes, the simulators and the local stack. Decisions D-14…D-17 are provisional. Browser smoke test, final completion gates, PO review and the paid Kling spike (decision record §4 item 15) pending |

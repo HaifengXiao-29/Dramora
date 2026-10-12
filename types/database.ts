@@ -534,7 +534,7 @@ isOneToOne: false
                   ]
                 },"ops_media_costs_daily": {
                   Row: {
-                    "actual_usd_micros": number | null,"cancelled": number | null,"credits_charged": number | null,"credits_refunded": number | null,"day": string | null,"estimate_usd_micros": number | null,"failed": number | null,"jobs": number | null,"kind": string | null,"model": string | null,"provider": string | null,"succeeded": number | null
+                    "actual_usd_micros": number | null,"cancelled": number | null,"completed": number | null,"credits_charged": number | null,"credits_refunded": number | null,"day": string | null,"estimate_usd_micros": number | null,"failed": number | null,"jobs": number | null,"kind": string | null,"model": string | null,"provider": string | null
                   }
                   Relationships: [
                     

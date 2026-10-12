@@ -207,7 +207,7 @@ npx supabase migration list                      # every local migration now has
 - [ ] Never run `supabase db reset --linked` or
       `supabase migration down --linked` against production: they reset or
       roll back the linked remote database.
-- [ ] History shows 18 migrations, `20261002213000` … `20261011004206`. In the
+- [ ] History shows 24 migrations, `20261002213000` … `20261011182658`. In the
       SQL editor:
       `select version from supabase_migrations.schema_migrations order by version;`
 - [ ] No CHECK constraint was left `NOT VALID`. `20261009120000_hardening`
@@ -482,7 +482,8 @@ except runs processing at once, which are counted from the runs themselves):
 The database also caps 500 projects and 1,000 stories per user, and 100 kept
 versions per episode. The limiter fails open (`rate_limit.unavailable`):
 credits and the one-run-at-a-time rules still bound what users are charged,
-but not refunded failing runs. Residual exposure (accepted, **PO**, §11):
+but not refunded failing runs. (Media is the exception: its quota fails
+closed, §4.1.) Residual exposure (accepted, **PO**, §11):
 
 - The failure budget is per account: one account can drive about 15
   refunded, provider-billed failing runs per UTC day, a few more at window
@@ -609,6 +610,22 @@ No real Gemini call has been made: the facts below are documented by Google
       waiting for them to cancel, cancel them as in the media kill switch
       (§10), adding `and user_id = '<user uuid>'` (each job is refunded at
       most once, whoever cancels it).
+- [ ] Media limits (decision record D-6; review items R-3 and R-7): per
+      user 2 jobs in progress, 30 starts and 10 counted failures per UTC day
+      (`RATE_LIMITS.media*`); per story 2 jobs in progress, references,
+      keyframes and clips together (`MEDIA_LIMITS.inFlightPerStory`, enforced
+      by the database when a job is claimed — `media_jobs_story_in_flight`,
+      migrations `20261011174719_media_story_in_flight` and
+      `20261011182658_media_story_in_flight_replay` — refused as
+      `STORY_BUSY`, nothing charged; `media.story_busy` at warn). The media
+      quota **fails closed**, unlike the text tools': while
+      `rate_limit_counters` or the job count can't be read, every new media
+      start is refused as `QUOTA_UNAVAILABLE` ("briefly unavailable … You
+      haven't been charged"; `media_quota.unavailable`) — replays of charged
+      starts are still answered. A limiter outage therefore pauses new media
+      starts (not the text tools, not running jobs, refunds or the worker).
+      The shots' refresh kick (`mediaRefreshKicks`) stays fail-open: it
+      starts nothing paid.
 - [ ] **PO** Content policy before inviting real users (decision record D-21,
       §4 item 20): adult AI-designed characters only and scenes with minor
       characters refused (Gemini: 18+ users, not an app directed at minors;
@@ -1055,7 +1072,7 @@ Events worth an alert:
 | `analyzer.*`, `stories.*`, `episodes.*` with `.refund_failed`, `.settle_refund_failed`, `.mark_failed_failed`, `.charge_failed` | Credit settlement problems (the sweep retries refunds). |
 | `analyzer.failed`, `stories.failed`, `episodes.failed` (spikes) | Provider, key or validation problems. |
 | `ops.maintenance` (error), `ops.settle_stalled`, `ops.cron_not_configured`, `ops.maintenance_unavailable`, `ops.maintenance_crashed` | Maintenance sweep failing. |
-| `rate_limit.unavailable` | Limiter failing open. |
+| `rate_limit.unavailable` | Limiter failing open — except with `failClosed: true`: one of the media quota's strict calls. Read it with the media line logged next to it: with `media_quota.unavailable` (`check: "attempts"` or `"failures"`; `limit: "mediaAttempts"` always is this case) new media starts are refused; with `media_quota.record_failure_failed` (`limit: "mediaFailures"`, logged when a failed job is counted) nothing is refused — only that failure's count toward the user's daily budget was lost. |
 | `ai.config_invalid`, `config.anthropic_env_overrides` | AI configuration problems. |
 | `auth.signup_failed` / `auth.password_reset_request_failed` with code `over_email_send_rate_limit` (more than a trickle) | Supabase's email budget is likely used up: users are told to check their email but get none (§2.3). |
 | `auth.signup_failed` at error level (`shown: false`), any code | A sign-up error that depends on the address (email budget, a mailer that fails or rejects the recipient, an outage) was answered like a sent confirmation: users get no email. |
@@ -1067,6 +1084,7 @@ Events worth an alert:
 | `media.worker_failed`, `media.worker_crashed`, `media.worker_unavailable`, `media.claim_failed`, `media.job_crashed`, `ops.cron_not_configured` with `job: "media"` | The media worker can't run (database, service role, configuration). |
 | `media.refund_failed`, `media.settle_refund_failed`, `media.mark_failed_failed`, `media.mark_refunded_failed`, `media.charge_failed`, `media.settle_failed`, `media.settle_lookup_failed` | Media credit settlement problems (the sweep retries refunds). |
 | `media.spend_check_failed`, `media.spend_refused` (spikes), `media.spend_finalize_failed`, `media.spend_release_failed`, `media.config_invalid` | Spending caps unavailable (fails closed: every start refused), reached, or misconfigured. |
+| `media_quota.unavailable` (error), `media_quota.refused` with `reason: "QUOTA_UNAVAILABLE"`, `media_quota.record_failure_failed` | The media quota can't count the user's jobs in progress or reach the limiter (`check`: `in_flight`, `failures` or `attempts`): it fails closed — every new media start is refused, nothing charged — until the database or `rate_limit_counters` is back. `record_failure_failed` (with `rate_limit.unavailable` `limit: "mediaFailures"`, `failClosed: true` when the limiter was down) refuses nothing: a failed job's count toward the failure budget was lost (logged only). |
 | `media.task_store_failed`, `media.submit_ambiguous`, `media.reconciling`, `media.resubmit`, `media.resubmit_unsupported`, `media.lookup_failed`, `media.expired` | Unknown provider outcomes being reconciled by job id; `media.expired` means a clip was refunded without a terminal answer from the provider: `reason: "horizon"` after the 24 h horizon, or `reason: "absent_no_resubmit"` right after `media.resubmit_unsupported` — the two-miss case of a provider that is never resubmitted (Kling), minutes after an ambiguous submit, while its task may still be running and billing (its estimate keeps counting; compare with the provider's usage page). Either way a late result is still delivered free — `media.late_delivered` — but only when a verified provider callback names the job: expired jobs aren't polled, so without a configured callback secret, or with a lost callback, a late result is never delivered. |
 | `media.failed`, `media.provider_error`, `media.provider_crashed`, `media.output_invalid`, `media.result_url_refused`, `media.save_failed`, `media.interrupted` (spikes) | Provider refusals or outages, invalid files, results from off-list hosts, storage write failures. |
 | `media.asset_file_missing`, `media.asset_unservable`, `media.asset_stream_failed`, `media.asset_lookup_failed`, `media.tombstones_remove_failed`, `media.tombstones_lookup_failed`, `media.orphan_remove_failed`, `media.orphan_tombstone_failed`, `ops.media_tombstones_failed` | Delivery or Storage inconsistencies (a ready asset without its file, Storage unavailable, files of deleted assets not cleaned up yet — tombstones are retried every worker tick and every maintenance run; `media.orphan_tombstone_failed` means a file without an asset row may be left behind). |
@@ -1108,7 +1126,7 @@ select * from ops_media_job_costs where created_at > now() - interval '1 day' or
   select job_id, status, price_credits, credits_charged, credits_refunded, refund_recorded
     from ops_media_job_costs
    where credits_charged not in (0, price_credits) or credits_refunded not in (0, credits_charged)
-      or (status = 'succeeded' and (credits_charged <> price_credits or credits_refunded <> 0))
+      or (status = 'completed' and (credits_charged <> price_credits or credits_refunded <> 0))
       or (status not in ('failed', 'cancelled') and credits_refunded <> 0)
       or (refund_recorded and credits_refunded <> credits_charged);
   ```
@@ -1250,6 +1268,11 @@ Database:
 | `20261010213900_media_engine_fixes` | Replaces `media_claim_jobs()` (queued clips of a provider that isn't wired in are leased, for the worker to settle) and the media asset guard (results only for active or expired jobs; the insert locks the job row); new trigger drops a refunded job's stored result (marked deleted, tombstoned) | No (function bodies and one trigger; no table or row changes). |
 | `20261011004206_media_access` | New server-only `media_access` table (RLS on, no policies, `service_role` grants only; rows deleted with their account) | No. Empty after the migration: nobody has media until an operator grants access (§4.1). |
 | `20261011120806_media_video` | Adds `media_access.video_tester` (`not null default false`) and `media_shots.revision` (`not null default 1`, owner-readable); re-creates the shots guard (`create or replace`) with the revision rule | No (columns with defaults; existing users aren't video testers, existing shots are at revision 1). Code from before it ignores both columns; code after it needs them (a start reads the revision), so apply it before deploying P1.3. |
+| `20261011152629_media_retention` | New `media_retention_sweep()` (service role only), a partial index on ready `media_assets` (`media_assets_retention_idx`) and the `ops_media_job_costs` view (service role, select only) | No (no table, column or row changes; nothing runs on its own). The index is built without `CONCURRENTLY` (a brief write lock on `media_assets`). The app calls the sweep only when `MEDIA_RETENTION_UNAPPROVED_DAYS` / `MEDIA_RETENTION_APPROVED_DAYS` are set (off by default), so apply it before setting either. |
+| `20261011162753_media_spend_extend` | New `media_extend_spend()` (service role only): an image job's next provider call is made only if the spending caps still allow one more estimate | No (one function; no table, column or row changes). The P1.4 worker calls it before every image retry and, on any error — the function missing included — refunds the job instead of calling (`media.retry_spend_failed`), so apply it before deploying P1.4 or image retries stop. |
+| `20261011173042_media_job_completed` | Renames the job success status `succeeded` → `completed` (review item R-1): drops and re-adds the three `media_jobs` CHECKs that spell it (`media_jobs_status_check`, `media_jobs_succeeded_no_error` → `media_jobs_completed_no_error`, `media_jobs_output_on_success`); replaces `media_jobs_guard()` (`create or replace`); drops and re-creates `ops_media_costs_daily` with its `succeeded` column renamed `completed` (same position, `security_invoker`, comment and grants); renames existing rows `succeeded` → `completed`, with the `media_jobs_guard` and `media_jobs_set_updated_at` triggers disabled for that one UPDATE only (the rows keep `updated_at` and every other column) | No: every `succeeded` row meets the new checks (a row the UPDATE missed would fail the migration instead of staying behind). It holds an ACCESS EXCLUSIVE lock on `media_jobs` until the migration's transaction ends: media reads and writes wait meanwhile (short on small tables). **Not compatible in either direction:** code from before it writes `succeeded`, which the new guard and checks refuse (P0001, hint `media_job_transition`) — every finishing job would fail its save (`SAVE_FAILED`) and be refunded after the provider had already charged — and code after it writes `completed`, which the old checks refuse. Deploy it together with the code that writes `completed`: if media is on, turn it off (`MEDIA_ENABLED=false`, §10) for the push and the deploy so no job finishes in between, then back on. Never roll the app back to code from before it. SQL that reads `ops_media_costs_daily.succeeded` must read `completed`. |
+| `20261011174719_media_story_in_flight` | New BEFORE INSERT trigger `media_jobs_story_in_flight` (and its function, not callable through the API): a claim is refused (P0001, hint `media_story_in_flight`) when its story already has 2 jobs in progress; replays of a request id skip the count | No (no table, column or row changes; existing jobs are untouched — it only counts them for new claims). Code from before it answers such a refusal as `START_FAILED` (nothing claimed or charged); the code with it says `STORY_BUSY`. |
+| `20261011182658_media_story_in_flight_replay` | Replaces `media_jobs_story_in_flight()` (`create or replace`: same trigger, limit and refusal): the replay check locks the job it finds (`FOR KEY SHARE`), so a request id reused on a full story while the claim that had it is being deleted is counted (and refused) instead of slipping in uncounted | No (function body only; no table, column or row changes). A replay of a live claim now holds off that claim's delete until the replay's statement ends; the worker's status and lease updates never wait for it. Code from before or after it is unaffected. |
 
 None of them should fail on a database built from the earlier migrations; they
 would only fail if objects with the same names had been created by hand. Run

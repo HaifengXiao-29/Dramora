@@ -482,8 +482,8 @@ describe("project Media tab labels", () => {
     expect(labels.characterJobOverview(characterJob("queued", sent), false)?.cancellable).toBe(false);
     // Nothing to say for none or a success.
     expect(labels.characterJobOverview(null, false)).toBeNull();
-    expect(labels.characterJobOverview(characterJob("succeeded"), false)).toBeNull();
-    expect(labels.shotJobOverview(shotJob("video_clip", "succeeded"), "video_clip", false)).toBeNull();
+    expect(labels.characterJobOverview(characterJob("completed"), false)).toBeNull();
+    expect(labels.shotJobOverview(shotJob("video_clip", "completed"), "video_clip", false)).toBeNull();
   });
 
   it("reuses the story and episode pages' status titles", () => {

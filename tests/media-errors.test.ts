@@ -30,6 +30,7 @@ describe("MEDIA_ERROR_MESSAGES", () => {
     expect(MEDIA_ERROR_MESSAGES.TOO_MANY_CHARACTERS).toContain(String(MEDIA_LIMITS.maxCharactersPerShot));
     expect(MEDIA_ERROR_MESSAGES.SHOT_LIMIT).toContain(String(MEDIA_LIMITS.shotsPerVersion));
     expect(MEDIA_ERROR_MESSAGES.REGENERATION_LIMIT).toContain(String(MEDIA_LIMITS.regenerationsPerSubject));
+    expect(MEDIA_ERROR_MESSAGES.STORY_BUSY).toContain(`${MEDIA_LIMITS.inFlightPerStory} image or video generations in progress`);
   });
 
   it("tells users that refusals before a charge cost nothing", () => {
@@ -44,8 +45,24 @@ describe("MEDIA_ERROR_MESSAGES", () => {
       "START_FAILED",
       "RUNNING_LIMIT",
       "ATTEMPT_LIMIT",
+      "STORY_BUSY",
+      "QUOTA_UNAVAILABLE",
     ] as const) {
       expect(MEDIA_ERROR_MESSAGES[code], code).toMatch(/You haven't been charged\./);
+    }
+  });
+
+  it("has the per-story limit and the fail-closed quota refusals (R-3, R-7)", () => {
+    expect(MEDIA_ERROR_MESSAGES.STORY_BUSY).toBe(
+      "This story already has 2 image or video generations in progress. Wait for one to finish, then try again. You haven't been charged.",
+    );
+    expect(MEDIA_ERROR_MESSAGES.QUOTA_UNAVAILABLE).toBe(
+      "Image and video generation is briefly unavailable. You haven't been charged. Please try again in a minute.",
+    );
+    for (const code of ["STORY_BUSY", "QUOTA_UNAVAILABLE"] as const) {
+      const error = new MediaError(code);
+      expect(error.code).toBe(code);
+      expect(error.message).toBe(MEDIA_ERROR_MESSAGES[code]);
     }
   });
 

@@ -15,8 +15,10 @@ D-13 amendment for the profile form); amended by the P1.4 review
 (2026-10-11, provisional likewise): D-4, D-5 (the caps checked before
 every image retry), D-11 (an answer without an image is a refusal), D-12,
 D-18 (the regeneration limit counts kept files; the cutoff margin), D-19,
-and new D-21 (the content rule in the media prompts). Scope:
-`docs/milestones/M11-media-phase-1.md`.
+and new D-21 (the content rule in the media prompts); amended by review
+items R-3 and R-7 (2026-10-11): D-5 and D-6 (at most 2 jobs in progress per
+story, counted by the database at the claim; the media quota fails closed).
+Scope: `docs/milestones/M11-media-phase-1.md`.
 Every provider fact below is **unverified until confirmed by documentation or a
 controlled test** (safeguard 2); the facts tables record the source, the date it
 was read, and its status. No real provider call has been made: every Gemini
@@ -101,7 +103,7 @@ and Kling fact is documented only, until the separately approved paid tests
   frames — plus a silent AAC-LC 48 kHz mono track when sound is on (`h264.ts`,
   `mp4.ts`). It is stateless: the task id carries the job id, submit time,
   length, sound and prompt hash; a task reports "processing" for 4 s, then
-  succeeds with a `simulated:` result URL that only its own `downloadResult`
+  `completed` with a `simulated:` result URL that only its own `downloadResult`
   serves (the worker never fetches it; every https result still goes through
   the host allow-list, D-14). A lookup by job id finds nothing, so a lost
   submit answer is resubmitted with the same id (`supportsSameIdResubmit:
@@ -122,11 +124,20 @@ and Kling fact is documented only, until the separately approved paid tests
 - One `media_jobs` row per provider call: **one job = one provider task = one
   credit charge** (`media_job:{jobId}`). A voluntary regeneration is a new job.
 - Status: `claimed` (not runnable, not yet charged) → `queued` → `running` →
-  `provider_processing` → `succeeded` | `failed` | `cancelled`, plus
-  `reconciling` (unknown provider outcome). Refund state is the existing
-  `credits_refunded` flag: failed/cancelled + false = "refund pending",
-  + true = "refunded". A guard trigger allows only legal transitions; terminal
-  rows are frozen except the refund flag.
+  `provider_processing` → `completed` | `failed` | `cancelled`, plus
+  `reconciling` (unknown provider outcome). The success status is
+  `completed`, the repository's naming (as `drama_analyses`, `story_versions`
+  and `episode_versions`; PO 2026-10-10, review item R-1): the first media
+  migrations spelled it `succeeded`, renamed — constraints, guard trigger,
+  `ops_media_costs_daily`'s column and existing rows — by
+  `20261011173042_media_job_completed.sql`. A provider's own success status
+  (Kling's `succeeded`) is mapped to `completed` in its adapter only
+  (`lib/media/providers/kling.ts`); the provider interface, the worker, its
+  logs (`media.completed`) and summary, the pages and the ops views all say
+  `completed`. Refund state is the existing `credits_refunded` flag:
+  failed/cancelled + false = "refund pending", + true = "refunded". A guard
+  trigger allows only legal transitions; terminal rows are frozen except the
+  refund flag.
 - Worker: `GET /api/cron/media` (`CRON_SECRET`), every minute on Vercel Cron
   (production only, best effort), plus an `after()` kick after a start and
   after a verified callback. Jobs are leased with `FOR UPDATE SKIP LOCKED`
@@ -141,7 +152,7 @@ and Kling fact is documented only, until the separately approved paid tests
   worker run only if its worst case fits before the run's deadline (280 s); the
   lease is renewed before a result download; uploads and signed-URL calls have
   timeouts.
-- `succeeded` requires the job's own `ready` asset (database guard). A result
+- `completed` requires the job's own `ready` asset (database guard). A result
   stored for a job that ended failed/cancelled (except EXPIRED) is marked
   deleted and tombstoned automatically.
 - Callbacks (`POST /api/media/callback/[provider]`, outside the proxy): bounded
@@ -230,11 +241,71 @@ and Kling fact is documented only, until the separately approved paid tests
   bound recorded spend except a call's actual cost above its estimate (at
   most the calls in flight).
 - Defaults [PO]: global $20/day and $200/month; per user $8/day and $40/month.
+- **Review item R-7 (2026-10-11):** the caps stay the only bound on dollars,
+  but they are no longer the only check that fails closed — the media quota
+  does too (D-6). Both are refused before anything is charged: a cap RPC
+  error after the claim (the claim undone; `tests/integration` "the cap
+  check itself fails"), a quota error before or right after it.
 
 ### D-6 Quota (D2)
-- A separate media instance of the shared `createAIQuota` (`lib/media/quota.ts`):
-  `mediaInFlight` 2 per user, `mediaAttempts` 30/day, `mediaFailures` 10/day.
-  Media does not share the text tools' in-flight/attempt/failure budgets.
+- A media quota of its own (`lib/media/quota.ts`, `createMediaQuota` /
+  `getMediaQuota()`): the shared quota's steps — `admit()` before the claim
+  (replays never get there), `confirm()` right after it with the job's row
+  counted (the claim undone over the limit), `recordFailure()` for the
+  shared `COUNTED_FAILURES` and content-rejected saves — over
+  `mediaInFlight` 2 per user (counted from `media_jobs`, `claimed` …
+  `reconciling`), `mediaAttempts` 30/day, `mediaFailures` 10/day. Media does
+  not share the text tools' in-flight/attempt/failure budgets, and has no
+  free edits.
+- **Fails closed (review item R-7, 2026-10-11; the handoff §5.5: cost and
+  quota checks fail closed).** Until R-7 it was an instance of the shared
+  `createAIQuota` and failed open like the text tools' — the in-flight count
+  included — with the spend caps (D-5) as the only fail-closed bound. Now an
+  error counting the user's jobs in progress, an error from the limiter, or
+  an answer that isn't one refuses the start as `QUOTA_UNAVAILABLE` ("briefly
+  unavailable … You haven't been charged") — in `admit()` before anything is
+  claimed (no attempt is counted when an earlier check fails), and in
+  `confirm()` (the claim undone) — so nothing is charged and no
+  provider is called. The limiter's fail-closed variants are additive
+  (`consumeRateLimitStrict` / `isRateLimitedStrict` in `lib/rate-limit`:
+  they throw `RateLimitUnavailableError` and log `rate_limit.unavailable`
+  with `failClosed: true`) and only the media quota uses them; the text
+  tools' `createAIQuota` (`lib/ai/paid-operation.ts`) and `consumeRateLimit`
+  / `isRateLimited` are unchanged and still fail open. `recordFailure()`
+  errors are only logged (`media_quota.record_failure_failed`: the job is
+  already settled). Logs: `media_quota.unavailable` (error, `check`
+  `in_flight` / `failures` / `attempts`) and `media_quota.refused` (warn).
+  Trade-off: while `rate_limit_counters` or the job count is unavailable,
+  new media starts pause (replays, running jobs, refunds and the text tools
+  don't). The refresh kick (`mediaRefreshKicks`, D-17) stays fail-open on
+  purpose: it starts nothing paid and leases make extra worker runs harmless.
+- **Per story (review item R-3; the PO's limit, 2026-10-10):** at most
+  `MEDIA_LIMITS.inFlightPerStory` = 2 jobs in progress per story — its
+  character references, keyframes and clips together, the same statuses as
+  the per-user count. Counted from `media_jobs` in the same statement that
+  claims the job, not by the rate limiter: the `media_jobs_story_in_flight`
+  BEFORE INSERT trigger (`20261011174719_media_story_in_flight.sql`) takes a
+  transaction-level advisory lock keyed by the story (the per-user row caps'
+  pattern, `20261009120000_hardening.sql`), so concurrent claims for one
+  story serialize, and refuses the insert (P0001, hint
+  `media_story_in_flight`) at the limit. A retried request id skips the
+  count (it reaches the unique key: replays are never refused) — after
+  locking the job it found `FOR KEY SHARE`
+  (`20261011182658_media_story_in_flight_replay.sql`, review of R-3): a claim
+  being deleted at that moment is waited for and, once gone, the start is
+  counted like any other, so a request id reused on a full story can't slip
+  in uncounted; a subject of another user isn't counted for (the deferred
+  owner keys refuse it).
+  `claimJob` maps the hint to `STORY_BUSY`; the service answers a twin
+  claimed meanwhile with its job, else refuses `STORY_BUSY` — nothing
+  claimed, reserved or charged (the start used one daily attempt in
+  `admit()`, like any start that reaches the claim). `tests/media-config.test.ts`
+  pins the SQL constant to the config. With the per-user limit also at 2
+  (and all of a story's jobs its owner's), a story reaches its limit before
+  its user only in a burst of concurrent starts — the database then refuses
+  the third claim as `STORY_BUSY` where `confirm()` would have undone it as
+  `RUNNING_LIMIT`; the per-story limit matters on its own once the per-user
+  limit is raised.
 
 ### D-7 Storage and delivery (D1)
 - One private bucket created by a migration that runs only when
@@ -250,6 +321,17 @@ and Kling fact is documented only, until the separately approved paid tests
   9:16 size list, MP4 duration ±1 s and audio track when required) and written
   to their final path only after validation; deletions leave tombstones the
   worker drains.
+- **Review item R-8 (2026-10-11), video takes through our origin:** every
+  preview, seek and download of an MP4 runs through a Vercel Function, so it
+  counts toward function duration (the asset route sets no `maxDuration`, so
+  the platform default applies — 300 s on Vercel per the 2026-10-10 research;
+  a slow client on a large file holds the function open) and toward
+  Vercel data transfer, on top of Supabase egress. Real Kling clip sizes are
+  NOT DOCUMENTED (simulated clips are about 0.36 MB); the paid test records
+  them. If sizes or traffic make this costly, the alternative is a short-lived
+  signed redirect to Supabase Storage, which needs the Supabase origin added to
+  the CSP `media-src` (a PO decision; the browser would then see the signed
+  URL). No change until the paid test measures it.
 
 ### D-8 Characters without a second source of truth
 - `media_characters` holds only the new visual layer (appearance, wardrobe,
@@ -395,8 +477,9 @@ and Kling fact is documented only, until the separately approved paid tests
   read, logged or thrown: only HTTP statuses, integer codes, request ids and
   documented task statuses reach a log line (`media.provider_call`).
 - A lookup returns "no task" only for an empty `data` list; anything unclear
-  throws, so it never counts as a miss. `succeeded` takes the first video
-  output's https `url` (never `watermark_url`; the worker measures the file);
+  throws, so it never counts as a miss. Kling's `succeeded` → our
+  `completed` with the first video output's https `url` (never
+  `watermark_url`; the worker measures the file);
   `failed` → `PROVIDER_FAILED` (no failure code is documented, so content
   refusals are recognised only at submit); the legacy `succeed` or any other
   status keeps polling.
@@ -485,7 +568,8 @@ and Kling fact is documented only, until the separately approved paid tests
   media is enabled and the user has a job the worker works on (queued,
   running, at the provider or reconciling — not `claimed`), at most
   `RATE_LIMITS.mediaRefreshKicks` (4 per 60 s, user subject) times. The
-  limiter failing open is acceptable (leases make extra runs harmless). It
+  limiter failing open is acceptable (leases make extra runs harmless; it
+  stays fail-open after R-7, unlike the media quota, D-6). It
   changes nothing itself and never throws. Production keeps the per-minute
   cron; the story page's reference polling doesn't kick the worker.
 
@@ -536,7 +620,7 @@ and Kling fact is documented only, until the separately approved paid tests
   generated again: it can't be deleted (its jobs refer to it) or re-created
   under the same name, and every shot of that character could never get a
   keyframe. Now a deleted file frees one generation. Without retention
-  nothing changes (a succeeded job keeps its ready file), except that a late
+  nothing changes (a completed job keeps its ready file), except that a late
   clip delivered free after EXPIRED counts too (it is a file the user has).
 
 ### D-19 Cost reconciliation and the paid acceptance runbook (P1.4)

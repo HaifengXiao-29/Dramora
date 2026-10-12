@@ -101,10 +101,10 @@ export const ENDED_JOBS_SCAN = 100;
 const ACTIVE_STATUSES = ["claimed", "queued", "running", "provider_processing", "reconciling"] as const;
 /**
  * Jobs read for the newest job and the regeneration limit: an active one
- * counts; a succeeded one only through its ready file (lib/media/repository.ts
+ * counts; a completed one only through its ready file (lib/media/repository.ts
  * countSubjectJobs).
  */
-const COUNTED_STATUSES = [...ACTIVE_STATUSES, "succeeded"] as const;
+const COUNTED_STATUSES = [...ACTIVE_STATUSES, "completed"] as const;
 const ENDED_STATUSES = ["failed", "cancelled"] as const;
 const IMAGE_MIMES: ReadonlySet<string> = new Set(["image/png", "image/jpeg"]);
 
@@ -792,7 +792,7 @@ export const PROJECT_MEDIA_STORIES = 10;
 export const PROJECT_MEDIA_CHARACTERS = 100;
 /** Shots the overview reads, all its stories together (the newest). */
 export const PROJECT_MEDIA_SHOTS = 100;
-/** Finished jobs (succeeded, failed, cancelled) read per subject type to find each subject's newest one. */
+/** Finished jobs (completed, failed, cancelled) read per subject type to find each subject's newest one. */
 export const PROJECT_MEDIA_JOB_SCAN = 300;
 
 const projectIdSchema = z.guid();
@@ -802,7 +802,7 @@ const OVERVIEW_STORY_COLUMNS = "id, title, created_at" as const;
 const OVERVIEW_CHARACTER_COLUMNS = "id, story_id, display_name, approved_asset_id, created_at" as const;
 const OVERVIEW_EPISODE_COLUMNS = "id, story_id, episode_number, current_version_id" as const;
 const OVERVIEW_VERSION_COLUMNS = "id, episode_id, version_number" as const;
-const FINISHED_STATUSES = ["succeeded", "failed", "cancelled"] as const;
+const FINISHED_STATUSES = ["completed", "failed", "cancelled"] as const;
 
 type OverviewStoryRow = { id: string; title: string; created_at: string };
 type OverviewCharacterRow = { id: string; story_id: string; display_name: string; approved_asset_id: string | null; created_at: string };

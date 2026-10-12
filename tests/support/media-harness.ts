@@ -81,6 +81,8 @@ export function createMediaHarness(
     videoTesters?: string[];
     /** Whether the video provider's commercial-use terms are confirmed (videoTermsConfirmed); default false. */
     videoTermsConfirmed?: boolean;
+    /** The per-user in-flight limit of the quota; default RATE_LIMITS.mediaInFlight (e.g. room for the per-story limit). */
+    maxRunning?: number;
   } = {},
 ) {
   const clock = new FakeClock();
@@ -95,7 +97,7 @@ export function createMediaHarness(
   const video = new FakeVideoProvider();
   const storage = new FakeMediaStorage(clock);
   const counters = new FakeMediaCounters();
-  const quota = createMediaQuota({ repo, counters });
+  const quota = createMediaQuota({ repo, counters, maxRunning: options.maxRunning });
   const providers = fakeMediaProviders({ image, video });
   const config: { current: MediaConfig } = {
     current: {

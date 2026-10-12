@@ -609,7 +609,7 @@ describe("createSimulatedVideoProvider", () => {
     await expect(reloaded.status(taskId, signal())).resolves.toEqual({ state: "processing" });
     now += 1;
     await expect(reloaded.status(taskId, signal())).resolves.toEqual({
-      state: "succeeded",
+      state: "completed",
       resultUrl: `${SIMULATED_RESULT_SCHEME}${taskId}`,
       usage: { costUsdMicros: 0 },
     });
@@ -626,7 +626,7 @@ describe("createSimulatedVideoProvider", () => {
       await expect(video.downloadResult!(`${SIMULATED_RESULT_SCHEME}${taskId}`, signal())).rejects.toMatchObject({ code: "UNAVAILABLE" });
       now += SIMULATED_VIDEO_RENDER_MS;
       const status = await video.status(taskId, signal());
-      if (status.state !== "succeeded") throw new Error("expected succeeded");
+      if (status.state !== "completed") throw new Error("expected completed");
       const bytes = await video.downloadResult!(status.resultUrl, signal());
       expect(validateVideo(bytes, { maxBytes: MEDIA_LIMITS.maxClipBytes, expectedDurationMs: durationSeconds * 1000, toleranceMs: 0, requireAudio: audio === "native" })).toMatchObject({
         durationMs: durationSeconds * 1000,

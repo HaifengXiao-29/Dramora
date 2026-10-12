@@ -15,6 +15,13 @@ import { createAdminClient } from "@/lib/supabase/admin";
  * - Fails OPEN: if the database can't be reached the request is allowed and
  *   the failure is logged — a limiter outage must not lock users out (the
  *   paid paths are still bounded by credits and the one-run-at-a-time rules).
+ * - consumeRateLimitStrict / isRateLimitedStrict are the fail-CLOSED variants
+ *   for a caller that must refuse when the limit can't be checked (the media
+ *   quota, lib/media/quota.ts — review item R-7): the same counters and log
+ *   lines (rate_limit.unavailable with failClosed: true), but an unreachable
+ *   limiter or an answer that isn't one throws RateLimitUnavailableError
+ *   instead of allowing the request. consumeRateLimit and isRateLimited stay
+ *   fail-open; every other caller uses them.
  */
 
 const SUBJECT_PREFIX: Record<string, string> = { user: "u:", client: "c:", email: "e:" };
@@ -80,6 +87,71 @@ export async function isRateLimited(name: RateLimitName, subject: string): Promi
     logger.error("rate_limit.unavailable", { limit: name, error });
     return false;
   }
+}
+
+/** A strict limiter check couldn't be answered (the caller refuses: fail closed). */
+export class RateLimitUnavailableError extends Error {
+  readonly limit: RateLimitName;
+
+  constructor(limit: RateLimitName, options?: { cause?: unknown }) {
+    super(`rate limit ${limit} unavailable`, options);
+    this.name = "RateLimitUnavailableError";
+    this.limit = limit;
+  }
+}
+
+function unavailable(name: RateLimitName, fields: { error?: unknown; reason?: string }): RateLimitUnavailableError {
+  logger.error("rate_limit.unavailable", { limit: name, failClosed: true, ...fields });
+  return new RateLimitUnavailableError(name, fields.error === undefined ? undefined : { cause: fields.error });
+}
+
+/**
+ * consumeRateLimit, failing CLOSED: true = counted, false = the limit is used
+ * up (nothing counted); throws RateLimitUnavailableError when the limiter
+ * can't be reached or answers anything but a boolean.
+ */
+export async function consumeRateLimitStrict(name: RateLimitName, subject: string, cost = 1): Promise<boolean> {
+  const { limit, windowSeconds } = RATE_LIMITS[name];
+  let data: unknown;
+  try {
+    const answer = await createAdminClient().rpc("consume_rate_limit", {
+      p_bucket: bucketName(name),
+      p_subject: subject,
+      p_limit: limit,
+      p_window_seconds: windowSeconds,
+      p_cost: cost,
+    });
+    if (answer.error) throw answer.error;
+    data = answer.data;
+  } catch (error) {
+    throw unavailable(name, { error });
+  }
+  if (typeof data !== "boolean") throw unavailable(name, { reason: "invalid_answer" });
+  if (!data) logger.warn("rate_limit.exceeded", { limit: name });
+  return data;
+}
+
+/**
+ * isRateLimited, failing CLOSED: whether the window's uses reached the limit;
+ * throws RateLimitUnavailableError when the limiter can't be reached or
+ * answers anything but a non-negative whole number.
+ */
+export async function isRateLimitedStrict(name: RateLimitName, subject: string): Promise<boolean> {
+  const { limit, windowSeconds } = RATE_LIMITS[name];
+  let data: unknown;
+  try {
+    const answer = await createAdminClient().rpc("rate_limit_used", {
+      p_bucket: bucketName(name),
+      p_subject: subject,
+      p_window_seconds: windowSeconds,
+    });
+    if (answer.error) throw answer.error;
+    data = answer.data;
+  } catch (error) {
+    throw unavailable(name, { error });
+  }
+  if (typeof data !== "number" || !Number.isSafeInteger(data) || data < 0) throw unavailable(name, { reason: "invalid_answer" });
+  return data >= limit;
 }
 
 /** Deletes old windows; returns how many rows went. For the maintenance sweep. */

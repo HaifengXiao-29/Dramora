@@ -312,7 +312,7 @@ describe("listStoryCharacterMedia", () => {
   it("scopes every query to the session's user and the story, and never serves a memoized read", async () => {
     const queries = signIn({
       media_characters: [profile(MARA, "Mara"), profile(JONAH, "Jonah", { user_id: OTHER_USER })],
-      media_jobs: [job(MARA, "succeeded", 1), job(JONAH, "queued", 2, { user_id: OTHER_USER })],
+      media_jobs: [job(MARA, "completed", 1), job(JONAH, "queued", 2, { user_id: OTHER_USER })],
       media_assets: [asset(MARA, 2), asset(MARA, 3, { user_id: OTHER_USER })],
     });
     const media = await listStoryCharacterMedia(STORY);
@@ -342,11 +342,11 @@ describe("listStoryCharacterMedia", () => {
   });
 
   it("maps each profile with its ready images (newest first), newest job and counted generations", async () => {
-    const first = job(MARA, "succeeded", 1);
-    const third = job(MARA, "succeeded", 3);
+    const first = job(MARA, "completed", 1);
+    const third = job(MARA, "completed", 3);
     const cancelled = job(MARA, "cancelled", 4);
-    // Succeeded, but retention deleted its file: no longer counted (P1.4 review).
-    const expired = job(MARA, "succeeded", 0);
+    // Completed, but retention deleted its file: no longer counted (P1.4 review).
+    const expired = job(MARA, "completed", 0);
     signIn({
       media_characters: [
         profile(JONAH, "Jonah", { created_at: at(5), profile_revision: 1, appearance: "" }),
@@ -402,8 +402,8 @@ describe("listStoryCharacterMedia", () => {
       height: 1376,
       createdAt: at(3),
     });
-    // The running job is the newest; running and succeeded with a ready file count — failed, cancelled and a
-    // succeeded job whose file was deleted don't.
+    // The running job is the newest; running and completed with a ready file count — failed, cancelled and a
+    // completed job whose file was deleted don't.
     expect(mara.latestJob).toMatchObject({ characterId: MARA, status: "running", createdAt: at(6) });
     expect(mara.generationsUsed).toBe(3);
     expect(JSON.stringify(mara.latestJob)).not.toMatch(/secret prompt|gemini|request/);
@@ -415,11 +415,11 @@ describe("listStoryCharacterMedia", () => {
 
   it("finds a character's newest failed job even when other characters' failures fill the scan", async () => {
     const floods = Array.from({ length: ENDED_JOBS_SCAN }, (_, index) => job(MARA, "failed", 30 + (index % 20)));
-    const succeeded = job(JONAH, "succeeded", 1);
+    const completed = job(JONAH, "completed", 1);
     const queries = signIn({
       media_characters: [profile(MARA, "Mara"), profile(JONAH, "Jonah")],
-      media_jobs: [...floods, succeeded, job(JONAH, "failed", 2)],
-      media_assets: [asset(JONAH, 1, { job_id: succeeded.id })],
+      media_jobs: [...floods, completed, job(JONAH, "failed", 2)],
+      media_assets: [asset(JONAH, 1, { job_id: completed.id })],
     });
     const media = await listStoryCharacterMedia(STORY);
 
@@ -541,7 +541,7 @@ describe("listVersionShots", () => {
     const queries = signIn({
       media_shots: [shot(SHOT_A, 1, 0)],
       media_shot_characters: [{ shot_id: SHOT_A, character_id: MARA, user_id: USER }],
-      media_jobs: [shotJob(SHOT_A, "keyframe", "failed", 1), shotJob(SHOT_A, "video_clip", "succeeded", 2)],
+      media_jobs: [shotJob(SHOT_A, "keyframe", "failed", 1), shotJob(SHOT_A, "video_clip", "completed", 2)],
       media_assets: [shotAsset(SHOT_A, "keyframe", 1), shotAsset(SHOT_A, "video_clip", 2)],
     });
     const media = await listVersionShots(VERSION);
@@ -584,11 +584,11 @@ describe("listVersionShots", () => {
   });
 
   it("maps each shot with its characters, keyframes, takes, newest job per kind and counted generations", async () => {
-    const keyframe1 = shotJob(SHOT_B, "keyframe", "succeeded", 1);
-    const keyframe3 = shotJob(SHOT_B, "keyframe", "succeeded", 3);
-    const clip4 = shotJob(SHOT_B, "video_clip", "succeeded", 4);
-    // Succeeded, but retention deleted its file: no longer counted (P1.4 review).
-    const expiredClip = shotJob(SHOT_B, "video_clip", "succeeded", 0);
+    const keyframe1 = shotJob(SHOT_B, "keyframe", "completed", 1);
+    const keyframe3 = shotJob(SHOT_B, "keyframe", "completed", 3);
+    const clip4 = shotJob(SHOT_B, "video_clip", "completed", 4);
+    // Completed, but retention deleted its file: no longer counted (P1.4 review).
+    const expiredClip = shotJob(SHOT_B, "video_clip", "completed", 0);
     signIn({
       media_shots: [
         shot(SHOT_C, 2, 0),
@@ -670,9 +670,9 @@ describe("listVersionShots", () => {
         createdAt: at(4),
       },
     ]);
-    expect(b.keyframeJob).toMatchObject({ kind: "keyframe", status: "succeeded", createdAt: at(3), shotId: SHOT_B });
+    expect(b.keyframeJob).toMatchObject({ kind: "keyframe", status: "completed", createdAt: at(3), shotId: SHOT_B });
     expect(b.clipJob).toMatchObject({ kind: "video_clip", status: "provider_processing", submittedAt: at(6) });
-    // Active jobs and succeeded ones with a ready file count; failed, cancelled and a succeeded job whose file was
+    // Active jobs and completed ones with a ready file count; failed, cancelled and a completed job whose file was
     // deleted don't.
     expect(b.keyframesUsed).toBe(2);
     expect(b.clipsUsed).toBe(2);
@@ -686,8 +686,8 @@ describe("listVersionShots", () => {
 
   it("finds a shot's newest failed job even when other shots' failures fill the scan, looking up only what it missed", async () => {
     const floods = Array.from({ length: SHOT_ENDED_JOBS_SCAN }, (_, index) => shotJob(SHOT_A, "keyframe", "failed", 30 + (index % 20)));
-    const keyframe = shotJob(SHOT_B, "keyframe", "succeeded", 1);
-    const clip = shotJob(SHOT_B, "video_clip", "succeeded", 1);
+    const keyframe = shotJob(SHOT_B, "keyframe", "completed", 1);
+    const clip = shotJob(SHOT_B, "video_clip", "completed", 1);
     const queries = signIn({
       media_shots: [shot(SHOT_A, 1, 0), shot(SHOT_B, 1, 1), shot(SHOT_C, 2, 0)],
       media_shot_characters: [],
@@ -756,7 +756,7 @@ describe("listVersionShots", () => {
 
 describe("hasActiveMediaJob", () => {
   it("is true only for a job of the user's that the worker still works on (never a claim, a finished job or another user's)", async () => {
-    const queries = signIn({ media_jobs: [job(MARA, "claimed", 1), job(MARA, "succeeded", 2), job(MARA, "queued", 3, { user_id: OTHER_USER })] });
+    const queries = signIn({ media_jobs: [job(MARA, "claimed", 1), job(MARA, "completed", 2), job(MARA, "queued", 3, { user_id: OTHER_USER })] });
     expect(await hasActiveMediaJob()).toBe(false);
     const [query] = queries;
     expect(query.table).toBe("media_jobs");
@@ -846,13 +846,13 @@ function projectTables(): Record<string, Row[]> {
       shotAsset(SHOT_B, "keyframe", 5),
     ],
     media_jobs: [
-      job(MARA, "succeeded", 2),
+      job(MARA, "completed", 2),
       job(MARA, "failed", 1),
       job(JONAH, "queued", 7),
       job(JONAH, "failed", 3, { credits_refunded: false }),
-      shotJob(SHOT_A, "keyframe", "succeeded", 4),
+      shotJob(SHOT_A, "keyframe", "completed", 4),
       shotJob(SHOT_A, "video_clip", "failed", 8, { error_code: "PROVIDER_FAILED", error_retryable: false }),
-      shotJob(SHOT_A, "video_clip", "succeeded", 6),
+      shotJob(SHOT_A, "video_clip", "completed", 6),
       shotJob(SHOT_B, "keyframe", "running", 9),
       shotJob(SHOT_C, "video_clip", "cancelled", 2),
       // Another project's: never counted here.
@@ -957,7 +957,7 @@ describe("listProjectMedia", () => {
     const [mara, jonah] = first.characters;
     expect(mara).toMatchObject({ id: MARA, displayName: "Mara", referenceCount: 2 });
     expect(mara.approvedReference?.id).toBe("00000000-0000-4000-8000-a000000000a1");
-    expect(mara.latestJob?.status).toBe("succeeded");
+    expect(mara.latestJob?.status).toBe("completed");
     // A deleted image is no candidate; the active job is the newest.
     expect(jonah).toMatchObject({ id: JONAH, approvedReference: null, referenceCount: 0 });
     expect(jonah.latestJob?.status).toBe("queued");
@@ -974,7 +974,7 @@ describe("listProjectMedia", () => {
     expect(a.approvedKeyframe?.id).toBe("00000000-0000-4000-8000-a000000000b1");
     expect(a.selectedTake).toMatchObject({ id: "00000000-0000-4000-8000-a000000000c1", durationMs: 5_040, mime: "video/mp4" });
     expect(a.takeCount).toBe(2);
-    expect(a.keyframeJob?.status).toBe("succeeded");
+    expect(a.keyframeJob?.status).toBe("completed");
     // The newest clip job (failed after a success), with its refund state.
     expect(a.clipJob).toMatchObject({ status: "failed", errorCode: "PROVIDER_FAILED", creditsRefunded: true });
     expect(b).toMatchObject({ approvedKeyframe: null, selectedTake: null, takeCount: 0, clipJob: null });

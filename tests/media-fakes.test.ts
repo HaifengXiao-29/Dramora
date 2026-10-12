@@ -97,13 +97,13 @@ describe("FakeImageProvider", () => {
 });
 
 describe("FakeVideoProvider", () => {
-  it("walks a task through queued → processing → succeeded and serves a valid result", async () => {
+  it("walks a task through queued → processing → completed and serves a valid result", async () => {
     const video = new FakeVideoProvider();
     const { taskId } = await video.submit(videoRequest(), signal());
     expect((await video.status(taskId, signal())).state).toBe("queued");
     expect((await video.status(taskId, signal())).state).toBe("processing");
     const done = await video.status(taskId, signal());
-    if (done.state !== "succeeded") throw new Error("expected success");
+    if (done.state !== "completed") throw new Error("expected success");
     expect(new URL(done.resultUrl).hostname).toBe(FAKE_RESULT_HOST);
     expect(done.usage.costUsdMicros).toBe(video.estimateUsdMicros({ durationSeconds: 5, audio: "native" }));
 
@@ -122,7 +122,7 @@ describe("FakeVideoProvider", () => {
     const video = new FakeVideoProvider().nextTask({ states: [] });
     const { taskId } = await video.submit(videoRequest({ audio: "off", durationSeconds: 8 }), signal());
     const done = await video.status(taskId, signal());
-    if (done.state !== "succeeded") throw new Error("expected success");
+    if (done.state !== "completed") throw new Error("expected success");
     const bytes = await readCapped(await video.fetch(done.resultUrl), MEDIA_LIMITS.maxClipBytes);
     expect(validateVideo(bytes, { maxBytes: MEDIA_LIMITS.maxClipBytes, expectedDurationMs: 8_000, toleranceMs: 1_000, requireAudio: false }).hasAudio).toBe(false);
   });
@@ -133,10 +133,10 @@ describe("FakeVideoProvider", () => {
     ["missing_audio", "missing_audio"],
     ["wrong_signature", "unsupported_type"],
   ] as const)("serves %s output that validateVideo refuses (%s)", async (kind, reason) => {
-    const video = new FakeVideoProvider().nextTask({ states: [], outcome: { kind: "succeeded", output: { kind } } });
+    const video = new FakeVideoProvider().nextTask({ states: [], outcome: { kind: "completed", output: { kind } } });
     const { taskId } = await video.submit(videoRequest(), signal());
     const done = await video.status(taskId, signal());
-    if (done.state !== "succeeded") throw new Error("expected success");
+    if (done.state !== "completed") throw new Error("expected success");
     const response = await video.fetch(done.resultUrl);
     expect(response.headers.get("content-type")).toBe("video/mp4");
     const read = async () => validateVideo(await readCapped(response, MEDIA_LIMITS.maxClipBytes), {
@@ -215,12 +215,12 @@ describe("FakeVideoProvider", () => {
     expect(await video.status(a.taskId, signal())).toEqual({ state: "failed", code: "CONTENT_REJECTED", contentRejected: true });
     expect(await video.status(b.taskId, signal())).toEqual({ state: "failed", code: "UNAVAILABLE", contentRejected: false });
     for (let i = 0; i < 5; i++) expect((await video.status(c.taskId, signal())).state).toBe("processing");
-    video.setOutcome(c.taskId, { kind: "succeeded" });
-    expect((await video.status(c.taskId, signal())).state).toBe("succeeded");
+    video.setOutcome(c.taskId, { kind: "completed" });
+    expect((await video.status(c.taskId, signal())).state).toBe("completed");
   });
 
   it("serves results only from its host, with the right token, and handles redirects like fetch", async () => {
-    const video = new FakeVideoProvider().nextTask({ states: [], outcome: { kind: "succeeded", output: { kind: "redirect", location: "https://evil.example/x.mp4" } } });
+    const video = new FakeVideoProvider().nextTask({ states: [], outcome: { kind: "completed", output: { kind: "redirect", location: "https://evil.example/x.mp4" } } });
     const { taskId } = await video.submit(videoRequest(), signal());
     const url = video.resultUrl(taskId);
     const manual = await video.fetch(url, { redirect: "manual" });

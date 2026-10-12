@@ -117,11 +117,38 @@ describe("lib/config/media.ts", () => {
       maxKeyframeInputBytes: 10 * 1024 * 1024,
       maxClipBytes: 50 * 1024 * 1024,
       regenerationsPerSubject: 5,
+      inFlightPerStory: 2,
       shotsPerVersion: 60,
       durationToleranceMs: 1_000,
     });
     // The storage bucket's file_size_limit (52428800) holds the largest file.
     expect(Math.max(MEDIA_LIMITS.maxImageBytes, MEDIA_LIMITS.maxClipBytes)).toBeLessThanOrEqual(52_428_800);
+  });
+
+  it("allows the PO's 2 jobs in progress per story, the same number the database's claim trigger enforces (R-3)", () => {
+    expect(MEDIA_LIMITS.inFlightPerStory).toBe(2);
+    // The latest definition of media_jobs_story_in_flight() across the migrations.
+    const dir = join(process.cwd(), "supabase", "migrations");
+    const migrations = readdirSync(dir)
+      .filter((file) => file.endsWith(".sql"))
+      .sort()
+      .map((file) => readFileSync(join(dir, file), "utf8"));
+    const definitions = migrations.filter((sql) =>
+      /create or replace function public\.media_jobs_story_in_flight\(\)/.test(sql),
+    );
+    expect(definitions.length).toBeGreaterThan(0);
+    const latest = definitions.at(-1) as string;
+    const limits = [...latest.matchAll(/v_limit constant integer := (\d+);/g)].map((match) => Number(match[1]));
+    expect(limits).toEqual([MEDIA_LIMITS.inFlightPerStory]);
+    expect(latest).toMatch(/hint = 'media_story_in_flight'/);
+    // Its trigger (created once; later migrations replace only the function, which keeps it).
+    const triggers = migrations.filter((sql) =>
+      /create trigger media_jobs_story_in_flight\s+before insert on public\.media_jobs\s+for each row execute function public\.media_jobs_story_in_flight\(\)/.test(
+        sql,
+      ),
+    );
+    expect(triggers).toHaveLength(1);
+    expect(migrations.filter((sql) => /drop trigger[^;]*media_jobs_story_in_flight/.test(sql))).toHaveLength(0);
   });
 });
 

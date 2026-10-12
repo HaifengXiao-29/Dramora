@@ -132,7 +132,7 @@ export const ANALYTICS_EVENTS = {
   media_job_start_failed: {
     scope: "user",
     description:
-      "Starting a paid media job failed (nothing stays charged). Refusals that started nothing (no access, media unavailable, missing or changed character or shot, missing approved reference or keyframe, busy, limits, spending caps) aren't recorded; insufficient credits is.",
+      "Starting a paid media job failed (nothing stays charged). Refusals that started nothing (no access, media unavailable, missing or changed character or shot, missing approved reference or keyframe, a busy subject or story, limits — also limits that couldn't be checked — and spending caps) aren't recorded; insufficient credits is.",
     properties: z.strictObject({ kind: mediaJobKind, reason: mediaStartFailureReason }),
   },
   media_reference_approved: {

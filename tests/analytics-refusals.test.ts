@@ -102,6 +102,7 @@ const MEDIA_PRE_CLAIM: MediaErrorCode[] = [
   "REFERENCE_REQUIRED",
   "KEYFRAME_REQUIRED",
   "GENERATION_IN_PROGRESS",
+  "STORY_BUSY",
   "REGENERATION_LIMIT",
   "RUNNING_LIMIT",
   "FAILURE_LIMIT",
@@ -178,6 +179,20 @@ describe("refused AI submissions and analytics_events", () => {
     }
 
     expect(mocks.startMediaJob).toHaveBeenCalledTimes(MEDIA_PRE_CLAIM.length * 6);
+    expect(mocks.insert).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.runMediaWorker).not.toHaveBeenCalled();
+  });
+
+  it("a flood of starts refused because the media quota couldn't be checked (QUOTA_UNAVAILABLE, fail closed) writes no rows", async () => {
+    mocks.startMediaJob.mockRejectedValue(new MediaError("QUOTA_UNAVAILABLE"));
+    for (let i = 0; i < 5; i += 1) {
+      // A fresh request may get past it: retryable.
+      expect(await startCharacterReferenceAction(mediaStart())).toMatchObject({ status: "error", retryable: true });
+      expect(await startKeyframeAction(shotStart())).toMatchObject({ status: "error", retryable: true });
+      expect(await startClipAction(shotStart())).toMatchObject({ status: "error", retryable: true });
+    }
+    expect(mocks.startMediaJob).toHaveBeenCalledTimes(15);
     expect(mocks.insert).not.toHaveBeenCalled();
     expect(mocks.rpc).not.toHaveBeenCalled();
     expect(mocks.runMediaWorker).not.toHaveBeenCalled();

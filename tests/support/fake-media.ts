@@ -594,7 +594,7 @@ export type VideoOutput =
   | { kind: "gone" };
 
 export type TaskOutcome =
-  | { kind: "succeeded"; output?: VideoOutput; usage?: MediaUsage }
+  | { kind: "completed"; output?: VideoOutput; usage?: MediaUsage }
   | { kind: "failed"; contentRejected: boolean; code?: MediaProviderErrorCode; usage?: MediaUsage }
   /** Stays "processing" forever (until setOutcome). */
   | { kind: "never" };
@@ -761,7 +761,7 @@ export class FakeVideoProvider implements VideoProvider {
       jobId: request.jobId,
       request: { ...request },
       states: [...(plan.states ?? ["queued", "processing"])],
-      outcome: plan.outcome ?? { kind: "succeeded" },
+      outcome: plan.outcome ?? { kind: "completed" },
       polls: 0,
       hiddenFromLookups: plan.hiddenFromLookups ?? 0,
       resultToken: randomBytes(12).toString("hex"),
@@ -824,9 +824,9 @@ export class FakeVideoProvider implements VideoProvider {
           contentRejected: task.outcome.contentRejected,
           ...(task.outcome.usage ? { usage: task.outcome.usage } : {}),
         };
-      case "succeeded":
+      case "completed":
         return {
-          state: "succeeded",
+          state: "completed",
           resultUrl: this.resultUrl(task.taskId),
           usage: task.outcome.usage ?? {
             units: task.request.durationSeconds,
@@ -901,7 +901,7 @@ export class FakeVideoProvider implements VideoProvider {
 
   /**
    * A `fetch` for result URLs (inject it into the worker): serves each
-   * succeeded task's output from FAKE_RESULT_HOST, 404 for anything unknown,
+   * completed task's output from FAKE_RESULT_HOST, 404 for anything unknown,
    * and fails like a network error for any other host. Redirects follow
    * `init.redirect` ("manual" → the 3xx response, "error" → TypeError,
    * otherwise followed). Every requested URL is recorded in `fetches`.
@@ -913,7 +913,7 @@ export class FakeVideoProvider implements VideoProvider {
     if (url.hostname !== FAKE_RESULT_HOST) throw new TypeError("fetch failed (fake: unknown host)");
     const match = /^\/results\/([^/]+)\.mp4$/.exec(url.pathname);
     const task = match ? this.tasks.get(match[1]) : undefined;
-    if (!task || url.searchParams.get("token") !== task.resultToken || task.outcome.kind !== "succeeded") {
+    if (!task || url.searchParams.get("token") !== task.resultToken || task.outcome.kind !== "completed") {
       return new Response("not found", { status: 404 });
     }
     const output = task.outcome.output ?? { kind: "valid" };
@@ -939,11 +939,13 @@ export class FakeVideoProvider implements VideoProvider {
     const task = this.tasks.get(taskId);
     if (!task) throw new Error(`fake video: no task ${taskId}`);
     const status = this.peek(task);
+    // The provider's own spelling on the wire (Kling: submitted / processing / succeeded / failed), not ours.
+    const wireStatus = { queued: "submitted", processing: "processing", completed: "succeeded", failed: "failed" }[status.state];
     const fields = {
       task_id: task.taskId,
-      task_status: status.state === "queued" ? "submitted" : status.state,
+      task_status: wireStatus,
       task_info: { external_task_id: task.jobId },
-      ...(status.state === "succeeded" ? { task_result: { videos: [{ url: status.resultUrl }] } } : {}),
+      ...(status.state === "completed" ? { task_result: { videos: [{ url: status.resultUrl }] } } : {}),
     };
     const body = JSON.stringify(options.legacy ? fields : { type: "task.updated", data: fields });
     return signCallback({ secret: options.secret, body, now: options.now, id: options.id });

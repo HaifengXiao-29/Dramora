@@ -98,13 +98,13 @@ function overviewStatus(
   };
 }
 
-/** A character's newest reference job, or null when there's nothing to say (none, or it succeeded). */
+/** A character's newest reference job, or null when there's nothing to say (none, or it completed). */
 export function characterJobOverview(job: CharacterMediaJob | null, live: boolean): OverviewJobStatus | null {
   if (!job) return null;
   return overviewStatus(jobStatusCopy(job), job, live, job.status === "queued");
 }
 
-/** A shot's newest keyframe or clip job, or null when there's nothing to say (none, or it succeeded). */
+/** A shot's newest keyframe or clip job, or null when there's nothing to say (none, or it completed). */
 export function shotJobOverview(job: ShotJob | null, kind: ShotJobKind, live: boolean): OverviewJobStatus | null {
   if (!job) return null;
   // The titles don't depend on the provider; only the no-cancel line does, which the overview doesn't show.

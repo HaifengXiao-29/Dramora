@@ -374,10 +374,13 @@ This milestone prepares launch infrastructure but does not assume or guarantee b
 ## M11 — AI Media Production, Phase 1
 
 Status: IN PROGRESS — authorized by the Product Owner on 2026-10-10, Phase 1
-only, ahead of M10. P1.0 (spec, decision record) and P1.1 (job engine, credits
-and refunds, spending caps, private storage — fake providers only, no UI) are
-underway. No paid provider calls without separate approval; Kling is not
-enabled for users until its commercial-use terms are confirmed in writing.
+only, ahead of M10. Built with fake providers and local simulators and pushed
+to `origin/dev`: P1.0a docs and P1.1 job engine (5e84c1e), P1.2 character
+references (b72e2e5), P1.3 shots and clips (889db71), P1.4 overview, retention
+(off) and hardening (215c2d5). Not complete: the paid provider spike / real
+acceptance (P1.0 paid spike, `docs/milestones/M11-paid-acceptance-runbook.md`)
+is NOT authorized yet and needs the PO's separate approval. Kling is not enabled
+for users until its commercial-use terms are confirmed in writing.
 
 Specification:
 

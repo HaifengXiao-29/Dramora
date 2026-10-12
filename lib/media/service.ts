@@ -2,7 +2,6 @@ import "server-only";
 
 import { z } from "zod";
 
-import type { AIQuota } from "@/lib/ai/paid-operation";
 import { MEDIA_PROMPT_VERSION, buildCharacterReferencePrompt, buildClipPrompt, buildKeyframePrompt } from "@/lib/ai/prompts/media";
 import { parseStoryContent } from "@/lib/ai/schemas/story";
 import { mediaJobCost } from "@/lib/config/credits";
@@ -34,6 +33,7 @@ import { SIMULATED_IMAGE_PROVIDER_NAME } from "@/lib/media/providers/simulated-i
 import { SIMULATED_VIDEO_PROVIDER_NAME } from "@/lib/media/providers/simulated-video";
 import type { ImageSize, VideoProvider } from "@/lib/media/providers/types";
 import {
+  STORY_BUSY,
   SUBJECT_BUSY,
   createMediaRepository,
   isMediaRuleError,
@@ -46,7 +46,7 @@ import {
   type MediaShotRow,
   type ShotRemoval,
 } from "@/lib/media/repository";
-import { getMediaQuota } from "@/lib/media/quota";
+import { getMediaQuota, type MediaQuota } from "@/lib/media/quota";
 import { mediaCreditReference, mediaSettlement } from "@/lib/media/settlement";
 import { createStoryRepository, type StoryRepository } from "@/lib/stories/repository";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -112,14 +112,17 @@ import type { Json } from "@/types/database";
  *   revision and describes an appearance; a keyframe or clip: the shot is
  *   still at the shown revision; a keyframe: approved references of its
  *   characters; a clip: an approved keyframe; the regeneration limit) →
- *   per-user quota (refused before anything is written) → claim (status
+ *   per-user quota (refused before anything is written; fails closed: a
+ *   check that errors refuses as QUOTA_UNAVAILABLE) → claim (status
  *   claimed: not runnable, not charged; input, cost and price frozen; one
- *   active job per subject) → the preconditions again (the claim is undone
- *   if the profile or the shot changed meanwhile, what the frozen input
- *   starts from is no longer what is approved, or the user may no longer
- *   use the video provider) → quota confirm → reserve the estimated
- *   provider spend under the caps (false or any error: refused, the claim is
- *   undone, nothing charged) → charge with the job's reference
+ *   active job per subject; at most MEDIA_LIMITS.inFlightPerStory jobs in
+ *   progress per story, counted by the database in the same statement →
+ *   STORY_BUSY) → the preconditions again (the claim is undone if the
+ *   profile or the shot changed meanwhile, what the frozen input starts
+ *   from is no longer what is approved, or the user may no longer use the
+ *   video provider) → quota confirm (fails closed too) → reserve the
+ *   estimated provider spend under the caps (false or any error: refused,
+ *   the claim is undone, nothing charged) → charge with the job's reference
  *   ("media_job:{id}") → queued (runnable). The caller then kicks the worker
  *   (after()).
  *
@@ -208,8 +211,8 @@ export type MediaServiceDeps = {
   config: () => MediaConfig;
   deductCredits: typeof deductCredits;
   refundCredits: typeof refundCredits;
-  /** The media quota (lib/media/quota.ts in production). */
-  quota: AIQuota;
+  /** The media quota (lib/media/quota.ts in production; fails closed). */
+  quota: MediaQuota;
   now: () => Date;
   /**
    * Whether the commercial-use terms of the video provider of this name are
@@ -1058,11 +1061,16 @@ export function createMediaService(deps: MediaServiceDeps) {
       priceVersion: plan.provider.priceVersion,
       input: plan.input as unknown as Json,
     });
-    if (claimed === SUBJECT_BUSY || !claimed) {
-      // The same submission claimed concurrently: replay it.
+    if (claimed === SUBJECT_BUSY || claimed === STORY_BUSY || !claimed) {
+      // The same submission claimed concurrently: replay it (a retried request id is never refused by a limit).
       const existing = await replayed(user, requestId);
       if (existing) return existing;
       if (claimed === SUBJECT_BUSY) throw new MediaError("GENERATION_IN_PROGRESS");
+      if (claimed === STORY_BUSY) {
+        // The story already has MEDIA_LIMITS.inFlightPerStory jobs in progress: nothing was claimed or charged.
+        logger.warn("media.story_busy", { userId: user, kind, storyId: character?.story_id ?? shot?.story_id });
+        throw new MediaError("STORY_BUSY");
+      }
       throw new MediaError("START_FAILED");
     }
     const jobId = claimed.id;

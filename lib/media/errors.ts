@@ -50,6 +50,11 @@ export const MEDIA_ERROR_MESSAGES = {
   REFERENCE_REQUIRED: "Approve a reference image for each character in this shot first. You haven't been charged.",
   KEYFRAME_REQUIRED: "Approve a keyframe for this shot first: the clip starts from it. You haven't been charged.",
   GENERATION_IN_PROGRESS: "This is already being generated. Wait for it to finish, then try again. You haven't been charged.",
+  /**
+   * The story already has MEDIA_LIMITS.inFlightPerStory jobs in progress (its references, keyframes and
+   * clips together): refused by the database when the job is claimed, before anything is charged.
+   */
+  STORY_BUSY: `This story already has ${MEDIA_LIMITS.inFlightPerStory} image or video generations in progress. Wait for one to finish, then try again. You haven't been charged.`,
   REGENERATION_LIMIT: `You've generated this ${MEDIA_LIMITS.regenerationsPerSubject} times, the most allowed. You haven't been charged.`,
   NOT_CANCELLABLE: "This generation can't be cancelled any more: it was already sent to the provider.",
   INSUFFICIENT_CREDITS: "You don't have enough credits for this generation.",
@@ -63,6 +68,12 @@ export const MEDIA_ERROR_MESSAGES = {
   FAILURE_LIMIT:
     "Several of your image or video generations failed today, so new ones are paused until tomorrow (midnight UTC). Failed generations are refunded.",
   ATTEMPT_LIMIT: `You've started ${RATE_LIMITS.mediaAttempts.limit} image or video generations today, the daily limit. Please try again tomorrow (midnight UTC). You haven't been charged.`,
+  /**
+   * The per-user media limits couldn't be checked (counting the jobs in progress or the daily attempt or
+   * failure budget failed): fail closed, refused before anything is claimed or charged (review item R-7).
+   */
+  QUOTA_UNAVAILABLE:
+    "Image and video generation is briefly unavailable. You haven't been charged. Please try again in a minute.",
 } as const;
 
 export type MediaErrorCode = keyof typeof MEDIA_ERROR_MESSAGES;

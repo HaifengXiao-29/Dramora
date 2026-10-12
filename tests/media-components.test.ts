@@ -254,7 +254,7 @@ describe("character references section", () => {
   it("doesn't poll when nothing listed is queued or generating", () => {
     const html = render({
       media: [
-        entry(MARA, "Mara", { latestJob: jobOf("succeeded"), references: [image(IMG1)], generationsUsed: 1 }),
+        entry(MARA, "Mara", { latestJob: jobOf("completed"), references: [image(IMG1)], generationsUsed: 1 }),
         entry(OLD, "Elder Wynn", { latestJob: jobOf("failed", { characterId: OLD, errorCode: "TIMEOUT", creditsRefunded: true }) }),
       ],
     });
@@ -265,7 +265,7 @@ describe("character references section", () => {
   it("polls for, and shows, a job still running for a character no longer in the current bible (e.g. a restored version)", () => {
     const html = render({
       media: [
-        entry(MARA, "Mara", { latestJob: jobOf("succeeded"), references: [image(IMG1)], generationsUsed: 1 }),
+        entry(MARA, "Mara", { latestJob: jobOf("completed"), references: [image(IMG1)], generationsUsed: 1 }),
         entry(OLD, "Elder Wynn", { latestJob: jobOf("running", { characterId: OLD }) }),
       ],
     });
@@ -476,7 +476,7 @@ describe("character reference labels", () => {
     expect(labels.generateState({ ...base, balance: 10 })).toEqual({ reason: null, insufficient: false });
     expect(labels.generateState({ ...base, balance: null })).toEqual({ reason: null, insufficient: false });
     // A finished job doesn't block.
-    for (const status of ["succeeded", "failed", "cancelled"] as const) {
+    for (const status of ["completed", "failed", "cancelled"] as const) {
       expect(labels.generateState({ ...base, job: jobOf(status) }).reason, status).toBeNull();
     }
   });
@@ -485,13 +485,13 @@ describe("character reference labels", () => {
     for (const status of ["claimed", "queued", "running", "provider_processing", "reconciling"] as const) {
       expect(labels.isActiveJob(jobOf(status)), status).toBe(true);
     }
-    for (const status of ["succeeded", "failed", "cancelled"] as const) expect(labels.isActiveJob(jobOf(status)), status).toBe(false);
+    for (const status of ["completed", "failed", "cancelled"] as const) expect(labels.isActiveJob(jobOf(status)), status).toBe(false);
     expect(labels.isActiveJob(null)).toBe(false);
   });
 
-  it("says nothing about a succeeded job or none", () => {
+  it("says nothing about a completed job or none", () => {
     expect(labels.jobStatusCopy(null)).toBeNull();
-    expect(labels.jobStatusCopy(jobOf("succeeded"))).toBeNull();
+    expect(labels.jobStatusCopy(jobOf("completed"))).toBeNull();
   });
 
   it("matches names the way the server does", () => {
@@ -1193,7 +1193,7 @@ describe("video shots section", () => {
   });
 
   it("polls only while a keyframe or clip is queued or generating", () => {
-    expect(renderShots({ shots: [shotEntry({ keyframeJob: shotJobOf("keyframe", "succeeded"), hasJobs: true })] })).not.toContain(
+    expect(renderShots({ shots: [shotEntry({ keyframeJob: shotJobOf("keyframe", "completed"), hasJobs: true })] })).not.toContain(
       "Checking on your shots",
     );
     expect(renderShots({ shots: [shotEntry({ clipJob: shotJobOf("video_clip", "failed"), hasJobs: true })] })).not.toContain(
@@ -1285,7 +1285,7 @@ describe("video shot labels", () => {
     });
     expect(shotLabels.keyframeGenerateState({ ...base, balance: 9 })).toEqual({ reason: null, insufficient: true });
     expect(shotLabels.keyframeGenerateState({ ...base, balance: null })).toEqual({ reason: null, insufficient: false });
-    for (const status of ["succeeded", "failed", "cancelled"] as const) {
+    for (const status of ["completed", "failed", "cancelled"] as const) {
       expect(shotLabels.keyframeGenerateState({ ...base, job: shotJobOf("keyframe", status) }).reason, status).toBeNull();
     }
   });
@@ -1326,7 +1326,7 @@ describe("video shot labels", () => {
       noCancel: shotLabels.noCancelCopy("kling"),
     });
     expect(shotLabels.shotJobStatusCopy(null, "video_clip", "kling")).toBeNull();
-    expect(shotLabels.shotJobStatusCopy(shotJobOf("video_clip", "succeeded"), "video_clip", "kling")).toBeNull();
+    expect(shotLabels.shotJobStatusCopy(shotJobOf("video_clip", "completed"), "video_clip", "kling")).toBeNull();
     expect(shotLabels.noCancelCopy("kling")).toContain("Kling can't cancel a clip once it's submitted");
     expect(shotLabels.noCancelCopy("simulated")).not.toContain("Kling");
   });

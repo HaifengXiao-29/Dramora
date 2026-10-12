@@ -13,7 +13,7 @@ import { logger } from "@/lib/logger";
 import { MEDIA_TIMINGS, getMediaConfig, type MediaConfig } from "@/lib/media/config";
 import { MediaError, type MediaErrorCode } from "@/lib/media/errors";
 import { imageJobInputSchema, videoJobInputSchema } from "@/lib/media/job-input";
-import { MediaRuleError, type MediaAssetRow, type MediaCharacterRow } from "@/lib/media/repository";
+import { MediaRuleError, STORY_BUSY, type MediaAssetRow, type MediaCharacterRow } from "@/lib/media/repository";
 import { mediaCreditReference } from "@/lib/media/settlement";
 import { createMediaService, productionVideoTermsConfirmed } from "@/lib/media/service";
 import { FAKE_IMAGE_PRICES, FAKE_VIDEO_PRICES_PER_SECOND, FakeImageProvider, FakeVideoProvider } from "@/tests/support/fake-media";
@@ -117,7 +117,7 @@ describe("starting a media job", () => {
 
     await h.tick();
     const later = await h.service.startJob(USER, request);
-    expect(later).toMatchObject({ jobId: first.jobId, status: "succeeded", replayed: true });
+    expect(later).toMatchObject({ jobId: first.jobId, status: "completed", replayed: true });
 
     expect(h.repo.jobs.size).toBe(1);
     expect(h.chargesOf(first.jobId)).toBe(1);
@@ -366,18 +366,18 @@ describe("starting a media job", () => {
       jobs.push((await h.start({ kind: "character_reference", subjectId: character.id })).jobId);
       await h.tick();
     }
-    expect(jobs.every((id) => h.repo.job(id).status === "succeeded")).toBe(true);
+    expect(jobs.every((id) => h.repo.job(id).status === "completed")).toBe(true);
     await expectMediaError(h.start({ kind: "character_reference", subjectId: character.id }), "REGENERATION_LIMIT");
 
-    // Retention marks the oldest file deleted (the job stays succeeded and keeps pointing at it): one generation is free again.
+    // Retention marks the oldest file deleted (the job stays completed and keeps pointing at it): one generation is free again.
     const oldest = h.repo.assets.get(jobs[0]);
     if (!oldest) throw new Error("no asset");
     oldest.status = "deleted";
-    expect(h.repo.job(jobs[0])).toMatchObject({ status: "succeeded", output_asset_id: jobs[0] });
+    expect(h.repo.job(jobs[0])).toMatchObject({ status: "completed", output_asset_id: jobs[0] });
     const again = await h.start({ kind: "character_reference", subjectId: character.id });
     expect(h.chargesOf(again.jobId)).toBe(1);
     await h.tick();
-    expect(h.repo.job(again.jobId).status).toBe("succeeded");
+    expect(h.repo.job(again.jobId).status).toBe("completed");
     await expectMediaError(h.start({ kind: "character_reference", subjectId: character.id }), "REGENERATION_LIMIT");
 
     // Every file gone: the subject can be generated the full number of times again. A job still running counts.
@@ -426,8 +426,8 @@ describe("starting a media job", () => {
 
   it("undoes the claim when concurrent starts pass admit together (confirm)", async () => {
     const h = createMediaHarness();
-    const story = h.seedStory();
-    const characters = ["Mara Quinn", "Elias Venn", "Juno Park"].map((name) => h.seedCharacter(USER, story, name));
+    // Three stories: the per-story limit (2 in progress, at the claim) must not be what refuses the third.
+    const characters = ["Mara Quinn", "Elias Venn", "Juno Park"].map((name) => h.seedCharacter(USER, h.seedStory(), name));
     const results = await Promise.allSettled(characters.map((character) => h.start({ kind: "character_reference", subjectId: character.id })));
     const refused = results.filter((result) => result.status === "rejected") as PromiseRejectedResult[];
     expect(refused.length).toBeGreaterThanOrEqual(1);
@@ -509,6 +509,163 @@ describe("starting a media job", () => {
     expect(g.refundsOf(lost.id)).toBe(1);
     await g.tick();
     expect(g.image.calls).toBe(0);
+  });
+});
+
+describe("at most 2 jobs in progress per story (R-3: the database's limit at the claim, mirrored by the fake)", () => {
+  it("refuses a third job in progress in one story as STORY_BUSY: nothing claimed, reserved or charged", async () => {
+    // Room for more per user, so only the per-story limit can refuse.
+    const h = createMediaHarness({ maxRunning: 10 });
+    expect(MEDIA_LIMITS.inFlightPerStory).toBe(2);
+    const story = h.seedStory();
+    const [mara, elias, juno] = ["Mara Quinn", "Elias Venn", "Juno Park"].map((name) => h.seedCharacter(USER, story, name));
+    const shot = await h.seedShot({ characters: [] });
+    const first = await h.start({ kind: "character_reference", subjectId: mara.id });
+    await h.start({ kind: "character_reference", subjectId: elias.id });
+    const balance = h.ledger.balance(USER);
+
+    await expectMediaError(h.start({ kind: "character_reference", subjectId: juno.id }), "STORY_BUSY");
+    expect(h.repo.jobs.size).toBe(2);
+    expect(h.ledger.deductCalls).toHaveLength(2);
+    expect(h.ledger.balance(USER)).toBe(balance);
+    expect(h.repo.reservations.size).toBe(2);
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith("media.story_busy", {
+      userId: USER,
+      kind: "character_reference",
+      storyId: story.id,
+    });
+
+    // Another story (here a shot's) is unaffected.
+    await expect(h.start({ kind: "keyframe", subjectId: shot.id })).resolves.toMatchObject({ status: "queued", replayed: false });
+
+    // A retry of a claimed request is still answered with its job (never refused by the limit, never charged again).
+    const replay = await h.start({ kind: "character_reference", subjectId: mara.id, requestId: (h.repo.job(first.jobId)).request_id });
+    expect(replay).toMatchObject({ jobId: first.jobId, replayed: true });
+    expect(h.chargesOf(first.jobId)).toBe(1);
+
+    // Once one of them is done, the story has room again.
+    await h.tick();
+    expect(h.repo.job(first.jobId).status).toBe("completed");
+    await expect(h.start({ kind: "character_reference", subjectId: juno.id })).resolves.toMatchObject({ status: "queued" });
+  });
+
+  it("concurrent starts for five subjects of one story: exactly two start and are charged; the rest are STORY_BUSY", async () => {
+    const h = createMediaHarness({ maxRunning: 10 });
+    const story = h.seedStory();
+    const characters = ["Mara Quinn", "Elias Venn", "Juno Park", "Ada Low", "Iris Bell"].map((name) => h.seedCharacter(USER, story, name));
+    const results = await Promise.allSettled(characters.map((character) => h.start({ kind: "character_reference", subjectId: character.id })));
+    const refused = results.filter((result) => result.status === "rejected") as PromiseRejectedResult[];
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(2);
+    expect(refused.map((result) => (result.reason as MediaError).code)).toEqual(["STORY_BUSY", "STORY_BUSY", "STORY_BUSY"]);
+    expect(h.repo.jobs.size).toBe(2);
+    expect(h.ledger.deductCalls).toHaveLength(2);
+    expect([...h.repo.reservations.values()].filter((row) => row.released_at === null)).toHaveLength(2);
+  });
+
+  it("answers a twin of the same submission that was claimed meanwhile with its job, not STORY_BUSY", async () => {
+    const h = createMediaHarness();
+    const character = h.seedCharacter();
+    const claim = h.repo.claimJob.bind(h.repo);
+    // The twin's claim lands, and this one reports the story full (as the database would after it).
+    vi.spyOn(h.repo, "claimJob").mockImplementationOnce(async (job) => {
+      await claim(job);
+      return STORY_BUSY;
+    });
+    const outcome = await h.start({ kind: "character_reference", subjectId: character.id });
+    expect(outcome).toMatchObject({ replayed: true, status: "claimed" });
+    expect(h.ledger.deductCalls).toHaveLength(0);
+  });
+
+  it("the fake's limit counts every in-progress status, any kinds together, and skips a retried request id", async () => {
+    const h = createMediaHarness({ maxRunning: 10 });
+    const story = h.seedStory();
+    const [mara, elias, juno] = ["Mara Quinn", "Elias Venn", "Juno Park"].map((name) => h.seedCharacter(USER, story, name));
+    const job = (characterId: string, requestId: string = randomUUID()) => ({
+      userId: USER,
+      requestId,
+      kind: "character_reference" as const,
+      characterId,
+      shotId: null,
+      creditsCharged: 10,
+      estimateUsdMicros: 1,
+      provider: "p",
+      model: "m",
+      priceVersion: "v",
+      input: {},
+    });
+    const one = await h.repo.claimJob(job(mara.id));
+    const two = await h.repo.claimJob(job(elias.id));
+    if (!one || !two || typeof one === "symbol" || typeof two === "symbol") throw new Error("fixture: two claims");
+    await expect(h.repo.claimJob(job(juno.id))).resolves.toBe(STORY_BUSY);
+    await expect(h.repo.claimJob(job(juno.id, one.request_id))).resolves.toBeNull();
+    const stored = h.repo.jobs.get(two.id);
+    if (!stored) throw new Error("fixture: the second claim is stored");
+    for (const status of ["queued", "running", "provider_processing", "reconciling"] as const) {
+      stored.status = status;
+      await expect(h.repo.claimJob(job(juno.id)), status).resolves.toBe(STORY_BUSY);
+    }
+    stored.status = "failed";
+    await expect(h.repo.claimJob(job(juno.id))).resolves.toMatchObject({ status: "claimed" });
+  });
+});
+
+describe("the media quota fails closed (R-7): a check that errors refuses before anything is claimed or charged", () => {
+  it("refuses as QUOTA_UNAVAILABLE when the jobs in progress can't be counted (admit): nothing claimed, reserved or charged", async () => {
+    const h = createMediaHarness();
+    const character = h.seedCharacter();
+    h.repo.failNext("countActiveJobs");
+    await expectMediaError(h.start({ kind: "character_reference", subjectId: character.id }), "QUOTA_UNAVAILABLE");
+    expect(h.repo.callsOf("claimJob")).toHaveLength(0);
+    expect(h.repo.reservations.size).toBe(0);
+    expect(h.ledger.deductCalls).toHaveLength(0);
+    expect(h.counters.used("mediaAttempts", USER)).toBe(0);
+  });
+
+  it.each(["isLimited", "consume"] as const)(
+    "refuses as QUOTA_UNAVAILABLE when the limiter's %s fails: nothing claimed, reserved or charged",
+    async (method) => {
+      const h = createMediaHarness();
+      const character = h.seedCharacter();
+      vi.spyOn(h.counters, method).mockRejectedValueOnce(new Error("limiter down"));
+      await expectMediaError(h.start({ kind: "character_reference", subjectId: character.id }), "QUOTA_UNAVAILABLE");
+      expect(h.repo.callsOf("claimJob")).toHaveLength(0);
+      expect(h.repo.reservations.size).toBe(0);
+      expect(h.ledger.deductCalls).toHaveLength(0);
+      // The next start, with the limiter back, goes through.
+      await expect(h.start({ kind: "character_reference", subjectId: character.id })).resolves.toMatchObject({ status: "queued" });
+    },
+  );
+
+  it("refuses as QUOTA_UNAVAILABLE when the recount after the claim fails (confirm): the claim is undone, nothing charged", async () => {
+    const h = createMediaHarness();
+    const character = h.seedCharacter();
+    const count = h.repo.countActiveJobs.bind(h.repo);
+    let calls = 0;
+    vi.spyOn(h.repo, "countActiveJobs").mockImplementation(async (userId, cap) => {
+      calls += 1;
+      if (calls === 2) throw new Error("db down");
+      return count(userId, cap);
+    });
+    await expectMediaError(h.start({ kind: "character_reference", subjectId: character.id }), "QUOTA_UNAVAILABLE");
+    expect(h.repo.callsOf("claimJob")).toHaveLength(1);
+    expect(h.repo.callsOf("deleteClaim")).toHaveLength(1);
+    expect(h.repo.jobs.size).toBe(0);
+    expect(h.repo.reservations.size).toBe(0);
+    expect(h.ledger.deductCalls).toHaveLength(0);
+  });
+
+  it("still answers a replay while the quota can't be checked (replays are never refused)", async () => {
+    const h = createMediaHarness();
+    const character = h.seedCharacter();
+    const requestId = randomUUID();
+    const first = await h.start({ kind: "character_reference", subjectId: character.id, requestId });
+    h.repo.failNext("countActiveJobs", 5);
+    vi.spyOn(h.counters, "consume").mockRejectedValue(new Error("limiter down"));
+    await expect(h.start({ kind: "character_reference", subjectId: character.id, requestId })).resolves.toMatchObject({
+      jobId: first.jobId,
+      replayed: true,
+    });
+    expect(h.chargesOf(first.jobId)).toBe(1);
   });
 });
 
@@ -628,7 +785,7 @@ describe("cancelling a media job", () => {
       expect(h.refundsOf(jobId)).toBe(1);
     } else {
       expect((cancel.reason as MediaError).code).toBe("NOT_CANCELLABLE");
-      expect(job.status).toBe("succeeded");
+      expect(job.status).toBe("completed");
       expect(h.refundsOf(jobId)).toBe(0);
     }
     expect(summary.status).toBe("fulfilled");

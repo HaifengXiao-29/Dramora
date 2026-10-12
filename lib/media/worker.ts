@@ -2,7 +2,6 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 
-import type { AIQuota } from "@/lib/ai/paid-operation";
 import { IMAGE_SIZES_9X16, MEDIA_LIMITS } from "@/lib/config/media";
 import { refundCredits } from "@/lib/credits/service";
 import { logger } from "@/lib/logger";
@@ -17,7 +16,7 @@ import {
   type VideoProvider,
   type VideoTaskStatus,
 } from "@/lib/media/providers/types";
-import { getMediaQuota } from "@/lib/media/quota";
+import { getMediaQuota, type MediaQuota } from "@/lib/media/quota";
 import {
   WORKER_STATUSES,
   getMediaRepository,
@@ -49,7 +48,7 @@ import { isMediaValidationError, readCapped, validateImage, validateVideo } from
  *   character_reference / keyframe (synchronous):
  *     queued → running → generate (aborted at imageCallTimeoutMs) → validate
  *     → store (renewing the lease first; ≤ saveMaxAttempts while the bytes
- *     are held) → succeeded. Refused → REFUSED; bad file → INVALID_OUTPUT;
+ *     are held) → completed. Refused → REFUSED; bad file → INVALID_OUTPUT;
  *     too slow → TIMEOUT; transient → queued again with backoff (≤
  *     submitMaxAttempts, then PROVIDER_UNAVAILABLE). A running image job
  *     whose worker died mid-call → INTERRUPTED + refund: never called again.
@@ -61,10 +60,10 @@ import { isMediaValidationError, readCapped, validateImage, validateVideo } from
  *
  *   video_clip (asynchronous; our job id is the provider's external task id):
  *     queued → running → submit → provider_processing (task id, deadline,
- *     horizon) → poll with backoff → succeeded: fetch the result (https,
+ *     horizon) → poll with backoff → completed: fetch the result (https,
  *     allow-listed hosts, no redirect off the list, streamed byte cap) →
  *     validate → store (≤ saveMaxAttempts across ticks, over about an hour)
- *     → succeeded. Refused at submit → REFUSED / PROVIDER_REJECTED;
+ *     → completed. Refused at submit → REFUSED / PROVIDER_REJECTED;
  *     transient before a task exists → queued with backoff (≤
  *     submitMaxAttempts, then PROVIDER_UNAVAILABLE); unknown outcome
  *     (ambiguous, timeout, crash after sending) → reconciling. The task
@@ -125,7 +124,7 @@ export type MediaWorkerDeps = {
   storage: MediaStorage;
   config: () => MediaConfig;
   refundCredits: typeof refundCredits;
-  quota: Pick<AIQuota, "recordFailure">;
+  quota: Pick<MediaQuota, "recordFailure">;
   now: () => Date;
   /** Fetches provider result URLs (always with redirect: "manual"). */
   fetch: typeof fetch;
@@ -139,7 +138,7 @@ export type MediaWorkerDeps = {
 export type MediaWorkerSummary = {
   /** Leases taken. */
   claimed: number;
-  succeeded: number;
+  completed: number;
   /** Settled as failed or cancelled (refund attempted) by this tick. */
   failed: number;
   /** Left in reconciling (outcome still unknown). */
@@ -149,7 +148,7 @@ export type MediaWorkerSummary = {
   tombstonesRemoved: number;
 };
 
-type Outcome = "succeeded" | "failed" | "reconciling" | "deferred";
+type Outcome = "completed" | "failed" | "reconciling" | "deferred";
 
 /** Jobs leased per claim. */
 const CLAIM_BATCH = 4;
@@ -219,7 +218,7 @@ type FetchResult =
   /** Network error, error status or timeout: retried (it may be fetchable later). */
   | { ok: false; reason: "unavailable"; error: unknown };
 
-type SaveResult = { outcome: "succeeded" | "lost" | "pending" } | { outcome: "failed"; error: unknown };
+type SaveResult = { outcome: "completed" | "lost" | "pending" } | { outcome: "failed"; error: unknown };
 
 type StoredFile = {
   bytes: Uint8Array;
@@ -439,7 +438,7 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
 
   /**
    * Stores a validated result as the job's asset (asset id = job id: one job,
-   * one asset) and marks the job succeeded — each attempt renews this tick's
+   * one asset) and marks the job completed — each attempt renews this tick's
    * lease first, so a worker that lost the job stores nothing. The file goes
    * to a fresh path (never reused). `attempts` > 1 retries within this tick,
    * while the deadline leaves room for another upload.
@@ -517,13 +516,13 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
           const existing = await repo.findAssetById(job.id);
           if (existing && existing.path !== path) await dropFile(deps, t, job.id, path);
         }
-        if (await repo.markSucceeded(job.id, token, [status], { outputAssetId: job.id, actualUsdMicros: spend.actual ?? null })) {
+        if (await repo.markCompleted(job.id, token, [status], { outputAssetId: job.id, actualUsdMicros: spend.actual ?? null })) {
           await finalizeSpend(job.id, spend);
-          return { outcome: "succeeded" };
+          return { outcome: "completed" };
         }
         // The job changed under us (lease taken over, or settled).
         const current = await repo.getJob(job.id);
-        if (current?.status === "succeeded") return { outcome: "succeeded" };
+        if (current?.status === "completed") return { outcome: "completed" };
         if (current?.status === "failed" && current.error_code === "EXPIRED") {
           // Expired (refunded) meanwhile: the result stays, delivered free like any late result; its cost is recorded.
           if (typeof spend.actual === "number") await repo.recordActualCost(job.id, spend.actual).catch(() => undefined);
@@ -698,9 +697,9 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
       t.saveMaxAttempts,
     );
     switch (saved.outcome) {
-      case "succeeded":
-        logger.info("media.succeeded", { jobId: job.id, userId: job.user_id, kind: job.kind, attempts: attempt });
-        return "succeeded";
+      case "completed":
+        logger.info("media.completed", { jobId: job.id, userId: job.user_id, kind: job.kind, attempts: attempt });
+        return "completed";
       case "lost":
         return "deferred";
       case "pending":
@@ -715,7 +714,7 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
   async function recoverImage(job: MediaJobRow): Promise<Outcome> {
     const stored = await repo.findAssetById(job.id);
     if (stored && stored.job_id === job.id && stored.status === "ready") {
-      if (await repo.markSucceeded(job.id, token, ["running"], { outputAssetId: job.id, actualUsdMicros: null })) return "succeeded";
+      if (await repo.markCompleted(job.id, token, ["running"], { outputAssetId: job.id, actualUsdMicros: null })) return "completed";
       return "deferred";
     }
     logger.warn("media.interrupted", { jobId: job.id, kind: job.kind });
@@ -892,7 +891,7 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
   }
 
   /** The provider reported the result: fetch, validate, store (a failed store is retried on a later tick, ≤ saveMaxAttempts). */
-  async function deliver(job: MediaJobRow, status: Extract<VideoTaskStatus, { state: "succeeded" }>): Promise<Outcome> {
+  async function deliver(job: MediaJobRow, status: Extract<VideoTaskStatus, { state: "completed" }>): Promise<Outcome> {
     const cost = costOf(status.usage);
     const parsed = videoJobInputSchema.safeParse(job.input);
     if (!parsed.success) {
@@ -951,9 +950,9 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
       1,
     );
     switch (saved.outcome) {
-      case "succeeded":
-        logger.info("media.succeeded", { jobId: job.id, userId: job.user_id, kind: job.kind });
-        return "succeeded";
+      case "completed":
+        logger.info("media.completed", { jobId: job.id, userId: job.user_id, kind: job.kind });
+        return "completed";
       case "lost":
         return "deferred";
       case "pending":
@@ -976,7 +975,7 @@ function createContext(deps: MediaWorkerDeps, token: string, deadlineAt: number)
   /** Acts on a task status (provider_processing, or reconciling with a known task). */
   async function handleStatus(job: MediaJobRow, status: VideoTaskStatus): Promise<Outcome> {
     switch (status.state) {
-      case "succeeded":
+      case "completed":
         return deliver(job, status);
       case "failed":
         logger.warn("media.task_failed", { jobId: job.id, code: status.code, contentRejected: status.contentRejected });
@@ -1141,7 +1140,7 @@ export async function runMediaWorker(
   deps: MediaWorkerDeps,
   options: { workerId: string; budgetMs?: number; deadlineMs?: number },
 ): Promise<MediaWorkerSummary> {
-  const summary: MediaWorkerSummary = { claimed: 0, succeeded: 0, failed: 0, reconciling: 0, deferred: 0, tombstonesRemoved: 0 };
+  const summary: MediaWorkerSummary = { claimed: 0, completed: 0, failed: 0, reconciling: 0, deferred: 0, tombstonesRemoved: 0 };
   const token = options.workerId;
   const startedAt = deps.now().getTime();
   let context: ReturnType<typeof createContext>;
@@ -1243,7 +1242,7 @@ export async function deliverLateResult(deps: MediaWorkerDeps, jobId: string): P
     if (cost !== null) await deps.repo.recordActualCost(job.id, cost).catch(() => undefined);
     return "not_ready";
   }
-  if (status.state !== "succeeded") return "not_ready";
+  if (status.state !== "completed") return "not_ready";
 
   const cost = costOf(status.usage);
   const fetched = await context.fetchResult(job, status.resultUrl);

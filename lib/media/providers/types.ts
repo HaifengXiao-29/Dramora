@@ -125,7 +125,7 @@ export type VideoSubmitRequest = {
 /** A provider task's state, as the provider reports it. */
 export type VideoTaskStatus =
   | { state: "queued" | "processing" }
-  | { state: "succeeded"; resultUrl: string; usage: MediaUsage }
+  | { state: "completed"; resultUrl: string; usage: MediaUsage }
   | { state: "failed"; code: MediaProviderErrorCode; contentRejected: boolean; usage?: MediaUsage };
 
 /**

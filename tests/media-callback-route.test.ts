@@ -121,7 +121,7 @@ beforeEach(() => {
   mocks.getMediaConfig.mockReturnValue(config());
   mocks.getMediaWorkerDeps.mockReturnValue(DEPS);
   mocks.handleMediaCallback.mockResolvedValue("woken");
-  mocks.runMediaWorker.mockResolvedValue({ claimed: 1, succeeded: 1, failed: 0, reconciling: 0, deferred: 0, tombstonesRemoved: 0 });
+  mocks.runMediaWorker.mockResolvedValue({ claimed: 1, completed: 1, failed: 0, reconciling: 0, deferred: 0, tombstonesRemoved: 0 });
 });
 
 afterEach(() => {

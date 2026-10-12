@@ -428,7 +428,7 @@ describe("status", () => {
     const billing = [{ charge_type: "unit", amount: "4.0", package_type: "video" }];
     const { kling: k } = kling(tasks([task({ status: "succeeded", outputs, billing })]));
     await expect(k.status(TASK_ID, signal())).resolves.toEqual({
-      state: "succeeded",
+      state: "completed",
       resultUrl: "https://cdn.kling.example/v1.mp4?sig=abc",
       usage: { units: 4, costUsdMicros: 560_000 },
     });
@@ -551,7 +551,7 @@ describe("findByJobId", () => {
     const done = task({ status: "succeeded", outputs: [{ type: "video", url: "https://cdn.kling.example/v.mp4" }] });
     await expect(kling(tasks([done])).kling.findByJobId(JOB_ID, signal())).resolves.toEqual({
       taskId: TASK_ID,
-      status: { state: "succeeded", resultUrl: "https://cdn.kling.example/v.mp4", usage: {} },
+      status: { state: "completed", resultUrl: "https://cdn.kling.example/v.mp4", usage: {} },
     });
   });
 

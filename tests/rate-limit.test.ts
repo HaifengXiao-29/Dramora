@@ -5,7 +5,16 @@ vi.mock("server-only", () => ({}));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({ rpc: mocks.rpc }) }));
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
-const { clientAddress, consumeRateLimit, hashSubject, isRateLimited, userSubject } = await import("@/lib/rate-limit");
+const {
+  RateLimitUnavailableError,
+  clientAddress,
+  consumeRateLimit,
+  consumeRateLimitStrict,
+  hashSubject,
+  isRateLimited,
+  isRateLimitedStrict,
+  userSubject,
+} = await import("@/lib/rate-limit");
 const { RATE_LIMITS } = await import("@/lib/config/rate-limits");
 const { logger } = await import("@/lib/logger");
 
@@ -100,5 +109,72 @@ describe("isRateLimited", () => {
   it("fails open when the limiter can't be reached", async () => {
     mocks.rpc.mockRejectedValueOnce(new Error("network"));
     expect(await isRateLimited("aiFailures", "u:1")).toBe(false);
+  });
+});
+
+describe("the strict (fail-closed) variants, used only by the media quota (review item R-7)", () => {
+  it("count and check exactly like the fail-open ones while the limiter answers", async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: true, error: null });
+    expect(await consumeRateLimitStrict("mediaAttempts", "u:1")).toBe(true);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("consume_rate_limit", {
+      p_bucket: "media_attempts",
+      p_subject: "u:1",
+      p_limit: RATE_LIMITS.mediaAttempts.limit,
+      p_window_seconds: RATE_LIMITS.mediaAttempts.windowSeconds,
+      p_cost: 1,
+    });
+    mocks.rpc.mockResolvedValueOnce({ data: false, error: null });
+    expect(await consumeRateLimitStrict("mediaAttempts", "u:1")).toBe(false);
+    expect(logger.warn).toHaveBeenCalledWith("rate_limit.exceeded", { limit: "mediaAttempts" });
+
+    mocks.rpc.mockResolvedValueOnce({ data: RATE_LIMITS.mediaFailures.limit - 1, error: null });
+    expect(await isRateLimitedStrict("mediaFailures", "u:1")).toBe(false);
+    mocks.rpc.mockResolvedValueOnce({ data: RATE_LIMITS.mediaFailures.limit, error: null });
+    expect(await isRateLimitedStrict("mediaFailures", "u:1")).toBe(true);
+    expect(mocks.rpc).toHaveBeenLastCalledWith("rate_limit_used", {
+      p_bucket: "media_failures",
+      p_subject: "u:1",
+      p_window_seconds: RATE_LIMITS.mediaFailures.windowSeconds,
+    });
+  });
+
+  it("throw RateLimitUnavailableError (and log) when the limiter errors, can't be reached or doesn't answer", async () => {
+    const answers = [
+      () => mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: "PGRST000", message: "down" } }),
+      () => mocks.rpc.mockRejectedValueOnce(new Error("network")),
+      () => mocks.rpc.mockResolvedValueOnce({ data: null, error: null }),
+    ];
+    for (const answer of answers) {
+      answer();
+      await expect(consumeRateLimitStrict("mediaAttempts", "u:1")).rejects.toBeInstanceOf(RateLimitUnavailableError);
+      answer();
+      await expect(isRateLimitedStrict("mediaFailures", "u:1")).rejects.toBeInstanceOf(RateLimitUnavailableError);
+    }
+    for (const data of ["true", 1, -1, 1.5, "3"]) {
+      mocks.rpc.mockResolvedValueOnce({ data, error: null });
+      mocks.rpc.mockResolvedValueOnce({ data, error: null });
+      const consumed = consumeRateLimitStrict("mediaAttempts", "u:1");
+      await expect(consumed, String(data)).rejects.toBeInstanceOf(RateLimitUnavailableError);
+      if (typeof data === "number" && Number.isSafeInteger(data) && data >= 0) {
+        await isRateLimitedStrict("mediaFailures", "u:1");
+      } else {
+        await expect(isRateLimitedStrict("mediaFailures", "u:1"), String(data)).rejects.toBeInstanceOf(RateLimitUnavailableError);
+      }
+    }
+    expect(logger.error).toHaveBeenCalledWith(
+      "rate_limit.unavailable",
+      expect.objectContaining({ limit: "mediaAttempts", failClosed: true }),
+    );
+    expect(logger.error).toHaveBeenCalledWith(
+      "rate_limit.unavailable",
+      expect.objectContaining({ limit: "mediaFailures", failClosed: true, reason: "invalid_answer" }),
+    );
+  });
+
+  it("leave the fail-open functions fail-open (every other caller)", async () => {
+    mocks.rpc.mockRejectedValueOnce(new Error("network"));
+    expect(await consumeRateLimit("mediaAttempts", "u:1")).toBe(true);
+    mocks.rpc.mockRejectedValueOnce(new Error("network"));
+    expect(await isRateLimited("mediaFailures", "u:1")).toBe(false);
   });
 });

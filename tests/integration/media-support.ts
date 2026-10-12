@@ -29,7 +29,7 @@ import { AI_OPERATIONS } from "@/lib/ai/operations";
 import { renderScreenplay } from "@/lib/episodes/screenplay";
 import { deductCredits, grantCredits, initializeCredits, refundCredits } from "@/lib/credits/service";
 import { getMediaConfig, type MediaConfig } from "@/lib/media/config";
-import { getMediaQuota } from "@/lib/media/quota";
+import { createMediaQuota, getMediaQuota, type MediaQuota } from "@/lib/media/quota";
 import {
   createMediaRepository,
   type MediaAssetRow,
@@ -41,7 +41,7 @@ import type { ImageProvider, VideoProvider } from "@/lib/media/providers/types";
 import { createMediaService, productionVideoTermsConfirmed, type MediaServiceDeps } from "@/lib/media/service";
 import { MEDIA_BUCKET, createSupabaseMediaStorage, mediaPath, type MediaStorage } from "@/lib/media/storage";
 import { runMediaWorker, type MediaTimings, type MediaWorkerDeps, type MediaWorkerSummary } from "@/lib/media/worker";
-import { userSubject } from "@/lib/rate-limit";
+import { consumeRateLimitStrict, isRateLimitedStrict, userSubject } from "@/lib/rate-limit";
 import { createStoryRepository } from "@/lib/stories/repository";
 import type { Database, Json } from "@/types/database";
 
@@ -589,7 +589,29 @@ export type RigOptions = {
    * clips are for video testers only.
    */
   videoTermsConfirmed?: (provider: string) => boolean;
+  /**
+   * The service's per-user in-flight limit. Default: the production quota
+   * (getMediaQuota(), RATE_LIMITS.mediaInFlight). Given: the same quota —
+   * jobs counted in media_jobs, budgets in rate_limit_counters through the
+   * strict (fail-closed) limiter — with this limit, e.g. room for the
+   * per-story limit to be what refuses.
+   */
+  maxRunning?: number;
+  /** Replaces the service's media quota altogether (failure injection). */
+  quota?: MediaQuota;
 };
+
+/** The production media quota's parts with another per-user in-flight limit. */
+function quotaWith(repo: Pick<MediaRepository, "countActiveJobs">, maxRunning: number): MediaQuota {
+  return createMediaQuota({
+    repo,
+    counters: {
+      isLimited: (limit, userId) => isRateLimitedStrict(limit, userSubject(userId)),
+      consume: (limit, userId) => consumeRateLimitStrict(limit, userSubject(userId)),
+    },
+    maxRunning,
+  });
+}
 
 /**
  * The real media service and worker over the local stack, with fresh fake
@@ -621,7 +643,7 @@ export function createRig(admin: SupabaseClient<Database>, options: RigOptions =
     deductCredits,
     refundCredits,
     // The production media quota: active jobs counted in media_jobs, budgets in rate_limit_counters.
-    quota: getMediaQuota(),
+    quota: options.quota ?? (options.maxRunning === undefined ? getMediaQuota() : quotaWith(base, options.maxRunning)),
     now: () => new Date(),
     videoTermsConfirmed: options.videoTermsConfirmed ?? productionVideoTermsConfirmed,
   };
@@ -663,7 +685,7 @@ export function createRig(admin: SupabaseClient<Database>, options: RigOptions =
     return row;
   }
 
-  const settled = (job: MediaJobRow) => ["succeeded", "failed", "cancelled"].includes(job.status);
+  const settled = (job: MediaJobRow) => ["completed", "failed", "cancelled"].includes(job.status);
 
   return {
     tag,
