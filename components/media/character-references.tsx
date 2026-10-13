@@ -11,6 +11,8 @@ import type { CHARACTER_ROLES } from "@/lib/ai/schemas/story";
 import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { MEDIA_CREDIT_COSTS } from "@/lib/config/credits";
 import type { CharacterMedia } from "@/lib/db/media";
+import { EN_APP, type AppI18n } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
 
 /**
  * The story page's "Character references" section (M11 P1.2). The page
@@ -21,6 +23,8 @@ import type { CharacterMedia } from "@/lib/db/media";
  * listed read-only, with their images and their newest job's status (a job
  * may still finish for one, e.g. after an earlier version was restored).
  * Polls only while a listed character's image is queued or generating.
+ * A server component: its copy comes from `i18n` (the page's language);
+ * the client cards read the same strings from AppMessagesProvider.
  */
 
 export type CharacterReferencesProps = {
@@ -35,9 +39,20 @@ export type CharacterReferencesProps = {
   balance: number | null;
   /** How this user can get more credits (getCreditTopUpPath() on the server). */
   creditPath: CreditTopUpPath;
+  /** The app's strings in the page's language (lib/i18n/app.ts); English by default. */
+  i18n?: AppI18n;
 };
 
-export function CharacterReferences({ storyId, characters, media, imageProvider, balance, creditPath }: CharacterReferencesProps) {
+export function CharacterReferences({
+  storyId,
+  characters,
+  media,
+  imageProvider,
+  balance,
+  creditPath,
+  i18n = EN_APP,
+}: CharacterReferencesProps) {
+  const m = i18n.m.media;
   const cost = MEDIA_CREDIT_COSTS.IMAGE;
   const cast = characters.map((character) => ({ ...character, media: media ? profileForName(media, character.name) : null }));
   const castKeys = new Set(characters.map((character) => nameKey(character.name)));
@@ -53,29 +68,26 @@ export function CharacterReferences({ storyId, characters, media, imageProvider,
         <CardHeader>
           <CardTitle>
             <h2 id="character-references-heading" className="text-lg font-semibold">
-              Character references
+              {m.references.title}
             </h2>
           </CardTitle>
-          <CardDescription>
-            Describe how each character looks, generate reference images ({creditsLabel(cost)} each) and approve the
-            one that fits. Saving a description is free.
-          </CardDescription>
+          <CardDescription>{t(m.references.description, { cost: creditsLabel(cost, i18n) })}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
-          {imageProvider === "simulated" ? <SimulatedBanner /> : null}
+          {imageProvider === "simulated" ? <SimulatedBanner i18n={i18n} /> : null}
 
           {media === null ? (
             <Alert>
               <CircleAlert />
-              <AlertTitle>Character references couldn&apos;t be loaded</AlertTitle>
-              <AlertDescription>Reload the page to try again. Nothing was changed or charged.</AlertDescription>
+              <AlertTitle>{m.references.unreadableTitle}</AlertTitle>
+              <AlertDescription>{m.shared.reloadUnchanged}</AlertDescription>
             </Alert>
           ) : (
             <>
               {polling ? <MediaProcessing /> : null}
 
               <div className="@container">
-                <ul className="grid gap-4 @3xl:grid-cols-2" aria-label="Characters">
+                <ul className="grid gap-4 @3xl:grid-cols-2" aria-label={m.shared.characters}>
                   {cast.map((character) => (
                     <CharacterReferenceCard
                       key={nameKey(character.name)}
@@ -91,7 +103,7 @@ export function CharacterReferences({ storyId, characters, media, imageProvider,
                 </ul>
               </div>
 
-              {departed.length > 0 ? <NotInCurrentStory media={departed} /> : null}
+              {departed.length > 0 ? <NotInCurrentStory media={departed} i18n={i18n} /> : null}
             </>
           )}
         </CardContent>
@@ -106,17 +118,15 @@ export function CharacterReferences({ storyId, characters, media, imageProvider,
  * returns. Each shows its ready images and its newest job's status, so a
  * generation that finishes or fails for one is never out of sight.
  */
-function NotInCurrentStory({ media }: { media: readonly CharacterMedia[] }) {
+function NotInCurrentStory({ media, i18n }: { media: readonly CharacterMedia[]; i18n: AppI18n }) {
+  const m = i18n.m.media.references;
   return (
     <section aria-labelledby="character-references-departed-heading" className="space-y-3 border-t pt-5">
       <div className="space-y-1">
         <h3 id="character-references-departed-heading" className="text-base font-semibold">
-          Not in the current story
+          {m.departed.title}
         </h3>
-        <p className="text-sm text-muted-foreground">
-          These characters aren&apos;t in the story&apos;s current version. Their descriptions and images are kept and
-          come back into use if a character of the same name returns.
-        </p>
+        <p className="text-sm text-muted-foreground">{m.departed.body}</p>
       </div>
       <ul className="grid gap-3 sm:grid-cols-2">
         {media.map(({ profile, references, latestJob }) => {
@@ -124,11 +134,11 @@ function NotInCurrentStory({ media }: { media: readonly CharacterMedia[] }) {
           const others = references
             .map((image, index) => ({ image, number: references.length - index }))
             .filter(({ image }) => image.id !== approved?.id);
-          const status = jobStatusCopy(latestJob);
+          const status = jobStatusCopy(latestJob, i18n);
           const details = [
-            { label: "Appearance", value: profile.appearance },
-            { label: "Wardrobe", value: profile.wardrobe },
-            { label: "Consistent traits", value: profile.consistentTraits },
+            { key: "appearance", label: m.fields.appearance.label, value: profile.appearance },
+            { key: "wardrobe", label: m.fields.wardrobe.label, value: profile.wardrobe },
+            { key: "consistentTraits", label: m.fields.consistentTraits.label, value: profile.consistentTraits },
           ].filter((detail) => detail.value.trim() !== "");
           return (
             <li key={profile.id} className="min-w-0 space-y-3 rounded-lg border p-3">
@@ -138,7 +148,7 @@ function NotInCurrentStory({ media }: { media: readonly CharacterMedia[] }) {
                   <img
                     src={`/api/media/assets/${approved.id}`}
                     loading="lazy"
-                    alt={`${profile.displayName} — approved reference image`}
+                    alt={t(m.departed.approvedAlt, { name: profile.displayName })}
                     width={approved.width}
                     height={approved.height}
                     className="aspect-[9/16] h-auto w-16 shrink-0 rounded-md border object-cover"
@@ -147,19 +157,19 @@ function NotInCurrentStory({ media }: { media: readonly CharacterMedia[] }) {
                 <div className="min-w-0 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <h4 className="font-medium break-words">{profile.displayName}</h4>
-                    {approved ? <Badge variant="outline">Approved reference</Badge> : null}
+                    {approved ? <Badge variant="outline">{i18n.m.media.shared.approvedReference}</Badge> : null}
                   </div>
                   {details.length > 0 ? (
                     <dl className="space-y-1 text-sm">
                       {details.map((detail) => (
-                        <div key={detail.label}>
+                        <div key={detail.key}>
                           <dt className="text-xs font-medium text-muted-foreground">{detail.label}</dt>
                           <dd className="break-words whitespace-pre-line">{detail.value}</dd>
                         </div>
                       ))}
                     </dl>
                   ) : (
-                    <p className="text-sm text-muted-foreground italic">No description saved.</p>
+                    <p className="text-sm text-muted-foreground italic">{m.departed.noDescription}</p>
                   )}
                 </div>
               </div>
@@ -170,14 +180,14 @@ function NotInCurrentStory({ media }: { media: readonly CharacterMedia[] }) {
                 </div>
               ) : null}
               {others.length > 0 ? (
-                <ul className="flex flex-wrap gap-2" aria-label={`Other reference images of ${profile.displayName}`}>
+                <ul className="flex flex-wrap gap-2" aria-label={t(m.departed.othersLabel, { name: profile.displayName })}>
                   {others.map(({ image, number }) => (
                     <li key={image.id}>
                       {/* eslint-disable-next-line @next/next/no-img-element -- same-origin, session-checked route; next/image can't forward the session */}
                       <img
                         src={`/api/media/assets/${image.id}`}
                         loading="lazy"
-                        alt={`${profile.displayName} — reference image ${number}`}
+                        alt={t(m.imageLabel, { name: profile.displayName, number })}
                         width={image.width}
                         height={image.height}
                         className="aspect-[9/16] h-auto w-12 rounded-md border object-cover"

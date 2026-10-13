@@ -4,17 +4,14 @@ import Link from "next/link";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { ProjectMediaCancel } from "@/components/media/project-media-cancel";
 import {
-  READ_ONLY_COPY,
-  READ_ONLY_TITLE,
-  SHOTS_READ_ONLY_COPY,
-  SHOTS_READ_ONLY_TITLE,
   characterJobOverview,
   limitNotes,
-  plural,
+  readOnlyCopy,
   shotGroupHref,
   shotGroupLabel,
   shotJobOverview,
   shotTitles,
+  shotsReadOnlyCopy,
   storyMediaHref,
   totalsList,
   type OverviewJobStatus,
@@ -24,6 +21,8 @@ import { audioLabel, durationLabel, measuredDuration } from "@/components/media/
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import type { ProjectMediaCharacter, ProjectMediaOverview, ProjectMediaShot, ProjectMediaStory } from "@/lib/db/media";
+import { EN_APP, type AppI18n } from "@/lib/i18n/app";
+import { plural, t } from "@/lib/i18n/format";
 import { cn } from "@/lib/utils";
 
 /**
@@ -37,78 +36,82 @@ import { cn } from "@/lib/utils";
  * has media in the project; in the second case (and for shots, when clips
  * aren't available) it says so and offers Cancel only for jobs that are
  * queued and were never sent to the provider. A snapshot of when the page
- * loaded: it doesn't poll, and it never shows a progress figure.
+ * loaded: it doesn't poll, and it never shows a progress figure. A server
+ * component: its copy comes from `i18n`, the page's language (the Cancel
+ * buttons, client components, read the same strings from the provider).
  */
 
 export type ProjectMediaProps = {
   /** The project's media, or null when it couldn't be read. */
   overview: ProjectMediaOverview | null;
   mode: ProjectMediaMode;
+  /** The app's strings in the page's language (lib/i18n/app.ts); English by default. */
+  i18n?: AppI18n;
 };
 
 const linkClass =
   "rounded-sm hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none";
 
-export function ProjectMedia({ overview, mode }: ProjectMediaProps) {
+export function ProjectMedia({ overview, mode, i18n = EN_APP }: ProjectMediaProps) {
+  const m = i18n.m.media.project;
   const readOnly = !mode.referencesLive;
   const hasShots = overview?.stories.some((story) => story.shotGroups.length > 0) ?? false;
   const shotsReadOnly = mode.referencesLive && !mode.shotsLive && hasShots;
-  const notes = overview ? limitNotes(overview) : [];
+  const notes = overview ? limitNotes(overview, i18n) : [];
+  const readOnlyNotice = readOnlyCopy(i18n);
+  const shotsReadOnlyNotice = shotsReadOnlyCopy(i18n);
 
   return (
     <section aria-labelledby="project-media-heading">
       <Card className="shadow-xs">
         <CardHeader>
           <CardTitle>
-            <h2 id="project-media-heading">Media</h2>
+            <h2 id="project-media-heading">{m.title}</h2>
           </CardTitle>
-          <CardDescription>
-            {readOnly
-              ? "Character references and video shots made for this project's stories."
-              : "Character references and video shots made for this project's stories. Characters are described and approved on each story's page, shots are made on each episode's page."}
-          </CardDescription>
+          <CardDescription>{readOnly ? m.description : m.descriptionLive}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
           {readOnly ? (
             <Alert role="status">
               <Info />
-              <AlertTitle>{READ_ONLY_TITLE}</AlertTitle>
-              <AlertDescription>{READ_ONLY_COPY}</AlertDescription>
+              <AlertTitle>{readOnlyNotice.title}</AlertTitle>
+              <AlertDescription>{readOnlyNotice.body}</AlertDescription>
             </Alert>
           ) : null}
           {shotsReadOnly ? (
             <Alert role="status">
               <Info />
-              <AlertTitle>{SHOTS_READ_ONLY_TITLE}</AlertTitle>
-              <AlertDescription>{SHOTS_READ_ONLY_COPY}</AlertDescription>
+              <AlertTitle>{shotsReadOnlyNotice.title}</AlertTitle>
+              <AlertDescription>{shotsReadOnlyNotice.body}</AlertDescription>
             </Alert>
           ) : null}
 
           {overview === null ? (
             <p className="flex items-start gap-2 text-sm text-muted-foreground" role="alert">
               <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              We couldn&apos;t load this project&apos;s media. Please refresh to try again.
+              {m.unreadable}
             </p>
           ) : overview.stories.length === 0 ? (
             <EmptyState
               headingLevel="h3"
               icon={ImageIcon}
-              title="No media yet"
-              description="Character reference images are made on a story's page, and video shots on an episode's page. They'll be listed here. Open one of this project's stories (see Stories) to start."
+              title={m.empty.title}
+              description={m.empty.description}
             />
           ) : (
             <>
-              <Totals overview={overview} />
+              <Totals overview={overview} i18n={i18n} />
               {notes.length > 0 ? (
                 <ul className="space-y-1 text-xs text-muted-foreground">
-                  {notes.map((note) => (
-                    <li key={note}>{note}</li>
+                  {notes.map((note, index) => (
+                    // A fixed list in a fixed order (limitNotes): its place is a stable key in every language.
+                    <li key={index}>{note}</li>
                   ))}
                 </ul>
               ) : null}
               <div className="space-y-8">
                 {overview.stories.map((story) => (
-                  <StoryMedia key={story.id} story={story} mode={mode} />
+                  <StoryMedia key={story.id} story={story} mode={mode} i18n={i18n} />
                 ))}
               </div>
             </>
@@ -119,25 +122,27 @@ export function ProjectMedia({ overview, mode }: ProjectMediaProps) {
   );
 }
 
-function Totals({ overview }: { overview: ProjectMediaOverview }) {
+function Totals({ overview, i18n }: { overview: ProjectMediaOverview; i18n: AppI18n }) {
   return (
     <div className="space-y-2">
       <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        {totalsList(overview.totals).map((item) => (
-          <div key={item.label} className="min-w-0 rounded-lg border px-3 py-2">
+        {totalsList(overview.totals, i18n).map((item, index) => (
+          // A fixed list in a fixed order (totalsList): its place is a stable key in every language.
+          <div key={index} className="min-w-0 rounded-lg border px-3 py-2">
             <dt className="text-xs text-muted-foreground">{item.label}</dt>
             <dd className="text-lg font-semibold tabular-nums">{item.value}</dd>
           </div>
         ))}
       </dl>
       {overview.totals.jobsRunning > 0 ? (
-        <p className="text-xs text-muted-foreground">Statuses are as of when this page loaded. Refresh to see the latest.</p>
+        <p className="text-xs text-muted-foreground">{i18n.m.media.project.asOf}</p>
       ) : null}
     </div>
   );
 }
 
-function StoryMedia({ story, mode }: { story: ProjectMediaStory; mode: ProjectMediaMode }) {
+function StoryMedia({ story, mode, i18n }: { story: ProjectMediaStory; mode: ProjectMediaMode; i18n: AppI18n }) {
+  const m = i18n.m.media;
   const headingId = `project-media-story-${story.id}`;
   return (
     <section aria-labelledby={headingId} className="space-y-4">
@@ -149,10 +154,10 @@ function StoryMedia({ story, mode }: { story: ProjectMediaStory; mode: ProjectMe
 
       {story.characters.length > 0 ? (
         <div className="space-y-2">
-          <h4 className="text-sm font-medium">Characters</h4>
+          <h4 className="text-sm font-medium">{m.shared.characters}</h4>
           <ul className="grid gap-3 sm:grid-cols-2">
             {story.characters.map((character) => (
-              <CharacterItem key={character.id} character={character} live={mode.referencesLive} />
+              <CharacterItem key={character.id} character={character} live={mode.referencesLive} i18n={i18n} />
             ))}
           </ul>
         </div>
@@ -160,20 +165,20 @@ function StoryMedia({ story, mode }: { story: ProjectMediaStory; mode: ProjectMe
 
       {story.shotGroups.length > 0 ? (
         <div className="space-y-4">
-          <h4 className="text-sm font-medium">Video shots</h4>
+          <h4 className="text-sm font-medium">{m.project.videoShots}</h4>
           {story.shotGroups.map((group) => {
             const groupId = `project-media-version-${group.episodeVersionId}`;
-            const titles = shotTitles(group.shots);
+            const titles = shotTitles(group.shots, i18n);
             return (
               <section key={group.episodeVersionId} aria-labelledby={groupId} className="space-y-2">
                 <h5 id={groupId} className="text-sm font-medium">
                   <Link href={shotGroupHref(story.id, group)} className={linkClass}>
-                    {shotGroupLabel(group)}
+                    {shotGroupLabel(group, i18n)}
                   </Link>
                 </h5>
                 <ul className="space-y-3">
                   {group.shots.map((entry, index) => (
-                    <ShotItem key={entry.shot.id} entry={entry} title={titles[index]} live={mode.shotsLive} />
+                    <ShotItem key={entry.shot.id} entry={entry} title={titles[index]} live={mode.shotsLive} i18n={i18n} />
                   ))}
                 </ul>
               </section>
@@ -198,9 +203,10 @@ function StatusLine({ status }: { status: OverviewJobStatus }) {
   );
 }
 
-function CharacterItem({ character, live }: { character: ProjectMediaCharacter; live: boolean }) {
+function CharacterItem({ character, live, i18n }: { character: ProjectMediaCharacter; live: boolean; i18n: AppI18n }) {
+  const m = i18n.m.media;
   const headingId = `project-media-character-${character.id}`;
-  const status = characterJobOverview(character.latestJob, live);
+  const status = characterJobOverview(character.latestJob, live, i18n);
   const approved = character.approvedReference;
   return (
     <li className="flex min-w-0 gap-3 rounded-lg border p-3">
@@ -211,7 +217,7 @@ function CharacterItem({ character, live }: { character: ProjectMediaCharacter; 
             <img
               src={`/api/media/assets/${approved.id}`}
               loading="lazy"
-              alt={`${character.displayName} — approved reference`}
+              alt={t(m.project.approvedAlt, { name: character.displayName })}
               width={approved.width}
               height={approved.height}
               className="h-full w-full object-cover"
@@ -232,28 +238,29 @@ function CharacterItem({ character, live }: { character: ProjectMediaCharacter; 
             {approved ? (
               <>
                 <BadgeCheck className="size-3.5 shrink-0" aria-hidden="true" />
-                Approved reference
+                {m.shared.approvedReference}
               </>
             ) : (
-              "No approved reference yet"
+              m.project.noApprovedReference
             )}
             <span aria-hidden="true">·</span>
-            {plural(character.referenceCount, "reference image", "reference images")}
+            {plural(m.project.referenceImages, character.referenceCount, i18n.locale)}
           </p>
         </div>
         {status ? <StatusLine status={status} /> : null}
         {status?.cancellable && character.latestJob ? (
-          <ProjectMediaCancel jobId={character.latestJob.id} label={`of a reference image of ${character.displayName}`} focusId={headingId} />
+          <ProjectMediaCancel jobId={character.latestJob.id} label={t(m.project.cancelReference, { name: character.displayName })} focusId={headingId} />
         ) : null}
       </div>
     </li>
   );
 }
 
-function ShotItem({ entry, title, live }: { entry: ProjectMediaShot; title: string; live: boolean }) {
+function ShotItem({ entry, title, live, i18n }: { entry: ProjectMediaShot; title: string; live: boolean; i18n: AppI18n }) {
+  const m = i18n.m.media;
   const headingId = `project-media-shot-${entry.shot.id}`;
-  const keyframe = shotJobOverview(entry.keyframeJob, "keyframe", live);
-  const clip = shotJobOverview(entry.clipJob, "video_clip", live);
+  const keyframe = shotJobOverview(entry.keyframeJob, "keyframe", live, i18n);
+  const clip = shotJobOverview(entry.clipJob, "video_clip", live, i18n);
   const take = entry.selectedTake;
   return (
     <li className="flex min-w-0 gap-3 rounded-lg border p-3">
@@ -284,30 +291,34 @@ function ShotItem({ entry, title, live }: { entry: ProjectMediaShot; title: stri
           </p>
           <p className="line-clamp-2 text-xs break-words text-muted-foreground">{entry.shot.prompt}</p>
           <p className="text-xs text-muted-foreground">
-            {durationLabel(entry.shot.durationSeconds)} · {audioLabel(entry.shot.audioMode)}
+            {durationLabel(entry.shot.durationSeconds, i18n)} · {audioLabel(entry.shot.audioMode, i18n)}
           </p>
         </div>
         <dl className="grid gap-3 text-xs sm:grid-cols-2">
           <div className="min-w-0 space-y-1">
-            <dt className="font-medium">Keyframe</dt>
+            <dt className="font-medium">{m.shared.keyframe}</dt>
             <dd className="space-y-1">
-              <p className="text-muted-foreground">{entry.approvedKeyframe ? "Approved" : "Not approved yet"}</p>
+              <p className="text-muted-foreground">{entry.approvedKeyframe ? m.project.keyframeApproved : m.project.keyframeNotApproved}</p>
               {keyframe ? <StatusLine status={keyframe} /> : null}
               {keyframe?.cancellable && entry.keyframeJob ? (
-                <ProjectMediaCancel jobId={entry.keyframeJob.id} label={`of the keyframe of ${title}`} focusId={headingId} />
+                <ProjectMediaCancel jobId={entry.keyframeJob.id} label={t(m.project.cancelKeyframe, { shot: title })} focusId={headingId} />
               ) : null}
             </dd>
           </div>
           <div className="min-w-0 space-y-1">
-            <dt className="font-medium">Clip</dt>
+            <dt className="font-medium">{m.shared.clip}</dt>
             <dd className="space-y-1">
               <p className="text-muted-foreground">
-                {take ? `Take selected (${measuredDuration(take.durationMs) ?? durationLabel(entry.shot.durationSeconds)})` : "No take yet"} ·{" "}
-                {plural(entry.takeCount, "take", "takes")}
+                {take
+                  ? t(m.project.takeSelected, {
+                      duration: measuredDuration(take.durationMs, i18n) ?? durationLabel(entry.shot.durationSeconds, i18n),
+                    })
+                  : m.project.noTake}{" "}
+                · {plural(m.project.takes, entry.takeCount, i18n.locale)}
               </p>
               {clip ? <StatusLine status={clip} /> : null}
               {clip?.cancellable && entry.clipJob ? (
-                <ProjectMediaCancel jobId={entry.clipJob.id} label={`of the clip of ${title}`} focusId={headingId} />
+                <ProjectMediaCancel jobId={entry.clipJob.id} label={t(m.project.cancelClip, { shot: title })} focusId={headingId} />
               ) : null}
             </dd>
           </div>

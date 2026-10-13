@@ -1,5 +1,5 @@
 import { episodePath } from "@/components/episodes/labels";
-import { CANCEL_HINT, jobStatusCopy, type JobStatusCopy } from "@/components/media/labels";
+import { cancelHint, jobStatusCopy, type JobStatusCopy } from "@/components/media/labels";
 import { shotJobStatusCopy } from "@/components/media/shot-labels";
 import type {
   CharacterMediaJob,
@@ -9,6 +9,8 @@ import type {
   ShotJob,
   ShotJobKind,
 } from "@/lib/db/media";
+import { EN_APP, type AppI18n } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
 import type { MediaAvailability } from "@/lib/media/service";
 
 /**
@@ -22,7 +24,8 @@ import type { MediaAvailability } from "@/lib/media/service";
  * for jobs that are queued and were never sent to the provider (the server
  * checks again: cancelMediaJobAction → NOT_CANCELLABLE). Statuses reuse the
  * story and episode pages' titles (P1.2 / P1.3) and never show a progress
- * figure: there is none to report.
+ * figure: there is none to report. Copy comes from the `media` dictionary in
+ * the language `i18n` names (English by default).
  */
 
 /** Where the media of the overview can be worked on right now. */
@@ -47,24 +50,37 @@ export function showProjectMediaTab(availability: MediaAvailability, overview: P
   return availability.available || (overview !== null && overview.stories.length > 0);
 }
 
-export const READ_ONLY_TITLE = "Media is read-only here for now";
-export const READ_ONLY_COPY =
-  "Media generation isn't available to your account right now, so nothing new can be started. What you've made stays listed here, and generations already started may wait until it's available again. You can cancel a generation that hasn't been sent to the provider yet — cancelled generations are refunded.";
-export const SHOTS_READ_ONLY_TITLE = "Shots are read-only here for now";
-export const SHOTS_READ_ONLY_COPY =
-  "Video clips aren't available to your account right now, so episode pages don't show these shots. They stay listed here, and you can cancel a keyframe or clip that hasn't been sent to the provider yet — cancelled generations are refunded.";
-export const CANCEL_HINT_COPY = CANCEL_HINT;
+/** The read-only notice: media isn't available to the user (the tab only shows what they made). */
+export function readOnlyCopy(i18n: AppI18n = EN_APP): { title: string; body: string } {
+  return i18n.m.media.project.readOnly;
+}
 
-const REFUNDED_IF_FAILS = "If it fails, your credits are refunded automatically.";
+/** The shots' read-only notice: clips aren't available to the user. */
+export function shotsReadOnlyCopy(i18n: AppI18n = EN_APP): { title: string; body: string } {
+  return i18n.m.media.project.shotsReadOnly;
+}
+
+/** The hint under the tab's Cancel buttons (labels.ts cancelHint). */
+export function cancelHintCopy(i18n: AppI18n = EN_APP): string {
+  return cancelHint(i18n);
+}
+
+// The same in English (kept for older imports; the UI uses the functions above).
+export const READ_ONLY_TITLE = readOnlyCopy().title;
+export const READ_ONLY_COPY = readOnlyCopy().body;
+export const SHOTS_READ_ONLY_TITLE = shotsReadOnlyCopy().title;
+export const SHOTS_READ_ONLY_COPY = shotsReadOnlyCopy().body;
+export const CANCEL_HINT_COPY = cancelHintCopy();
 
 /**
  * A finished job's refund state, worded exactly as the story and episode
  * pages word it (describeMediaFailure's credits sentence): "refunded" only
  * when it is; a failed charge is never called refunded.
  */
-export function refundNote(code: string | null, refunded: boolean): string {
-  if (code === "CREDITS_FAILED") return refunded ? "You haven't been charged." : "If a charge went through, your credits will be returned.";
-  return refunded ? "Your credits were refunded." : "Your refund is pending.";
+export function refundNote(code: string | null, refunded: boolean, i18n: AppI18n = EN_APP): string {
+  const m = i18n.m.media.project.refund;
+  if (code === "CREDITS_FAILED") return refunded ? m.notCharged : m.chargeReturned;
+  return refunded ? m.refunded : m.pending;
 }
 
 export type OverviewJobStatus = {
@@ -85,6 +101,7 @@ function overviewStatus(
   job: { status: string; submittedAt: string | null; errorCode: string | null; creditsRefunded: boolean },
   live: boolean,
   cancellable: boolean,
+  i18n: AppI18n,
 ): OverviewJobStatus | null {
   if (!copy) return null;
   const finished = copy.tone !== "progress";
@@ -93,23 +110,23 @@ function overviewStatus(
     tone: copy.tone,
     title: copy.title,
     // Live: the full story / episode page wording (retryable or not — that page can try again). Read-only: only the refund state.
-    detail: !finished ? REFUNDED_IF_FAILS : live ? copy.description : refundNote(code, job.creditsRefunded),
+    detail: !finished ? i18n.m.media.status.refundedIfFails : live ? copy.description : refundNote(code, job.creditsRefunded, i18n),
     cancellable: !live && cancellable && neverSent(job),
   };
 }
 
 /** A character's newest reference job, or null when there's nothing to say (none, or it completed). */
-export function characterJobOverview(job: CharacterMediaJob | null, live: boolean): OverviewJobStatus | null {
+export function characterJobOverview(job: CharacterMediaJob | null, live: boolean, i18n: AppI18n = EN_APP): OverviewJobStatus | null {
   if (!job) return null;
-  return overviewStatus(jobStatusCopy(job), job, live, job.status === "queued");
+  return overviewStatus(jobStatusCopy(job, i18n), job, live, job.status === "queued", i18n);
 }
 
 /** A shot's newest keyframe or clip job, or null when there's nothing to say (none, or it completed). */
-export function shotJobOverview(job: ShotJob | null, kind: ShotJobKind, live: boolean): OverviewJobStatus | null {
+export function shotJobOverview(job: ShotJob | null, kind: ShotJobKind, live: boolean, i18n: AppI18n = EN_APP): OverviewJobStatus | null {
   if (!job) return null;
   // The titles don't depend on the provider; only the no-cancel line does, which the overview doesn't show.
-  const copy = shotJobStatusCopy(job, kind, "kling");
-  return overviewStatus(copy, job, live, copy?.cancellable ?? false);
+  const copy = shotJobStatusCopy(job, kind, "kling", i18n);
+  return overviewStatus(copy, job, live, copy?.cancellable ?? false, i18n);
 }
 
 /** The story page, where its character references are made and approved. */
@@ -123,46 +140,49 @@ export function shotGroupHref(storyId: string, group: Pick<ProjectMediaShotGroup
 }
 
 /** "Episode 3 · version 2 (current)". */
-export function shotGroupLabel(group: Pick<ProjectMediaShotGroup, "episodeNumber" | "versionNumber" | "current">): string {
-  const version = group.versionNumber === null ? "" : ` · version ${group.versionNumber}`;
-  return `Episode ${group.episodeNumber}${version}${group.current ? " (current)" : ""}`;
+export function shotGroupLabel(group: Pick<ProjectMediaShotGroup, "episodeNumber" | "versionNumber" | "current">, i18n: AppI18n = EN_APP): string {
+  const m = i18n.m.media.project.group;
+  const params = { episode: group.episodeNumber, version: group.versionNumber ?? "" };
+  if (group.versionNumber === null) return t(group.current ? m.current : m.plain, params);
+  return t(group.current ? m.currentVersion : m.version, params);
 }
 
 /** "Scene 2, shot 1" for each shot of a version, numbered within its scene as the episode page numbers them. */
-export function shotTitles(shots: readonly { shot: { sceneNumber: number } }[]): string[] {
+export function shotTitles(shots: readonly { shot: { sceneNumber: number } }[], i18n: AppI18n = EN_APP): string[] {
   const perScene = new Map<number, number>();
   return shots.map(({ shot }) => {
     const index = (perScene.get(shot.sceneNumber) ?? 0) + 1;
     perScene.set(shot.sceneNumber, index);
-    return `Scene ${shot.sceneNumber}, shot ${index}`;
+    return t(i18n.m.media.project.shotTitle, { scene: shot.sceneNumber, shot: index });
   });
 }
 
+/** "1 take" / "3 takes" from English words (kept for older imports; the UI uses the dictionary's plurals). */
 export function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
 /** The totals row, in order. */
-export function totalsList(totals: ProjectMediaTotals): { label: string; value: string }[] {
+export function totalsList(totals: ProjectMediaTotals, i18n: AppI18n = EN_APP): { label: string; value: string }[] {
+  const m = i18n.m.media.project.totals;
   return [
-    { label: "References approved", value: `${totals.referencesApproved} of ${totals.characters}` },
-    { label: "Shots", value: String(totals.shots) },
-    { label: "Clips ready", value: String(totals.clipsReady) },
-    { label: "Generations running", value: String(totals.jobsRunning) },
-    { label: "Generations failed", value: String(totals.jobsFailed) },
-    { label: "Generations refunded", value: String(totals.jobsRefunded) },
+    { label: m.referencesApproved, value: t(m.referencesValue, { approved: totals.referencesApproved, total: totals.characters }) },
+    { label: m.shots, value: String(totals.shots) },
+    { label: m.clipsReady, value: String(totals.clipsReady) },
+    { label: m.jobsRunning, value: String(totals.jobsRunning) },
+    { label: m.jobsFailed, value: String(totals.jobsFailed) },
+    { label: m.jobsRefunded, value: String(totals.jobsRefunded) },
   ];
 }
 
 /** What the bounded reads left out, as the tab says it ("showing the first N"), plus how the totals then count. */
-export function limitNotes({ limited, bounds }: Pick<ProjectMediaOverview, "limited" | "bounds">): string[] {
+export function limitNotes({ limited, bounds }: Pick<ProjectMediaOverview, "limited" | "bounds">, i18n: AppI18n = EN_APP): string[] {
+  const m = i18n.m.media.project.limits;
   const notes: string[] = [];
-  if (limited.stories) {
-    notes.push(`Showing the first ${bounds.stories} stories with media, newest first (from this project's ${bounds.storyScan} newest stories).`);
-  }
-  if (limited.characters) notes.push(`Showing the ${bounds.characters} newest characters.`);
-  if (limited.shots) notes.push(`Showing the ${bounds.shots} newest shots.`);
-  if (limited.details) notes.push("Some older statuses or files of very busy characters or shots aren't included.");
-  if (notes.length > 0) notes.push("The totals count only what's shown here.");
+  if (limited.stories) notes.push(t(m.stories, { stories: bounds.stories, scan: bounds.storyScan }));
+  if (limited.characters) notes.push(t(m.characters, { count: bounds.characters }));
+  if (limited.shots) notes.push(t(m.shots, { count: bounds.shots }));
+  if (limited.details) notes.push(m.details);
+  if (notes.length > 0) notes.push(m.totals);
   return notes;
 }

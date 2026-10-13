@@ -10,9 +10,11 @@ import { creditOutcome } from "@/components/analyzer/labels";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { Button } from "@/components/ui/button";
 import { loadMoreAnalyses } from "@/lib/analyzer/history-actions";
-import { sourceKindLabel } from "@/lib/config/analyzer";
 import type { AnalysisPage, AnalysisSummary } from "@/lib/db/analyses";
 import { formatDateTime } from "@/lib/format";
+import { sourceKindDisplay, type AppI18n } from "@/lib/i18n/app";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { plural } from "@/lib/i18n/format";
 import { cn } from "@/lib/utils";
 
 type AnalysisHistoryProps = {
@@ -25,6 +27,8 @@ type AnalysisHistoryProps = {
 
 /** The user's analyses, newest first, with cursor-based "Load more". The first page is server-rendered. */
 export function AnalysisHistory({ initialPage, projectNames, projectId }: AnalysisHistoryProps) {
+  const i18n = useAppI18n();
+  const m = i18n.m.analyzer.history;
   const [items, setItems] = useState<AnalysisSummary[]>(initialPage.items);
   const [cursor, setCursor] = useState(initialPage.nextCursor);
   const [announcement, setAnnouncement] = useState("");
@@ -46,7 +50,7 @@ export function AnalysisHistory({ initialPage, projectNames, projectId }: Analys
         result = await loadMoreAnalyses(cursor, projectId);
       } catch {
         // Network failure: keep what's shown, let the user retry.
-        toast.error("Couldn't load more analyses. Please try again.");
+        toast.error(m.loadFailed);
         return;
       }
       if (result.status === "error") {
@@ -57,11 +61,7 @@ export function AnalysisHistory({ initialPage, projectNames, projectId }: Analys
       const fresh = result.page.items.filter((item) => !seen.has(item.id));
       setItems((current) => [...current, ...fresh]);
       setCursor(result.page.nextCursor);
-      setAnnouncement(
-        fresh.length === 0
-          ? "No more analyses."
-          : `Loaded ${fresh.length} more ${fresh.length === 1 ? "analysis" : "analyses"}.`,
-      );
+      setAnnouncement(fresh.length === 0 ? m.noMore : plural(m.loaded, fresh.length, i18n.locale));
       setFocusId(fresh[0]?.id ?? null);
     });
   }
@@ -71,17 +71,22 @@ export function AnalysisHistory({ initialPage, projectNames, projectId }: Analys
       <EmptyState
         headingLevel="h3"
         icon={History}
-        title="No analyses yet"
-        description="Analyses you run appear here, so you can come back to them any time."
+        title={m.emptyTitle}
+        description={m.emptyDescription}
       />
     );
   }
 
   return (
     <div className="space-y-4">
-      <ul ref={listRef} className="-mx-2 divide-y" aria-label="Analyses, newest first">
+      <ul ref={listRef} className="-mx-2 divide-y" aria-label={m.listLabel}>
         {items.map((item) => (
-          <HistoryRow key={item.id} item={item} projectName={item.projectId ? projectNames[item.projectId] : undefined} />
+          <HistoryRow
+            key={item.id}
+            item={item}
+            projectName={item.projectId ? projectNames[item.projectId] : undefined}
+            i18n={i18n}
+          />
         ))}
       </ul>
 
@@ -99,18 +104,18 @@ export function AnalysisHistory({ initialPage, projectNames, projectId }: Analys
             aria-disabled={pending}
           >
             {pending ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
-            {pending ? "Loading…" : "Load more"}
+            {pending ? m.loading : m.loadMore}
           </Button>
         </div>
       ) : items.length > initialPage.items.length || initialPage.nextCursor ? (
-        <p className="text-center text-xs text-muted-foreground">That&apos;s everything.</p>
+        <p className="text-center text-xs text-muted-foreground">{m.end}</p>
       ) : null}
     </div>
   );
 }
 
-function HistoryRow({ item, projectName }: { item: AnalysisSummary; projectName?: string }) {
-  const credits = creditOutcome(item);
+function HistoryRow({ item, projectName, i18n }: { item: AnalysisSummary; projectName?: string; i18n: AppI18n }) {
+  const credits = creditOutcome(item, i18n);
 
   return (
     <li className="relative rounded-lg px-2 py-3 transition-colors hover:bg-muted/50 has-[a:focus-visible]:ring-3 has-[a:focus-visible]:ring-ring/50">
@@ -124,14 +129,14 @@ function HistoryRow({ item, projectName }: { item: AnalysisSummary; projectName?
             >
               {item.title}
             </Link>
-            <AnalysisStatusBadge status={item.status} />
+            <AnalysisStatusBadge status={item.status} i18n={i18n} />
           </div>
           <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-            <span className="break-words">{projectName ?? "No project"}</span>
+            <span className="break-words">{projectName ?? i18n.m.analyzer.history.noProject}</span>
             <span aria-hidden="true">·</span>
-            <span>{sourceKindLabel(item.sourceKind)}</span>
+            <span>{sourceKindDisplay(item.sourceKind, i18n)}</span>
             <span aria-hidden="true">·</span>
-            <time dateTime={item.createdAt}>{formatDateTime(item.createdAt)}</time>
+            <time dateTime={item.createdAt}>{formatDateTime(item.createdAt, i18n.locale)}</time>
           </p>
           {item.sourcePreview ? (
             <p className="line-clamp-2 text-sm break-words text-muted-foreground">{item.sourcePreview}</p>

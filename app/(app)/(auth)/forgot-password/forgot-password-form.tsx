@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { requestPasswordReset, type ForgotPasswordState } from "@/lib/auth/password-actions";
+import { useAppI18n } from "@/lib/i18n/app-client";
 
 const initialState: ForgotPasswordState = { status: "idle" };
 
@@ -50,6 +51,7 @@ function ResetRequest({ defaultEmail, linkExpired, focusOnMount, onSendAnother }
   const [state, formAction, pending] = useActionState(requestPasswordReset, initialState);
   const errors = state.fieldErrors ?? {};
   const emailRef = useFocusOnMount<HTMLInputElement>(focusOnMount);
+  const { account: m } = useAppI18n().m;
 
   // Replace the form with the confirmation, so it isn't resubmitted by accident.
   if (state.status === "success") {
@@ -59,15 +61,12 @@ function ResetRequest({ defaultEmail, linkExpired, focusOnMount, onSendAnother }
   return (
     <form action={formAction} className="space-y-4" noValidate>
       {linkExpired ? (
-        <Notice variant="warning">
-          That password reset link is invalid or has expired, or it was opened in a different browser. Request a new
-          one below.
-        </Notice>
+        <Notice variant="warning">{m.forgotPassword.linkExpired}</Notice>
       ) : null}
       <FormMessage state={state} />
 
       <div className="space-y-2">
-        <Label htmlFor="email">Email</Label>
+        <Label htmlFor="email">{m.fields.email}</Label>
         <Input
           ref={emailRef}
           id="email"
@@ -82,8 +81,8 @@ function ResetRequest({ defaultEmail, linkExpired, focusOnMount, onSendAnother }
         <FieldError id="email-error" errors={errors.email} />
       </div>
 
-      <SubmitButton pending={pending} pendingLabel="Sending link…" className="w-full">
-        Send reset link
+      <SubmitButton pending={pending} pendingLabel={m.forgotPassword.submitting} className="w-full">
+        {m.forgotPassword.submit}
       </SubmitButton>
     </form>
   );
@@ -92,6 +91,7 @@ function ResetRequest({ defaultEmail, linkExpired, focusOnMount, onSendAnother }
 function SentConfirmation({ state, onSendAnother }: { state: ForgotPasswordState; onSendAnother: () => void }) {
   // Focused when it appears: a newly inserted status message isn't reliably announced.
   const messageRef = useFocusOnMount<HTMLDivElement>(true);
+  const { account: m } = useAppI18n().m;
 
   return (
     <div className="space-y-4">
@@ -99,7 +99,7 @@ function SentConfirmation({ state, onSendAnother }: { state: ForgotPasswordState
         <FormMessage state={state} />
       </div>
       <Button type="button" variant="outline" className="w-full" onClick={onSendAnother}>
-        Send another link
+        {m.forgotPassword.sendAnother}
       </Button>
     </div>
   );

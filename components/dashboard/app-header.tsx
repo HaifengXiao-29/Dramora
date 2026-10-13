@@ -7,21 +7,23 @@ import { usePathname } from "next/navigation";
 import { MobileNav } from "@/components/dashboard/mobile-nav";
 import { LanguageSwitcher } from "@/components/i18n/language-switcher";
 import type { ShellUser } from "@/components/dashboard/user-menu";
-import { getBreadcrumbs } from "@/lib/config/navigation";
+import { getBreadcrumbs } from "@/lib/config/app-navigation";
+import { useAppI18n } from "@/lib/i18n/app-client";
 
 /** Top bar: mobile menu button and the current page's breadcrumb. */
 export function AppHeader({ user }: { user: ShellUser }) {
-  const crumbs = getBreadcrumbs(usePathname());
+  const i18n = useAppI18n();
+  const crumbs = getBreadcrumbs(usePathname(), i18n);
 
   return (
     <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-6 lg:px-8">
       <MobileNav user={user} />
-      <nav aria-label="Breadcrumb" className="min-w-0">
+      <nav aria-label={i18n.m.shell.header.breadcrumb} className="min-w-0">
         <ol className="flex items-center gap-1.5 text-sm">
           {crumbs.map((crumb, index) => {
             const isLast = index === crumbs.length - 1;
             return (
-              <li key={crumb.label} className="flex min-w-0 items-center gap-1.5">
+              <li key={index} className="flex min-w-0 items-center gap-1.5">
                 {index > 0 ? (
                   <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 ) : null}

@@ -225,7 +225,7 @@ export const samples: Messages["samples"] = {
     projects: "项目",
     columns: { name: "名称", genre: "题材", status: "状态" },
     credits: "积分",
-    // PO-REVIEW: 积分明细里注册赠送那一笔的名称（英文 Welcome credits），需与第二阶段积分记录的类型标签一致。
+    // PO-REVIEW: 积分记录里注册赠送那一笔的名称（英文 Welcome credits），与应用内积分记录的类型标签（app.credits）一致。
     ledger: { initial_grant: "注册赠送积分" },
   },
 

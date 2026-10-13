@@ -26,6 +26,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { useAppI18n } from "@/lib/i18n/app-client";
 import { updateStoryBriefAction, type StoryFormState } from "@/lib/stories/actions";
 import { cn } from "@/lib/utils";
 
@@ -38,11 +39,11 @@ type EditBriefDialogProps = {
   className?: string;
 };
 
-const CONNECTION_ERROR = "We couldn't confirm your changes were saved — the connection may have dropped. Please try again.";
 const initialState: StoryFormState = { status: "idle" };
 
 /** Edits the user's brief (free). Generated content isn't touched; the brief guides the next generation. */
 export function EditBriefDialog({ storyId, defaults, projects, analyses, className }: EditBriefDialogProps) {
+  const m = useAppI18n().m.stories.editBrief;
   const [open, setOpen] = useState(false);
 
   return (
@@ -50,16 +51,13 @@ export function EditBriefDialog({ storyId, defaults, projects, analyses, classNa
       <DialogTrigger asChild>
         <Button variant="outline" className={cn("h-11 px-4 lg:h-8 lg:px-2.5", className)}>
           <Pencil aria-hidden="true" />
-          Edit brief
+          {m.trigger}
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>Edit your brief</DialogTitle>
-          <DialogDescription>
-            Your brief guides the next generation. Saving it is free and doesn&apos;t change what&apos;s already been
-            generated.
-          </DialogDescription>
+          <DialogTitle>{m.title}</DialogTitle>
+          <DialogDescription>{m.description}</DialogDescription>
         </DialogHeader>
         {/* Mounted only while open, so every opening starts from the saved brief. */}
         <EditBriefForm
@@ -81,6 +79,8 @@ function EditBriefForm({
   analyses,
   onSaved,
 }: Omit<EditBriefDialogProps, "className"> & { onSaved: () => void }) {
+  const i18n = useAppI18n();
+  const m = i18n.m.stories.editBrief;
   const [values, setValues] = useState<StoryBriefValues>(defaults);
   const [localErrors, setLocalErrors] = useState<BriefErrors | null>(null);
   const messageRef = useRef<HTMLDivElement>(null);
@@ -92,11 +92,11 @@ function EditBriefForm({
       try {
         result = await updateStoryBriefAction(previous, formData);
       } catch {
-        return { status: "error", message: CONNECTION_ERROR };
+        return { status: "error", message: m.connectionError };
       }
       if (result.status === "success") {
         onSaved();
-        toast.success(result.message ?? "Brief saved.");
+        toast.success(result.message ?? m.saved);
       }
       return result;
     },
@@ -121,7 +121,7 @@ function EditBriefForm({
   }
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
-    const found = checkBrief(values);
+    const found = checkBrief(values, i18n);
     const first = BRIEF_FIELD_ORDER.find((name) => found[name]);
     if (first) {
       event.preventDefault();
@@ -157,18 +157,18 @@ function EditBriefForm({
 
       {episodesChanged ? (
         <p className="text-xs text-muted-foreground" role="status">
-          The new number of episodes applies the next time you generate or regenerate the episode outline.
+          {m.episodesChanged}
         </p>
       ) : null}
 
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         <DialogClose asChild>
           <Button type="button" variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5" disabled={pending}>
-            Cancel
+            {m.cancel}
           </Button>
         </DialogClose>
-        <SubmitButton pending={pending} pendingLabel="Saving…" className="h-11 px-4 lg:h-8 lg:px-2.5">
-          Save brief
+        <SubmitButton pending={pending} pendingLabel={m.saving} className="h-11 px-4 lg:h-8 lg:px-2.5">
+          {m.save}
         </SubmitButton>
       </div>
     </form>

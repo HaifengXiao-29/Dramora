@@ -23,15 +23,25 @@ export function t(template: string, params: Params = {}): string {
 
 const pluralRules = new Map<Locale, Intl.PluralRules>();
 
-/** The plural form for `count` (Intl.PluralRules), with its placeholders filled; `{count}` defaults to the number. */
+/**
+ * The plural form for `count`, with its placeholders filled; `{count}`
+ * defaults to the number. English keeps the rule the copy always used —
+ * `one` exactly when count === 1 (Intl.PluralRules would also say "one" for
+ * -1) — and other languages follow Intl.PluralRules (Chinese: always `other`).
+ */
 export function plural(entry: Plural, count: number, locale: Locale, params: Params = {}): string {
-  let rules = pluralRules.get(locale);
-  if (!rules) {
-    rules = new Intl.PluralRules(locale);
-    pluralRules.set(locale, rules);
+  let one: boolean;
+  if (locale === "en") {
+    one = count === 1;
+  } else {
+    let rules = pluralRules.get(locale);
+    if (!rules) {
+      rules = new Intl.PluralRules(locale);
+      pluralRules.set(locale, rules);
+    }
+    one = rules.select(count) === "one";
   }
-  const form = rules.select(count) === "one" ? entry.one : entry.other;
-  return t(form, { count, ...params });
+  return t(one ? entry.one : entry.other, { count, ...params });
 }
 
 /**

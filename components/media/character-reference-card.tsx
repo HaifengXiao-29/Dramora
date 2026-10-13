@@ -8,12 +8,14 @@ import { toast } from "sonner";
 import { CreditTopUpHint } from "@/components/credits/credit-top-up-hint";
 import { FieldError } from "@/components/forms/form-fields";
 import {
-  CANCEL_HINT,
+  cancelHint,
   creditsLabel,
   focusAfterAction,
   generateState,
   generationsLeft,
   jobStatusCopy,
+  joined,
+  sentenceGap,
   type CardAction,
   type CardFocusTarget,
 } from "@/components/media/labels";
@@ -28,7 +30,7 @@ import {
   type ProfileFields,
   type ProfileSnapshot,
 } from "@/components/media/profile-form";
-import { CHARACTER_ROLE_LABELS } from "@/components/stories/labels";
+import { characterRoleLabel } from "@/components/stories/labels";
 import { newRequestId } from "@/components/stories/request-id";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -39,6 +41,9 @@ import type { CHARACTER_ROLES } from "@/lib/ai/schemas/story";
 import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { MEDIA_LIMITS } from "@/lib/config/media";
 import type { CharacterMedia, CharacterReferenceImage } from "@/lib/db/media";
+import type { AppI18n } from "@/lib/i18n/app";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { t } from "@/lib/i18n/format";
 import {
   approveReferenceAction,
   cancelMediaJobAction,
@@ -72,6 +77,9 @@ import { cn } from "@/lib/utils";
  * each action focus moves to a stable element of the card instead
  * (focusAfterAction(): data-card-focus targets, the heading as fallback),
  * and each image keeps one button whatever its label.
+ *
+ * Copy: the page's language (useAppI18n(), the `media` dictionary); the
+ * server's messages (toasts, field errors) are shown as they arrive.
  */
 
 type CharacterRole = (typeof CHARACTER_ROLES)[number];
@@ -91,27 +99,13 @@ export type CharacterReferenceCardProps = {
   creditPath: CreditTopUpPath;
 };
 
-const FIELDS: { key: keyof ProfileFields; label: string; hint: string; max: number }[] = [
-  {
-    key: "appearance",
-    label: "Appearance",
-    hint: "How they look: age, build, face, hair. Needed before generating.",
-    max: MEDIA_LIMITS.appearanceMaxChars,
-  },
-  { key: "wardrobe", label: "Wardrobe", hint: "What they usually wear.", max: MEDIA_LIMITS.wardrobeMaxChars },
-  {
-    key: "consistentTraits",
-    label: "Consistent traits",
-    hint: "Details that should stay the same in every image, e.g. a scar or glasses.",
-    max: MEDIA_LIMITS.traitsMaxChars,
-  },
+/** The profile's fields (their labels and hints: the dictionary's `media.references.fields`). */
+const FIELDS: { key: keyof ProfileFields; max: number }[] = [
+  { key: "appearance", max: MEDIA_LIMITS.appearanceMaxChars },
+  { key: "wardrobe", max: MEDIA_LIMITS.wardrobeMaxChars },
+  { key: "consistentTraits", max: MEDIA_LIMITS.traitsMaxChars },
 ];
 
-const SAVE_CONNECTION_ERROR = "We couldn't confirm your description was saved — the connection may have dropped. Please try again.";
-const START_CONNECTION_ERROR =
-  "We couldn't confirm the generation started — the connection may have dropped. Try again: retrying won't charge you twice.";
-const ACTION_CONNECTION_ERROR = "We couldn't confirm that change — the connection may have dropped. Please try again.";
-const DISCLAIMER = "A reference guides future images; it doesn't guarantee an identical look.";
 const initialSave: SaveCharacterProfileState = { status: "idle" };
 
 function snapshotOf(media: CharacterMedia | null): ProfileSnapshot {
@@ -125,6 +119,8 @@ function snapshotOf(media: CharacterMedia | null): ProfileSnapshot {
 }
 
 export function CharacterReferenceCard({ storyId, name, role, media, cost, balance, creditPath }: CharacterReferenceCardProps) {
+  const i18n = useAppI18n();
+  const m = i18n.m.media;
   const router = useRouter();
   const profile = media?.profile ?? null;
   const incoming = snapshotOf(media);
@@ -155,16 +151,16 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
         state = await saveCharacterProfileAction(previous, formData);
       } catch {
         focusAfter({ kind: "save", ok: false });
-        toast.error(SAVE_CONNECTION_ERROR);
-        return { status: "error", message: SAVE_CONNECTION_ERROR };
+        toast.error(m.references.saveConnectionError);
+        return { status: "error", message: m.references.saveConnectionError };
       }
       focusAfter({ kind: "save", ok: state.status === "success" });
       if (state.status === "success" && state.saved) {
         const { revision, appearance, wardrobe, consistentTraits } = state.saved;
         setForm((current) => afterSave(current, { revision, appearance, wardrobe, consistentTraits }));
-        toast.success(state.message ?? "Description saved.");
+        toast.success(state.message ?? m.references.saved);
       } else {
-        toast.error(state.message ?? SAVE_CONNECTION_ERROR);
+        toast.error(state.message ?? m.references.saveConnectionError);
         // e.g. saved in another tab: show the newer description (the edits stay, with an offer to load it).
         router.refresh();
       }
@@ -196,17 +192,20 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
   const used = media?.generationsUsed ?? 0;
   const left = generationsLeft(used);
   const approvedId = profile?.approvedAssetId && references.some((image) => image.id === profile.approvedAssetId) ? profile.approvedAssetId : null;
-  const gate = generateState({
-    name,
-    saved: profile ? { appearance: base.appearance } : null,
-    dirty,
-    job,
-    generationsUsed: used,
-    balance,
-    cost,
-  });
+  const gate = generateState(
+    {
+      name,
+      saved: profile ? { appearance: base.appearance } : null,
+      dirty,
+      job,
+      generationsUsed: used,
+      balance,
+      cost,
+    },
+    i18n,
+  );
   const generateDisabled = starting || gate.reason !== null || gate.insufficient;
-  const status = jobStatusCopy(job);
+  const status = jobStatusCopy(job, i18n);
   const fieldErrors = saveState.status === "error" ? saveState.fieldErrors : undefined;
   const staleEdits = !saving && changedElsewhere(form, incoming);
 
@@ -222,7 +221,7 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
       } catch {
         // The request may or may not have reached the server: keep the id so a retry replays it.
         focusAfter({ kind: "generate", ok: false });
-        toast.error(START_CONNECTION_ERROR);
+        toast.error(m.shared.startConnectionError);
         router.refresh();
         return;
       }
@@ -242,7 +241,7 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
         result = await action();
       } catch {
         focusAfter(then);
-        toast.error(ACTION_CONNECTION_ERROR);
+        toast.error(m.shared.connectionError);
         router.refresh();
         return;
       }
@@ -264,11 +263,11 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
         <h3 id={`${idPrefix}-name`} className="font-semibold break-words outline-none" tabIndex={-1} data-card-focus="heading">
           {name}
         </h3>
-        <Badge variant="secondary">{CHARACTER_ROLE_LABELS[role]}</Badge>
+        <Badge variant="secondary">{characterRoleLabel(role, i18n)}</Badge>
         {approvedId ? (
           <Badge variant="outline">
             <BadgeCheck aria-hidden="true" />
-            Approved reference
+            {m.shared.approvedReference}
           </Badge>
         ) : null}
       </div>
@@ -280,19 +279,20 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
         {FIELDS.map((field) => {
           const id = `${idPrefix}-${field.key}`;
           const errors = fieldErrors?.[field.key];
+          const copy = m.references.fields[field.key];
           return (
             <div key={field.key} className="space-y-2">
               <Label htmlFor={id}>
-                {field.label}
+                {copy.label}
                 {field.key === "appearance" ? null : (
                   <>
-                    {" "}
-                    <span className="font-normal text-muted-foreground">(optional)</span>
+                    {sentenceGap(i18n)}
+                    <span className="font-normal text-muted-foreground">{m.shared.optional}</span>
                   </>
                 )}
               </Label>
               <p id={`${id}-hint`} className="text-xs text-muted-foreground">
-                {field.hint}
+                {copy.hint}
               </p>
               <Textarea
                 id={id}
@@ -312,7 +312,7 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
               />
               <FieldError id={`${id}-error`} errors={errors} />
               <p id={`${id}-count`} className="text-xs text-muted-foreground tabular-nums">
-                {draft[field.key].length} / {field.max} characters
+                {t(m.shared.characterCount, { count: draft[field.key].length, max: field.max })}
               </p>
             </div>
           );
@@ -321,9 +321,9 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
         {staleEdits ? (
           <Alert role="status">
             <CircleAlert />
-            <AlertTitle>This description was saved somewhere else</AlertTitle>
+            <AlertTitle>{m.references.stale.title}</AlertTitle>
             <AlertDescription>
-              <p>It changed after you started editing (another tab?). Load the saved description to keep working from it — your unsaved edits here are discarded.</p>
+              <p>{m.references.stale.body}</p>
               <Button
                 type="button"
                 variant="outline"
@@ -333,7 +333,7 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
                   setForm(loadSaved(incoming));
                 }}
               >
-                Load the saved description
+                {m.references.stale.load}
               </Button>
             </AlertDescription>
           </Alert>
@@ -351,13 +351,13 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
             {saving ? (
               <>
                 <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                Saving…
+                {m.shared.saving}
               </>
             ) : (
-              "Save description"
+              m.references.save
             )}
           </Button>
-          <span className="text-xs text-muted-foreground">{dirty ? "Unsaved changes" : "Saving is free."}</span>
+          <span className="text-xs text-muted-foreground">{dirty ? m.shared.unsaved : m.shared.savingFree}</span>
         </div>
       </form>
 
@@ -391,10 +391,10 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
                   onClick={() => run("cancel", () => cancelMediaJobAction({ jobId: job.id }), { kind: "cancel" })}
                 >
                   {busy("cancel") ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
-                  {busy("cancel") ? "Cancelling…" : "Cancel generation"}
+                  {busy("cancel") ? m.shared.cancelling : m.shared.cancelGeneration}
                 </Button>
                 <p id={`${idPrefix}-cancel-hint`} className="mt-1 text-xs">
-                  {CANCEL_HINT}
+                  {cancelHint(i18n)}
                 </p>
               </>
             ) : null}
@@ -417,13 +417,15 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
           {starting ? (
             <>
               <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-              Starting…<span className="sr-only"> a reference image of {name}</span>
+              {m.shared.starting}
+              <span className="sr-only">{joined("", t(m.references.startingSr, { name }), i18n)}</span>
             </>
           ) : (
             <>
               <Sparkles aria-hidden="true" />
-              Generate reference<span className="sr-only"> image of {name}</span>
-              <span className="font-normal opacity-80"> · {creditsLabel(cost)}</span>
+              {m.references.generate}
+              <span className="sr-only">{joined("", t(m.references.generateSr, { name }), i18n)}</span>
+              <span className="font-normal opacity-80"> · {creditsLabel(cost, i18n)}</span>
             </>
           )}
         </Button>
@@ -431,8 +433,9 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
           <p id={`${idPrefix}-generate-blocked`} className="flex gap-2 text-sm text-muted-foreground">
             <Coins className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <span>
-              Not enough credits: a reference image costs {creditsLabel(cost)} and you have {creditsLabel(balance ?? 0)}.{" "}
-              <CreditTopUpHint path={creditPath} />
+              {t(m.references.notEnough, { cost: creditsLabel(cost, i18n), balance: creditsLabel(balance ?? 0, i18n) })}
+              {sentenceGap(i18n)}
+              <CreditTopUpHint path={creditPath} i18n={i18n} />
             </span>
           </p>
         ) : gate.reason ? (
@@ -441,19 +444,19 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
           </p>
         ) : null}
         <p id={`${idPrefix}-generate-left`} className="text-xs text-muted-foreground tabular-nums">
-          {left} of {MEDIA_LIMITS.regenerationsPerSubject} generations left for {name}.
+          {t(m.references.left, { left, limit: MEDIA_LIMITS.regenerationsPerSubject, name })}
         </p>
       </div>
 
       {references.length > 0 ? (
         <div className="space-y-3">
-          <h4 className="text-sm font-medium">Reference images</h4>
+          <h4 className="text-sm font-medium">{m.references.imagesTitle}</h4>
           <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             {references.map((image, index) => (
               <ReferenceTile
                 key={image.id}
                 image={image}
-                label={`${name} — reference image ${references.length - index}`}
+                label={t(m.references.imageLabel, { name, number: references.length - index })}
                 approved={image.id === approvedId}
                 hasApproved={approvedId !== null}
                 disabled={acting}
@@ -469,15 +472,16 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
                 onClear={() =>
                   profile && run("clear", () => clearReferenceAction({ characterId: profile.id }), { kind: "clear", imageId: image.id })
                 }
+                i18n={i18n}
               />
             ))}
           </ul>
-          <p className="text-xs text-muted-foreground">{DISCLAIMER}</p>
+          <p className="text-xs text-muted-foreground">{m.references.disclaimer}</p>
         </div>
       ) : (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <ImageIcon className="size-4 shrink-0" aria-hidden="true" />
-          No reference images yet.
+          {m.references.none}
         </p>
       )}
     </li>
@@ -494,6 +498,7 @@ function ReferenceTile({
   clearing,
   onApprove,
   onClear,
+  i18n,
 }: {
   image: CharacterReferenceImage;
   label: string;
@@ -504,7 +509,9 @@ function ReferenceTile({
   clearing: boolean;
   onApprove: () => void;
   onClear: () => void;
+  i18n: AppI18n;
 }) {
+  const m = i18n.m.media.shared;
   return (
     <li className="min-w-0 space-y-2">
       <div className={cn("overflow-hidden rounded-lg border bg-muted", approved && "ring-2 ring-brand")}>
@@ -523,7 +530,7 @@ function ReferenceTile({
         {approved ? (
           <Badge>
             <BadgeCheck aria-hidden="true" />
-            Approved reference
+            {m.approvedReference}
           </Badge>
         ) : null}
         <Button
@@ -538,12 +545,13 @@ function ReferenceTile({
           {(approved ? clearing : approving) ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
           {approved ? (
             <>
-              Clear approval<span className="sr-only"> of {label}</span>
+              {m.clearApproval}
+              <span className="sr-only">{joined("", t(m.srOf, { label }), i18n)}</span>
             </>
           ) : (
             <>
-              {hasApproved ? "Use this instead" : "Approve"}
-              <span className="sr-only"> {label}</span>
+              {hasApproved ? m.useInstead : m.approve}
+              <span className="sr-only">{joined("", t(m.srTarget, { label }), i18n)}</span>
             </>
           )}
         </Button>

@@ -6,15 +6,20 @@ import { SyncPoller } from "@/components/billing/sync-poller";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireUser } from "@/lib/auth/session";
+import { planName } from "@/lib/billing/display";
 import { getBillingService } from "@/lib/billing/service";
 import { ENTITLED_STATUSES } from "@/lib/billing/types";
-import { getPlan } from "@/lib/config/plans";
 import { getBillingState } from "@/lib/db/billing";
+import type { AppI18n } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
+import { getAppI18n } from "@/lib/i18n/messages";
+import { getRequestLocale } from "@/lib/i18n/request";
 import { logger } from "@/lib/logger";
 
-export const metadata: Metadata = {
-  title: "Checkout complete",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { m } = getAppI18n(await getRequestLocale());
+  return { title: m.billing.checkout.successTitle };
+}
 
 /**
  * Stripe Checkout return page. It does NOT treat the redirect as proof of
@@ -25,6 +30,8 @@ export const metadata: Metadata = {
  */
 export default async function CheckoutSuccessPage(props: PageProps<"/billing/success">) {
   const { user } = await requireUser();
+  const i18n = getAppI18n(await getRequestLocale());
+  const m = i18n.m.billing.checkout;
   const { session_id: sessionParam } = await props.searchParams;
   const sessionId = typeof sessionParam === "string" ? sessionParam : null;
 
@@ -40,16 +47,15 @@ export default async function CheckoutSuccessPage(props: PageProps<"/billing/suc
 
   const { subscription } = await getBillingState();
   const readyPlan =
-    subscription && ENTITLED_STATUSES.includes(subscription.status) && subscription.planKey
-      ? getPlan(subscription.planKey)
-      : null;
+    subscription && ENTITLED_STATUSES.includes(subscription.status) && subscription.planKey ? subscription.planKey : null;
 
   if (readyPlan) {
     return (
       <ResultCard
         icon={<CircleCheck className="size-5" aria-hidden="true" />}
-        title={`You're on the ${readyPlan.name} plan`}
-        description="Your subscription is active. Your monthly credits are added as soon as the payment is confirmed."
+        title={t(m.readyTitle, { plan: planName(readyPlan, i18n) })}
+        description={m.readyBody}
+        i18n={i18n}
       />
     );
   }
@@ -59,8 +65,9 @@ export default async function CheckoutSuccessPage(props: PageProps<"/billing/suc
       <ResultCard
         tone="muted"
         icon={<CircleAlert className="size-5" aria-hidden="true" />}
-        title={sessionStatus === "open" ? "Checkout isn't finished" : "This checkout expired"}
-        description="No subscription was started and you haven't been charged. You can choose a plan again from Billing."
+        title={sessionStatus === "open" ? m.openTitle : m.expiredTitle}
+        description={m.notChargedChooseAgain}
+        i18n={i18n}
       />
     );
   }
@@ -70,16 +77,18 @@ export default async function CheckoutSuccessPage(props: PageProps<"/billing/suc
       pending={
         <ResultCard
           icon={<Loader2 className="size-5 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
-          title="Confirming your subscription"
-          description="We're waiting for Stripe to confirm your payment. This usually takes a few seconds."
+          title={m.pendingTitle}
+          description={m.pendingBody}
+          i18n={i18n}
         />
       }
       exhausted={
         <ResultCard
           tone="muted"
           icon={<Clock className="size-5" aria-hidden="true" />}
-          title="This is taking longer than usual"
-          description="Your subscription will appear on the Billing page as soon as Stripe confirms the payment. You won't be charged twice."
+          title={m.slowTitle}
+          description={m.slowBody}
+          i18n={i18n}
         />
       }
     />
@@ -91,12 +100,15 @@ function ResultCard({
   title,
   description,
   tone = "success",
+  i18n,
 }: {
   icon: React.ReactNode;
   title: string;
   description: string;
   tone?: "success" | "muted";
+  i18n: AppI18n;
 }) {
+  const m = i18n.m.billing.checkout;
   return (
     <div className="mx-auto max-w-xl py-6">
       <Card className="shadow-xs">
@@ -117,10 +129,10 @@ function ResultCard({
         </CardHeader>
         <CardContent className="flex flex-col gap-2 sm:flex-row">
           <Button asChild>
-            <Link href="/dashboard/billing">Go to billing</Link>
+            <Link href="/dashboard/billing">{m.goToBilling}</Link>
           </Button>
           <Button asChild variant="outline">
-            <Link href="/dashboard/credits">View credits</Link>
+            <Link href="/dashboard/credits">{m.viewCredits}</Link>
           </Button>
         </CardContent>
       </Card>

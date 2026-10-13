@@ -1,5 +1,7 @@
 import { DEFAULT_EPISODE_COUNT, DEFAULT_EPISODE_LENGTH, STORY_LIMITS } from "@/lib/config/stories";
 import type { StoryDetail } from "@/lib/db/stories";
+import { EN_APP, type AppI18n } from "@/lib/i18n/app";
+import { formatNumber, t } from "@/lib/i18n/format";
 import type { StoryBriefField } from "@/lib/validation/story";
 
 /**
@@ -84,17 +86,16 @@ export function briefFieldId(prefix: string, field: BriefField): string {
   return `${prefix}-${FIELD_SUFFIX[field]}`;
 }
 
-const numberFormat = new Intl.NumberFormat("en-US");
-
-/** Errors found before submitting (the server checks the same rules). */
-export function checkBrief(values: StoryBriefValues): BriefErrors {
+/** Errors found before submitting (the server checks the same rules), in the page's language. */
+export function checkBrief(values: StoryBriefValues, i18n: AppI18n = EN_APP): BriefErrors {
+  const m = i18n.m.stories.brief.errors;
   const errors: BriefErrors = {};
   const premise = values.premise.trim().length;
-  if (!values.title.trim()) errors.title = ["Give the story a working title."];
+  if (!values.title.trim()) errors.title = [m.title];
   if (premise < STORY_LIMITS.premiseMin) {
-    errors.premise = [`Describe the idea in at least ${STORY_LIMITS.premiseMin} characters.`];
+    errors.premise = [t(m.premiseShort, { min: STORY_LIMITS.premiseMin })];
   } else if (premise > STORY_LIMITS.premiseMax) {
-    errors.premise = [`Keep the premise under ${numberFormat.format(STORY_LIMITS.premiseMax)} characters.`];
+    errors.premise = [t(m.premiseLong, { max: formatNumber(STORY_LIMITS.premiseMax, i18n.locale) })];
   }
   return errors;
 }

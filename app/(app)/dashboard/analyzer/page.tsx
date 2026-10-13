@@ -11,16 +11,21 @@ import { getAnalyzerService } from "@/lib/analyzer/service";
 import { requireUser } from "@/lib/auth/session";
 import { getCreditTopUpPath } from "@/lib/billing/credit-path.server";
 import { SOURCE_KINDS, type SourceKind } from "@/lib/config/analyzer";
-import { CREDIT_COSTS, formatCredits } from "@/lib/config/credits";
+import { CREDIT_COSTS } from "@/lib/config/credits";
 import { getAnalysis, listAnalyses, type AnalysisDetail } from "@/lib/db/analyses";
 import { getCreditSummary } from "@/lib/db/credits";
 import { getProjects } from "@/lib/db/projects";
+import { creditsLabel } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
+import { getAppI18n } from "@/lib/i18n/messages";
+import { getRequestLocale } from "@/lib/i18n/request";
 import { logger } from "@/lib/logger";
 import { GENRE_VALUES } from "@/lib/projects/constants";
 
-export const metadata: Metadata = {
-  title: "Analyzer",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { m } = getAppI18n(await getRequestLocale());
+  return { title: m.analyzer.page.title };
+}
 
 /**
  * The analyze server action runs on this page and waits for the model (up to
@@ -29,14 +34,8 @@ export const metadata: Metadata = {
  */
 export const maxDuration = 300;
 
-const COVERS = [
-  { title: "Hook & premise", description: "What grabs attention in the first seconds, and why." },
-  { title: "Story structure", description: "Setup to cliffhanger on a timeline, with missing beats marked." },
-  { title: "Characters", description: "Roles, goals, motivations, conflicts and arcs." },
-  { title: "Retention", description: "Curiosity gaps, reveals, reversals and episode-ending hooks." },
-  { title: "Pacing & emotion", description: "Where it speeds up or drags, and the emotions it targets." },
-  { title: "Reusable patterns", description: "Observations turned into patterns you can write with." },
-];
+/** "What you'll get", in order (their text: `analyzer.page.covers`). */
+const COVERS = ["hook", "structure", "characters", "retention", "pacing", "patterns"] as const;
 
 function firstParam(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
@@ -97,6 +96,8 @@ async function loadPrefillSource(
 export default async function AnalyzerPage(props: PageProps<"/dashboard/analyzer">) {
   const { user } = await requireUser();
   const searchParams = await props.searchParams;
+  const i18n = getAppI18n(await getRequestLocale());
+  const m = i18n.m.analyzer.page;
 
   await settleInterrupted(user.id);
 
@@ -131,36 +132,30 @@ export default async function AnalyzerPage(props: PageProps<"/dashboard/analyzer
 
   return (
     <div className="space-y-8">
-      <PageHeader
-        title="Drama Analyzer"
-        description="Paste a short drama to see how it hooks viewers, how it's built, and why people keep watching."
-      />
+      <PageHeader title={m.heading} description={m.description} />
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem] xl:grid-cols-[minmax(0,1fr)_20rem]">
         <Card className="shadow-xs">
           <CardHeader>
             <CardTitle>
-              <h2>New analysis</h2>
+              <h2>{m.newTitle}</h2>
             </CardTitle>
-            <CardDescription>
-              Paste a script, transcript or synopsis. The analysis is saved to your history.
-            </CardDescription>
+            <CardDescription>{m.newDescription}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
             {prefill?.mode === "retry" ? (
               <Alert role="status">
                 <RotateCcw />
-                <AlertDescription>
-                  We restored the text from your failed analysis. Review it and try again.
-                </AlertDescription>
+                <AlertDescription>{m.retryNotice}</AlertDescription>
               </Alert>
             ) : prefill?.mode === "rerun" ? (
               <Alert role="status">
                 <Copy />
                 <AlertDescription>
-                  We copied the details and text of &ldquo;{prefill.analysis.title}&rdquo;. Running it again is a new
-                  analysis that costs {formatCredits(CREDIT_COSTS.ANALYZE_DRAMA)} credits; the earlier one stays in
-                  your history.
+                  {t(m.rerunNotice, {
+                    title: prefill.analysis.title,
+                    cost: creditsLabel(CREDIT_COSTS.ANALYZE_DRAMA, i18n),
+                  })}
                 </AlertDescription>
               </Alert>
             ) : null}
@@ -179,20 +174,17 @@ export default async function AnalyzerPage(props: PageProps<"/dashboard/analyzer
 
         <aside aria-labelledby="analyzer-covers-heading" className="h-fit rounded-xl border bg-muted/30 p-5">
           <h2 id="analyzer-covers-heading" className="text-sm font-semibold">
-            What you&apos;ll get
+            {m.coversHeading}
           </h2>
           <ul className="mt-4 space-y-4">
-            {COVERS.map((item) => (
-              <li key={item.title}>
-                <p className="text-sm font-medium">{item.title}</p>
-                <p className="mt-0.5 text-sm text-muted-foreground">{item.description}</p>
+            {COVERS.map((key) => (
+              <li key={key}>
+                <p className="text-sm font-medium">{m.covers[key].title}</p>
+                <p className="mt-0.5 text-sm text-muted-foreground">{m.covers[key].description}</p>
               </li>
             ))}
           </ul>
-          <p className="mt-5 border-t pt-4 text-xs text-muted-foreground">
-            The analysis is an AI interpretation, not a guarantee of performance. If it fails, your credits are
-            refunded automatically.
-          </p>
+          <p className="mt-5 border-t pt-4 text-xs text-muted-foreground">{m.coversNote}</p>
         </aside>
       </div>
 
@@ -200,16 +192,16 @@ export default async function AnalyzerPage(props: PageProps<"/dashboard/analyzer
         <Card className="shadow-xs">
           <CardHeader>
             <CardTitle>
-              <h2 id="analyzer-history-heading">History</h2>
+              <h2 id="analyzer-history-heading">{m.historyTitle}</h2>
             </CardTitle>
-            <CardDescription>Your previous analyses, newest first.</CardDescription>
+            <CardDescription>{m.historyDescription}</CardDescription>
           </CardHeader>
           <CardContent>
             {firstPage ? (
               <AnalysisHistory initialPage={firstPage} projectNames={projectNames} />
             ) : (
               <p className="text-sm text-muted-foreground" role="alert">
-                We couldn&apos;t load your analyses. Please refresh to try again.
+                {m.historyLoadFailed}
               </p>
             )}
           </CardContent>

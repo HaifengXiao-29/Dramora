@@ -2,18 +2,15 @@ import { CircleAlert } from "lucide-react";
 
 import { CreditTopUpHint } from "@/components/credits/credit-top-up-hint";
 import { GenerateEpisodeDialog } from "@/components/episodes/generate-episode-dialog";
-import {
-  creditsLabel,
-  episodeCreditOutcome,
-  episodeDialogCopy,
-  episodeWorkingLabel,
-  sceneDialogCopy,
-} from "@/components/episodes/labels";
+import { episodeCreditOutcome, episodeDialogCopy, episodeWorkingLabel, sceneDialogCopy } from "@/components/episodes/labels";
 import type { FailedChangeRetry } from "@/components/episodes/retry";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import type { EpisodeVersionSummary } from "@/lib/db/episodes";
 import { describeEpisodeFailure } from "@/lib/episodes/errors";
+import { creditsLabel, EN_APP, type AppI18n } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
+import { rich } from "@/lib/i18n/rich";
 
 export type { FailedChangeRetry };
 
@@ -29,6 +26,8 @@ type FailedChangeProps = {
   creditPath: CreditTopUpPath;
   /** Why nothing can be generated right now (no AI provider), or null. */
   blockedReason: string | null;
+  /** The app's strings in the page's language (English by default). */
+  i18n?: AppI18n;
 };
 
 /**
@@ -45,8 +44,11 @@ export function FailedChange({
   balance,
   creditPath,
   blockedReason,
+  i18n = EN_APP,
 }: FailedChangeProps) {
-  const credits = episodeCreditOutcome(version);
+  const text = i18n.m.episodes.failedChange;
+  const credits = episodeCreditOutcome(version, i18n);
+  const working = episodeWorkingLabel(version, i18n);
   const operation = version.kind === "edit" ? null : version.kind;
   const target = operation && operation !== "episode" ? version.target : null;
   // A scene change is retried on the same scene (failed edits are reported by the editor instead).
@@ -54,32 +56,37 @@ export function FailedChange({
     !retry || !operation
       ? null
       : operation === "episode"
-        ? episodeDialogCopy(episodeNumber, hasScript)
+        ? episodeDialogCopy(episodeNumber, hasScript, i18n)
         : target !== null
-          ? sceneDialogCopy(operation, target)
+          ? sceneDialogCopy(operation, target, i18n)
           : null;
   const insufficient = retry !== null && balance !== null && balance < retry.cost;
   const reasonId = `retry-${version.id}-reason`;
   const reason =
     blockedReason ??
     retry?.disabledReason ??
-    (insufficient && retry ? (
-      <>
-        Trying again costs {creditsLabel(retry.cost)} and you have {creditsLabel(balance ?? 0)}.{" "}
-        <CreditTopUpHint path={creditPath} />
-      </>
-    ) : null);
+    (insufficient && retry
+      ? rich(
+          text.insufficient,
+          { hint: () => <CreditTopUpHint path={creditPath} i18n={i18n} /> },
+          { cost: creditsLabel(retry.cost, i18n), balance: creditsLabel(balance ?? 0, i18n) },
+        )
+      : null);
 
   return (
     // Not role="alert": it describes the page as loaded; the page's status line announces it.
     <Alert role="note" className="border-destructive/30">
       <CircleAlert className="text-destructive" />
-      <AlertTitle>The last change didn&apos;t complete</AlertTitle>
+      <AlertTitle>{text.title}</AlertTitle>
       <AlertDescription>
         <p>
           {/* What was attempted ("Regenerating scene 4"), not a completed-version label. */}
-          {episodeWorkingLabel(version)}: {describeEpisodeFailure(version.errorCode)} {credits.description}{" "}
-          {hasScript ? "Your script is unchanged — you can try again." : "You can try again."}
+          {t(text.summary, {
+            change: working,
+            failure: describeEpisodeFailure(version.errorCode),
+            outcome: credits.description,
+            next: hasScript ? text.unchanged : text.tryAgainHint,
+          })}
         </p>
         {copy && retry && operation ? (
           <div className="mt-3 space-y-2">
@@ -94,8 +101,9 @@ export function FailedChange({
               warning={retry.warning}
               disabledReason={retry.disabledReason}
               describedBy={reason ? reasonId : undefined}
-              triggerLabel="Try again"
-              triggerContext={`(${episodeWorkingLabel(version).toLowerCase()})`}
+              triggerLabel={text.trigger}
+              // English reads "(regenerating scene 4)"; other languages keep the label as written.
+              triggerContext={t(text.triggerContext, { change: i18n.locale === "en" ? working.toLowerCase() : working })}
               className="w-full sm:w-auto"
             />
             {reason ? (

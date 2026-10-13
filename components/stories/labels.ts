@@ -1,25 +1,27 @@
-import { creditsLabel, type CreditOutcome } from "@/components/analyzer/labels";
+import type { CreditOutcome } from "@/components/analyzer/labels";
 import type { CHARACTER_ROLES } from "@/lib/ai/schemas/story";
 import type { StoryOperation } from "@/lib/config/stories";
 import type { StoryVersionSummary } from "@/lib/db/stories";
+import { EN_APP, creditsLabel, type AppI18n } from "@/lib/i18n/app";
+import { formatNumber, t } from "@/lib/i18n/format";
 
 /**
  * Display labels for the Story Generator (client-safe). Values come from the
- * story schema and the version rows; this file only names them for people.
+ * story schema and the version rows; this file only names them for people,
+ * in the page's language (`i18n`, English by default — lib/i18n/app.ts).
  */
 
 export { creditsLabel };
 
-export const CHARACTER_ROLE_LABELS: Record<(typeof CHARACTER_ROLES)[number], string> = {
-  protagonist: "Protagonist",
-  antagonist: "Antagonist",
-  love_interest: "Love interest",
-  ally: "Ally",
-  rival: "Rival",
-  family: "Family",
-  mentor: "Mentor",
-  other: "Supporting",
-};
+type CharacterRole = (typeof CHARACTER_ROLES)[number];
+
+/** English role names (kept for old imports; the UI uses characterRoleLabel). */
+export const CHARACTER_ROLE_LABELS: Record<CharacterRole, string> = { ...EN_APP.m.stories.labels.roles };
+
+/** A character's role, e.g. "Protagonist". */
+export function characterRoleLabel(role: CharacterRole, i18n: AppI18n = EN_APP): string {
+  return i18n.m.stories.labels.roles[role];
+}
 
 /** Where a story stands, for badges. */
 export type StoryState =
@@ -27,14 +29,15 @@ export type StoryState =
   | { kind: "generating" }
   | { kind: "generated"; versionNumber: number | null };
 
-export function storyStateLabel(state: StoryState): string {
+export function storyStateLabel(state: StoryState, i18n: AppI18n = EN_APP): string {
+  const m = i18n.m.stories.labels.state;
   switch (state.kind) {
     case "draft":
-      return "Draft";
+      return m.draft;
     case "generating":
-      return "Generating…";
+      return m.generating;
     case "generated":
-      return state.versionNumber ? `Generated · v${state.versionNumber}` : "Generated";
+      return state.versionNumber ? t(m.generatedVersion, { version: state.versionNumber }) : m.generated;
   }
 }
 
@@ -47,48 +50,55 @@ type VersionLike = Pick<StoryVersionSummary, "kind" | "target" | "baseVersionId"
  * unless directed otherwise). An "episode" generation rewrites one entry of
  * the outline — never the episode's script, which is written separately.
  */
-export function versionChangeLabel(version: VersionLike, characterNames: readonly string[] = []): string {
+export function versionChangeLabel(
+  version: VersionLike,
+  characterNames: readonly string[] = [],
+  i18n: AppI18n = EN_APP,
+): string {
+  const m = i18n.m.stories.labels.change;
   switch (version.kind) {
     case "story":
-      return version.baseVersionId ? "Regenerated story" : "Original story";
+      return version.baseVersionId ? m.storyRegenerated : m.storyOriginal;
     case "outline":
-      return "New episode outline";
+      return m.outline;
     case "character": {
       const name = version.target !== null ? characterNames[version.target] : undefined;
-      if (name) return `Regenerated character: ${name}`;
-      return version.target !== null ? `Regenerated character ${version.target + 1}` : "Regenerated character";
+      if (name) return t(m.characterNamed, { name });
+      return version.target !== null ? t(m.characterNumbered, { number: version.target + 1 }) : m.character;
     }
     case "episode":
-      return version.target !== null
-        ? `Regenerated outline entry: episode ${version.target}`
-        : "Regenerated outline entry";
+      return version.target !== null ? t(m.episodeNumbered, { number: version.target }) : m.episode;
   }
 }
 
 /** What is being written while a generation runs. */
-export function generatingLabel(version: VersionLike, characterNames: readonly string[] = []): string {
+export function generatingLabel(
+  version: VersionLike,
+  characterNames: readonly string[] = [],
+  i18n: AppI18n = EN_APP,
+): string {
+  const m = i18n.m.stories.labels.generating;
   switch (version.kind) {
     case "story":
-      return version.baseVersionId ? "Rewriting the story" : "Writing the story";
+      return version.baseVersionId ? m.storyRewrite : m.storyWrite;
     case "outline":
-      return "Writing the episode outline";
+      return m.outline;
     case "character": {
       const name = version.target !== null ? characterNames[version.target] : undefined;
-      return name ? `Rewriting ${name}` : "Rewriting a character";
+      return name ? t(m.characterNamed, { name }) : m.character;
     }
     case "episode":
-      return version.target !== null
-        ? `Rewriting the outline entry for episode ${version.target}`
-        : "Rewriting an outline entry";
+      return version.target !== null ? t(m.episodeNumbered, { number: version.target }) : m.episode;
   }
 }
 
-export const OPERATION_NOUNS: Record<StoryOperation, string> = {
-  story: "story",
-  outline: "episode outline",
-  character: "character",
-  episode: "outline entry",
-};
+/** English operation names (kept for old imports; the UI uses operationNouns). */
+export const OPERATION_NOUNS: Record<StoryOperation, string> = { ...EN_APP.m.stories.labels.operationNouns };
+
+/** What each operation writes, e.g. "episode outline", in the page's language. */
+export function operationNouns(i18n: AppI18n = EN_APP): Readonly<Record<StoryOperation, string>> {
+  return i18n.m.stories.labels.operationNouns;
+}
 
 /**
  * What generating the story does, for its dialogs (the first generation, the
@@ -96,38 +106,40 @@ export const OPERATION_NOUNS: Record<StoryOperation, string> = {
  * replaces the visible outline — the new version starts without one — so a
  * story that has an outline says so.
  */
-export function storyGenerationDescription({
-  regenerate,
-  hasOutline,
-}: {
-  /** There is a current version (this rewrites it). */
-  regenerate: boolean;
-  /** The current version has an episode outline. */
-  hasOutline: boolean;
-}): string {
-  if (!regenerate) {
-    return "Writes the overview, characters, world and season arc from your brief. The episode outline is the next step.";
-  }
-  return hasOutline
-    ? "Writes a new overview, characters, world and season arc from your brief. This starts a new episode outline — the current story and its outline stay in the version history."
-    : "Writes a new overview, characters, world and season arc from your brief. The current version stays in the version history.";
+export function storyGenerationDescription(
+  {
+    regenerate,
+    hasOutline,
+  }: {
+    /** There is a current version (this rewrites it). */
+    regenerate: boolean;
+    /** The current version has an episode outline. */
+    hasOutline: boolean;
+  },
+  i18n: AppI18n = EN_APP,
+): string {
+  const m = i18n.m.stories.labels.storyDescription;
+  if (!regenerate) return m.first;
+  return hasOutline ? m.regenerateWithOutline : m.regenerate;
 }
 
 /**
  * What generating the episode outline does, for its dialogs. `episodeCount`
  * is the brief's (it sets the outline's size and cost).
  */
-export function outlineGenerationDescription({
-  hasOutline,
-  episodeCount,
-}: {
-  /** The current version already has an outline (this replaces it). */
-  hasOutline: boolean;
-  episodeCount: number;
-}): string {
-  return hasOutline
-    ? `Writes a new ${episodeCount}-episode outline for the current story. The current outline stays in the version history.`
-    : `Plans ${episodeCount} episodes — hook, conflict, key events, reveal and cliffhanger for each — from the current story and your brief.`;
+export function outlineGenerationDescription(
+  {
+    hasOutline,
+    episodeCount,
+  }: {
+    /** The current version already has an outline (this replaces it). */
+    hasOutline: boolean;
+    episodeCount: number;
+  },
+  i18n: AppI18n = EN_APP,
+): string {
+  const m = i18n.m.stories.labels.outlineDescription;
+  return t(hasOutline ? m.replace : m.new, { count: formatNumber(episodeCount, i18n.locale) });
 }
 
 /** The dialog copy for trying a failed generation again (a new, separately charged run). */
@@ -141,43 +153,48 @@ export type RetryContext = {
   episodeCount: number;
 };
 
-const RETRY_NOTE =
-  "This is a new generation, charged when it starts and refunded automatically if it fails; you can change the direction first.";
-
-export function retryCopy(version: VersionLike, characterNames: readonly string[], context: RetryContext): RetryCopy {
+export function retryCopy(
+  version: VersionLike,
+  characterNames: readonly string[],
+  context: RetryContext,
+  i18n: AppI18n = EN_APP,
+): RetryCopy {
+  const { retry: m } = i18n.m.stories.labels;
+  const actions = i18n.m.stories.actions;
+  const placeholders = i18n.m.stories.directionPlaceholders;
+  const withNote = (description: string) => t(m.withNote, { description, note: m.note });
   switch (version.kind) {
     case "story":
       return {
-        title: version.baseVersionId ? "Try regenerating the story again?" : "Try generating the story again?",
-        description: `${storyGenerationDescription({ regenerate: version.baseVersionId !== null, hasOutline: context.hasOutline })} ${RETRY_NOTE}`,
-        confirmLabel: version.baseVersionId ? "Regenerate story" : "Generate story",
-        directionPlaceholder: "e.g. Keep it grounded — no supernatural twists",
+        title: version.baseVersionId ? m.storyRegenerateTitle : m.storyGenerateTitle,
+        description: withNote(
+          storyGenerationDescription({ regenerate: version.baseVersionId !== null, hasOutline: context.hasOutline }, i18n),
+        ),
+        confirmLabel: version.baseVersionId ? actions.regenerateStory : actions.generateStory,
+        directionPlaceholder: placeholders.storyGenerate,
       };
     case "outline":
       return {
-        title: "Try the episode outline again?",
-        description: `${outlineGenerationDescription(context)} ${RETRY_NOTE}`,
-        confirmLabel: context.hasOutline ? "Regenerate outline" : "Generate outline",
-        directionPlaceholder: "e.g. Put the first big reveal in episode 3",
+        title: m.outlineTitle,
+        description: withNote(outlineGenerationDescription(context, i18n)),
+        confirmLabel: context.hasOutline ? actions.regenerateOutline : actions.generateOutline,
+        directionPlaceholder: placeholders.outlineGenerate,
       };
     case "character": {
       const name = version.target !== null ? characterNames[version.target] : undefined;
       return {
-        title: name ? `Try regenerating ${name} again?` : "Try regenerating the character again?",
-        description: `Rewrites this character to fit the rest of the story. ${RETRY_NOTE}`,
-        confirmLabel: "Regenerate character",
-        directionPlaceholder: "e.g. Make them more sympathetic, with a secret tied to the protagonist",
+        title: name ? t(m.characterNamedTitle, { name }) : m.characterTitle,
+        description: withNote(m.characterDescription),
+        confirmLabel: actions.regenerateCharacter,
+        directionPlaceholder: placeholders.character,
       };
     }
     case "episode":
       return {
-        title:
-          version.target !== null
-            ? `Try regenerating the outline entry for episode ${version.target} again?`
-            : "Try regenerating the outline entry again?",
-        description: `Rewrites this episode's outline entry to fit the episodes around it (its script isn't changed). ${RETRY_NOTE}`,
-        confirmLabel: "Regenerate outline entry",
-        directionPlaceholder: "e.g. End on a stronger cliffhanger",
+        title: version.target !== null ? t(m.episodeNumberedTitle, { number: version.target }) : m.episodeTitle,
+        description: withNote(m.episodeDescription),
+        confirmLabel: actions.regenerateOutlineEntry,
+        directionPlaceholder: placeholders.episode,
       };
   }
 }
@@ -188,27 +205,17 @@ export function retryCopy(version: VersionLike, characterNames: readonly string[
  */
 export function generationCreditOutcome(
   version: Pick<StoryVersionSummary, "status" | "creditsCharged" | "creditsRefunded">,
+  i18n: AppI18n = EN_APP,
 ): CreditOutcome {
-  const amount = creditsLabel(version.creditsCharged);
+  const m = i18n.m.stories.labels.credit;
+  const amount = creditsLabel(version.creditsCharged, i18n);
   if (version.status === "failed") {
     return version.creditsRefunded
-      ? {
-          label: "Not charged",
-          description: "You weren't charged for this attempt — any credits taken were refunded.",
-          tone: "muted",
-        }
-      : {
-          label: "Refund pending",
-          description: `A refund of ${amount} for this attempt is pending and is retried automatically.`,
-          tone: "warning",
-        };
+      ? { label: m.notCharged, description: m.notChargedDescription, tone: "muted" }
+      : { label: m.refundPending, description: t(m.refundPendingDescription, { amount }), tone: "warning" };
   }
   if (version.status === "processing") {
-    return {
-      label: amount,
-      description: `${amount} charged. They're refunded automatically if the generation doesn't finish.`,
-      tone: "default",
-    };
+    return { label: amount, description: t(m.processingDescription, { amount }), tone: "default" };
   }
-  return { label: amount, description: `${amount} charged.`, tone: "default" };
+  return { label: amount, description: t(m.chargedDescription, { amount }), tone: "default" };
 }

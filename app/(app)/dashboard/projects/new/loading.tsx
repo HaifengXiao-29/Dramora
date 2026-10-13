@@ -1,10 +1,11 @@
+import { LoadingStatus } from "@/components/dashboard/loading-status";
 import { Skeleton } from "@/components/ui/skeleton";
 
 /** Mirrors the new-project form (instead of the parent's project grid). */
 export default function NewProjectLoading() {
   return (
     <div className="mx-auto max-w-2xl space-y-6" aria-busy="true" aria-live="polite">
-      <span className="sr-only">Loading…</span>
+      <LoadingStatus />
       <div className="space-y-2">
         <Skeleton className="h-7 w-40" />
         <Skeleton className="h-4 w-80 max-w-full" />

@@ -1,103 +1,26 @@
-import {
-  BookOpen,
-  Coins,
-  CreditCard,
-  FolderKanban,
-  LayoutDashboard,
-  ScanSearch,
-  Settings,
-  type LucideIcon,
-} from "lucide-react";
-
 import { getStages } from "@/lib/config/release";
 import { DEFAULT_LOCALE, type Locale } from "@/lib/i18n/config";
 import { siteNav as enNav } from "@/lib/i18n/messages/en/site";
 import { siteNav as zhNav } from "@/lib/i18n/messages/zh-CN/site";
 
-/**
- * The single navigation configuration for the authenticated app. Used by the
- * desktop sidebar, the mobile drawer and the header breadcrumb.
- */
-
-export type NavItem = {
-  href: string;
-  label: string;
-  icon: LucideIcon;
-  /** Match only the exact path (used for the dashboard root). */
-  exact?: boolean;
-  /** Feature not released yet; shown with a "Soon" badge. */
-  comingSoon?: boolean;
-};
-
-export const DASHBOARD_NAV: NavItem[] = [
-  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, exact: true },
-  { href: "/dashboard/projects", label: "Projects", icon: FolderKanban },
-  { href: "/dashboard/analyzer", label: "Analyzer", icon: ScanSearch },
-  { href: "/dashboard/stories", label: "Stories", icon: BookOpen },
-  { href: "/dashboard/credits", label: "Credits", icon: Coins },
-  { href: "/dashboard/billing", label: "Billing", icon: CreditCard },
-  { href: "/dashboard/settings", label: "Settings", icon: Settings },
-];
-
-export function isNavItemActive(pathname: string, item: NavItem): boolean {
-  if (item.exact) return pathname === item.href;
-  return pathname === item.href || pathname.startsWith(`${item.href}/`);
-}
-
-export type Breadcrumb = { label: string; href?: string };
-
-/** /dashboard/stories/<story uuid>/episodes/<episode number> (the episode page). */
-const EPISODE_PATH =
-  /^\/dashboard\/stories\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/episodes\/([1-9]\d{0,2})$/i;
+// ------------------------------------------------------------------ the app
 
 /**
- * Breadcrumb trail for a dashboard path, e.g.
- * /dashboard/projects/123 → Projects › Project details, or an episode page →
- * Stories › Story › Episode 3. The last crumb is the current page and has no
- * href.
+ * The authenticated app's navigation lives in lib/config/app-navigation.ts,
+ * which the dashboard's client components import directly: this module also
+ * holds the marketing links, whose Chinese words would otherwise reach the
+ * app's client bundles (tests/i18n-app-boundary.test.ts). Re-exported here so
+ * there is still one place to import navigation from on the server.
  */
-export function getBreadcrumbs(pathname: string): Breadcrumb[] {
-  // Checkout return pages live outside /dashboard but belong to Billing.
-  if (pathname.startsWith("/billing/")) {
-    return [
-      { label: "Billing", href: "/dashboard/billing" },
-      { label: pathname.startsWith("/billing/success") ? "Checkout complete" : "Checkout canceled" },
-    ];
-  }
-
-  const episode = EPISODE_PATH.exec(pathname);
-  if (episode) {
-    const [, storyId, episodeNumber] = episode;
-    return [
-      { label: "Stories", href: "/dashboard/stories" },
-      { label: "Story", href: `/dashboard/stories/${storyId}` },
-      { label: `Episode ${episodeNumber}` },
-    ];
-  }
-
-  const section = [...DASHBOARD_NAV]
-    .reverse()
-    .find((item) => isNavItemActive(pathname, item));
-
-  if (!section) return [{ label: "Dashboard" }];
-  if (pathname === section.href) return [{ label: section.label }];
-
-  const rest = pathname.slice(section.href.length + 1).split("/")[0];
-  const child =
-    section.href === "/dashboard/projects"
-      ? rest === "new"
-        ? "New project"
-        : "Project details"
-      : section.href === "/dashboard/analyzer"
-        ? "Analysis"
-        : section.href === "/dashboard/stories"
-          ? rest === "new"
-            ? "New story"
-            : "Story"
-          : "Details";
-
-  return [{ label: section.label, href: section.href }, { label: child }];
-}
+export {
+  DASHBOARD_NAV,
+  getBreadcrumbs,
+  isNavItemActive,
+  navItemLabel,
+  type Breadcrumb,
+  type NavItem,
+  type NavKey,
+} from "@/lib/config/app-navigation";
 
 // ------------------------------------------------------------- marketing site
 
@@ -105,8 +28,10 @@ export type MarketingLink = { href: string; label: string };
 
 /**
  * The marketing links' words (the `site` dictionaries' `nav`, review item
- * R-14), imported directly rather than through lib/i18n/messages so this
- * module stays client-safe (the dashboard's client components import it).
+ * R-14), imported directly rather than through lib/i18n/messages (server-only)
+ * so this module stays importable from any component. The app's client
+ * components import lib/config/app-navigation.ts instead: these words include
+ * the Chinese dictionaries.
  */
 const NAV_COPY: Readonly<Record<Locale, typeof enNav>> = { en: enNav, "zh-CN": zhNav };
 

@@ -3,6 +3,8 @@ import type { Metadata } from "next";
 import { DashboardShell } from "@/components/dashboard/dashboard-shell";
 import { requireUser } from "@/lib/auth/session";
 import { getCurrentProfile } from "@/lib/db/profiles";
+import { getAppI18n } from "@/lib/i18n/messages";
+import { getRequestLocale } from "@/lib/i18n/request";
 
 export const metadata: Metadata = {
   robots: { index: false, follow: false },
@@ -12,6 +14,7 @@ export const metadata: Metadata = {
 export default async function BillingReturnLayout({ children }: LayoutProps<"/billing">) {
   const { user } = await requireUser();
   const profile = await getCurrentProfile();
+  const locale = await getRequestLocale();
 
   return (
     <DashboardShell
@@ -20,6 +23,7 @@ export default async function BillingReturnLayout({ children }: LayoutProps<"/bi
         displayName: profile?.displayName ?? null,
         avatarUrl: profile?.avatarUrl ?? null,
       }}
+      i18n={getAppI18n(locale)}
     >
       {children}
     </DashboardShell>

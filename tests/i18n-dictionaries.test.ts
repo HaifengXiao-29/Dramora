@@ -106,7 +106,7 @@ describe("the dictionaries", () => {
 
 describe("strings marked for the Product Owner's review", () => {
   it("say what to review", () => {
-    const marks = globSync("lib/i18n/messages/zh-CN/*.ts").flatMap((file) =>
+    const marks = globSync("lib/i18n/messages/zh-CN/**/*.ts").flatMap((file) =>
       readFileSync(file, "utf8")
         .split("\n")
         .map((line, index) => ({ file, line: index + 1, text: line }))

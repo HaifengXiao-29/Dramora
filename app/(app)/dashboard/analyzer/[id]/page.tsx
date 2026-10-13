@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { AnalysisReport, REPORT_SECTIONS } from "@/components/analyzer/analysis-report";
+import { AnalysisReport, reportSections } from "@/components/analyzer/analysis-report";
 import { AnalysisStatusBadge } from "@/components/analyzer/analysis-status-badge";
 import { creditOutcome } from "@/components/analyzer/labels";
 import { ProcessingState } from "@/components/analyzer/processing-state";
@@ -15,18 +15,24 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { describeFailure } from "@/lib/analyzer/errors";
 import { getAnalyzerService } from "@/lib/analyzer/service";
 import { requireUser } from "@/lib/auth/session";
-import { ANALYSIS_STALE_AFTER_MS, sourceKindLabel } from "@/lib/config/analyzer";
-import { CREDIT_COSTS, formatCredits } from "@/lib/config/credits";
+import { ANALYSIS_STALE_AFTER_MS } from "@/lib/config/analyzer";
+import { CREDIT_COSTS } from "@/lib/config/credits";
 import { getAnalysis, readAnalysis, type AnalysisDetail } from "@/lib/db/analyses";
 import { getProject } from "@/lib/db/projects";
 import { formatDateTime } from "@/lib/format";
+import { creditsLabel, genreDisplay, sourceKindDisplay, type AppI18n } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
+import { getAppI18n } from "@/lib/i18n/messages";
+import { getRequestLocale } from "@/lib/i18n/request";
 import { logger } from "@/lib/logger";
-import { genreLabel } from "@/lib/projects/constants";
 
 export async function generateMetadata(props: PageProps<"/dashboard/analyzer/[id]">): Promise<Metadata> {
   const { id } = await props.params;
   const analysis = await getAnalysis(id).catch(() => null);
-  return { title: analysis?.title ?? "Analysis not found" };
+  // The analysis's own title is data (shown as written); only a missing one gets the page's language.
+  if (analysis) return { title: analysis.title };
+  const { m } = getAppI18n(await getRequestLocale());
+  return { title: m.analyzer.notFound.title };
 }
 
 /** Interrupted (processing past the point it could still be running) or a refund that didn't go through. */
@@ -49,18 +55,11 @@ async function settleAndReload(userId: string, analysis: AnalysisDetail): Promis
   }
 }
 
-/** Running an analysis again starts a new one (display only — the server charges). */
-const RERUN_COST = `${formatCredits(CREDIT_COSTS.ANALYZE_DRAMA)} credits`;
-
-const STATUS_ANNOUNCEMENTS: Record<AnalysisDetail["status"], string> = {
-  processing: "Analysis in progress.",
-  completed: "Analysis complete.",
-  failed: "Analysis failed.",
-};
-
 export default async function AnalysisPage(props: PageProps<"/dashboard/analyzer/[id]">) {
   const { user } = await requireUser();
   const { id } = await props.params;
+  const i18n = getAppI18n(await getRequestLocale());
+  const m = i18n.m.analyzer.detail;
   // Memoized: generateMetadata above shares this query.
   let analysis = await getAnalysis(id);
   if (!analysis) notFound();
@@ -77,26 +76,28 @@ export default async function AnalysisPage(props: PageProps<"/dashboard/analyzer
   // The same inputs, prefilled on the analyzer: submitting them is a new analysis, charged again.
   const rerunHref =
     analysis.status === "completed" ? `/dashboard/analyzer?rerun=${encodeURIComponent(analysis.id)}` : null;
+  /** Running an analysis again starts a new one (display only — the server charges). */
+  const rerunCost = creditsLabel(CREDIT_COSTS.ANALYZE_DRAMA, i18n);
 
   return (
     <div className="space-y-8">
       {/* Same element across refreshes, so the status change is announced. */}
       <p className="sr-only" role="status">
-        {STATUS_ANNOUNCEMENTS[analysis.status]}
+        {m.statusAnnouncements[analysis.status]}
       </p>
 
       <PageHeader
         title={analysis.title}
         description={
           <span className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <AnalysisStatusBadge status={analysis.status} />
+            <AnalysisStatusBadge status={analysis.status} i18n={i18n} />
             {/* One item, so the separator never dangles when the line wraps. */}
             <span>
-              {sourceKindLabel(analysis.sourceKind)}
+              {sourceKindDisplay(analysis.sourceKind, i18n)}
               <span aria-hidden="true" className="mx-2">
                 ·
               </span>
-              <time dateTime={analysis.createdAt}>{formatDateTime(analysis.createdAt)}</time>
+              <time dateTime={analysis.createdAt}>{formatDateTime(analysis.createdAt, i18n.locale)}</time>
             </span>
           </span>
         }
@@ -106,7 +107,7 @@ export default async function AnalysisPage(props: PageProps<"/dashboard/analyzer
               <Button asChild variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
                 <Link href={newStoryHref}>
                   <BookOpen aria-hidden="true" />
-                  Write a story inspired by this
+                  {m.writeStory}
                 </Link>
               </Button>
             ) : null}
@@ -114,15 +115,18 @@ export default async function AnalysisPage(props: PageProps<"/dashboard/analyzer
               <Button asChild variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
                 <Link href={rerunHref}>
                   <Copy aria-hidden="true" />
-                  Run again · {RERUN_COST}
-                  <span className="sr-only"> (a new analysis)</span>
+                  {t(m.runAgain, { cost: rerunCost })}
+                  <span className="sr-only">
+                    {" "}
+                    {m.runAgainNew}
+                  </span>
                 </Link>
               </Button>
             ) : null}
             <Button asChild variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
               <Link href={newAnalysisHref}>
                 <Plus aria-hidden="true" />
-                New analysis
+                {m.newAnalysis}
               </Link>
             </Button>
           </>
@@ -134,36 +138,34 @@ export default async function AnalysisPage(props: PageProps<"/dashboard/analyzer
           {analysis.status === "processing" ? (
             <ProcessingState />
           ) : analysis.status === "failed" ? (
-            <FailedState analysis={analysis} />
+            <FailedState analysis={analysis} i18n={i18n} />
           ) : analysis.analysis ? (
             <>
               <p className="flex items-center gap-2 text-sm text-muted-foreground">
                 <Info className="size-4 shrink-0" aria-hidden="true" />
-                AI analysis — interpretations, not guarantees.
+                {m.aiNote}
               </p>
-              <AnalysisReport analysis={analysis.analysis} />
+              <AnalysisReport analysis={analysis.analysis} i18n={i18n} />
             </>
           ) : (
             <Alert>
               <CircleAlert />
-              <AlertTitle>This analysis can&apos;t be displayed</AlertTitle>
-              <AlertDescription>
-                It was saved in a format this version of the app can&apos;t read. Your other analyses are unaffected.
-              </AlertDescription>
+              <AlertTitle>{m.unreadableTitle}</AlertTitle>
+              <AlertDescription>{m.unreadableDescription}</AlertDescription>
             </Alert>
           )}
-          <SourceText text={analysis.sourceText} sourceKind={analysis.sourceKind} />
+          <SourceText text={analysis.sourceText} sourceKind={analysis.sourceKind} i18n={i18n} />
         </div>
 
-        <aside className="space-y-6 lg:sticky lg:top-20 lg:self-start" aria-label="Analysis details">
-          <DetailsCard analysis={analysis} projectName={project?.name ?? null} />
+        <aside className="space-y-6 lg:sticky lg:top-20 lg:self-start" aria-label={m.asideLabel}>
+          <DetailsCard analysis={analysis} projectName={project?.name ?? null} i18n={i18n} />
           {analysis.status === "completed" && analysis.analysis ? (
             <nav aria-labelledby="analysis-contents-heading" className="hidden rounded-xl border p-4 lg:block">
               <h2 id="analysis-contents-heading" className="text-sm font-semibold">
-                On this page
+                {m.contentsHeading}
               </h2>
               <ul className="mt-2 space-y-0.5 text-sm">
-                {REPORT_SECTIONS.map((section) => (
+                {reportSections(i18n).map((section) => (
                   <li key={section.id}>
                     <a
                       href={`#${section.id}`}
@@ -182,8 +184,9 @@ export default async function AnalysisPage(props: PageProps<"/dashboard/analyzer
   );
 }
 
-function FailedState({ analysis }: { analysis: AnalysisDetail }) {
-  const credits = creditOutcome(analysis);
+function FailedState({ analysis, i18n }: { analysis: AnalysisDetail; i18n: AppI18n }) {
+  const m = i18n.m.analyzer.detail;
+  const credits = creditOutcome(analysis, i18n);
   return (
     <Card className="shadow-xs">
       <CardHeader>
@@ -191,7 +194,7 @@ function FailedState({ analysis }: { analysis: AnalysisDetail }) {
           <CircleAlert className="size-5" aria-hidden="true" />
         </div>
         <CardTitle>
-          <h2 className="text-lg font-semibold">This analysis didn&apos;t complete</h2>
+          <h2 className="text-lg font-semibold">{m.failedTitle}</h2>
         </CardTitle>
         <CardDescription className="space-y-1">
           <span className="block">{describeFailure(analysis.errorCode)}</span>
@@ -202,7 +205,7 @@ function FailedState({ analysis }: { analysis: AnalysisDetail }) {
         <Button asChild className="h-11 px-4">
           <Link href={`/dashboard/analyzer?retry=${analysis.id}`}>
             <RotateCcw aria-hidden="true" />
-            Try again
+            {m.tryAgain}
           </Link>
         </Button>
       </CardContent>
@@ -210,14 +213,28 @@ function FailedState({ analysis }: { analysis: AnalysisDetail }) {
   );
 }
 
-function DetailsCard({ analysis, projectName }: { analysis: AnalysisDetail; projectName: string | null }) {
-  const credits = creditOutcome(analysis);
-  const rows: { label: string; value: React.ReactNode }[] = [
-    { label: "Created", value: <time dateTime={analysis.createdAt}>{formatDateTime(analysis.createdAt)}</time> },
-    { label: "Source", value: sourceKindLabel(analysis.sourceKind) },
-    { label: "Genre", value: genreLabel(analysis.genre) ?? "Not specified" },
+function DetailsCard({
+  analysis,
+  projectName,
+  i18n,
+}: {
+  analysis: AnalysisDetail;
+  projectName: string | null;
+  i18n: AppI18n;
+}) {
+  const m = i18n.m.analyzer.detail.details;
+  const credits = creditOutcome(analysis, i18n);
+  const rows: { key: string; label: string; value: React.ReactNode }[] = [
     {
-      label: "Project",
+      key: "created",
+      label: m.created,
+      value: <time dateTime={analysis.createdAt}>{formatDateTime(analysis.createdAt, i18n.locale)}</time>,
+    },
+    { key: "source", label: m.source, value: sourceKindDisplay(analysis.sourceKind, i18n) },
+    { key: "genre", label: m.genre, value: genreDisplay(analysis.genre, i18n) ?? m.genreNone },
+    {
+      key: "project",
+      label: m.project,
       value:
         analysis.projectId && projectName ? (
           <Link
@@ -227,11 +244,12 @@ function DetailsCard({ analysis, projectName }: { analysis: AnalysisDetail; proj
             {projectName}
           </Link>
         ) : (
-          "None"
+          m.projectNone
         ),
     },
     {
-      label: "Credits",
+      key: "credits",
+      label: m.credits,
       value: (
         <>
           <span aria-hidden="true">{credits.label}</span>
@@ -245,13 +263,13 @@ function DetailsCard({ analysis, projectName }: { analysis: AnalysisDetail; proj
     <Card className="shadow-xs">
       <CardHeader>
         <CardTitle>
-          <h2>Details</h2>
+          <h2>{m.title}</h2>
         </CardTitle>
       </CardHeader>
       <CardContent>
         <dl className="space-y-3 text-sm">
           {rows.map((row) => (
-            <div key={row.label} className="flex justify-between gap-4">
+            <div key={row.key} className="flex justify-between gap-4">
               <dt className="shrink-0 text-muted-foreground">{row.label}</dt>
               <dd className="min-w-0 text-right font-medium break-words">{row.value}</dd>
             </div>

@@ -1,9 +1,10 @@
+import { LoadingStatus } from "@/components/dashboard/loading-status";
 import { Skeleton } from "@/components/ui/skeleton";
 
 export default function ProjectsLoading() {
   return (
     <div className="space-y-6" aria-busy="true" aria-live="polite">
-      <span className="sr-only">Loading projects…</span>
+      <LoadingStatus subject="projects" />
       <div className="flex items-start justify-between gap-4">
         <div className="space-y-2">
           <Skeleton className="h-7 w-32" />

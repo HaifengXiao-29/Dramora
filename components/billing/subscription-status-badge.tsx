@@ -1,5 +1,6 @@
 import { Badge } from "@/components/ui/badge";
-import { SUBSCRIPTION_STATUS_LABELS, type SubscriptionStatus } from "@/lib/billing/types";
+import type { SubscriptionStatus } from "@/lib/billing/types";
+import { EN_APP, type AppI18n } from "@/lib/i18n/app";
 
 const VARIANTS: Record<SubscriptionStatus, React.ComponentProps<typeof Badge>["variant"]> = {
   active: "default",
@@ -12,6 +13,7 @@ const VARIANTS: Record<SubscriptionStatus, React.ComponentProps<typeof Badge>["v
   incomplete_expired: "secondary",
 };
 
-export function SubscriptionStatusBadge({ status }: { status: SubscriptionStatus }) {
-  return <Badge variant={VARIANTS[status]}>{SUBSCRIPTION_STATUS_LABELS[status]}</Badge>;
+/** A subscription's status (the English names equal SUBSCRIPTION_STATUS_LABELS, lib/billing/types.ts). */
+export function SubscriptionStatusBadge({ status, i18n = EN_APP }: { status: SubscriptionStatus; i18n?: AppI18n }) {
+  return <Badge variant={VARIANTS[status]}>{i18n.m.billing.statuses[status]}</Badge>;
 }

@@ -4,6 +4,9 @@ import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatDateTime } from "@/lib/format";
+import { EN_APP, type AppI18n } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
+import { rich } from "@/lib/i18n/rich";
 
 /** An episode of the story with a script (or one being written). */
 export type ListedEpisodeScript = {
@@ -18,16 +21,6 @@ export type ListedEpisodeScript = {
 /** Why these scripts are listed here rather than reached from the outline's rows. */
 export type EpisodeScriptListReason = "no-outline" | "not-in-outline" | "read-only" | "unreadable";
 
-const DESCRIPTIONS: Record<EpisodeScriptListReason, string> = {
-  "no-outline":
-    "This version of the story has no episode outline, so these scripts aren't listed in one. They're kept — open one to read it, or generate an outline to keep scripting.",
-  "not-in-outline":
-    "These episodes aren't in the current outline, so they aren't listed there. Their scripts are kept — open one to read it.",
-  "read-only":
-    "Scripts belong to the story, not to one version, so they're listed here while you view an earlier version. Open one to read it.",
-  unreadable: "The story's current version can't be displayed, but your episode scripts are kept — open one to read it.",
-};
-
 /**
  * Episode scripts the outline on screen doesn't reach — the current version
  * has no outline (e.g. after regenerating the story), the outline no longer
@@ -39,25 +32,28 @@ export function EpisodeScriptList({
   storyId,
   scripts,
   reason,
+  i18n = EN_APP,
 }: {
   storyId: string;
   scripts: readonly ListedEpisodeScript[];
   reason: EpisodeScriptListReason;
+  i18n?: AppI18n;
 }) {
   if (scripts.length === 0) return null;
+  const m = i18n.m.stories.scripts;
   return (
     <section aria-labelledby="story-episode-scripts-heading">
       <Card className="shadow-xs">
         <CardHeader>
           <CardTitle>
             <h2 id="story-episode-scripts-heading" className="text-base font-semibold">
-              Episode scripts
+              {m.heading}
             </h2>
           </CardTitle>
-          <CardDescription>{DESCRIPTIONS[reason]}</CardDescription>
+          <CardDescription>{m.descriptions[reason]}</CardDescription>
         </CardHeader>
         <CardContent>
-          <ul className="-mx-2 divide-y" aria-label="Episode scripts">
+          <ul className="-mx-2 divide-y" aria-label={m.heading}>
             {scripts.map((script) => (
               <li key={script.episodeNumber}>
                 <Link
@@ -66,11 +62,16 @@ export function EpisodeScriptList({
                 >
                   <span className="min-w-0">
                     <span className="block text-sm font-medium break-words">
-                      Episode {script.episodeNumber}
-                      {script.title ? `: ${script.title}` : null}
+                      {script.title
+                        ? t(m.episodeTitled, { number: script.episodeNumber, title: script.title })
+                        : t(m.episode, { number: script.episodeNumber })}
                     </span>
                     <span className="mt-0.5 block text-xs text-muted-foreground">
-                      Updated <time dateTime={script.updatedAt}>{formatDateTime(script.updatedAt)}</time>
+                      {rich(
+                        m.updated,
+                        { time: (date) => <time dateTime={script.updatedAt}>{date}</time> },
+                        { date: formatDateTime(script.updatedAt, i18n.locale) },
+                      )}
                     </span>
                   </span>
                   <Badge variant={script.processing ? "outline" : "secondary"} className="shrink-0">
@@ -79,7 +80,7 @@ export function EpisodeScriptList({
                     ) : (
                       <FileText aria-hidden="true" />
                     )}
-                    {script.processing ? "Writing script" : "Script"}
+                    {script.processing ? m.writingScript : m.script}
                   </Badge>
                 </Link>
               </li>

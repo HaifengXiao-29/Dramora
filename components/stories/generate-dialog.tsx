@@ -7,7 +7,6 @@ import { toast } from "sonner";
 
 import { CreditTopUpHint } from "@/components/credits/credit-top-up-hint";
 import { FieldError } from "@/components/forms/form-fields";
-import { creditsLabel } from "@/components/stories/labels";
 import { newRequestId } from "@/components/stories/request-id";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -24,8 +23,11 @@ import {
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { CreditTopUpPath } from "@/lib/billing/credit-path";
-import { formatCredits } from "@/lib/config/credits";
 import { STORY_LIMITS, type StoryOperation } from "@/lib/config/stories";
+import { creditsLabel } from "@/lib/i18n/app";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { t } from "@/lib/i18n/format";
+import { rich } from "@/lib/i18n/rich";
 import { generateStoryAction, type GenerateStoryState } from "@/lib/stories/actions";
 import { cn } from "@/lib/utils";
 
@@ -78,9 +80,6 @@ const StoryIdContext = createContext<string>("");
  */
 const BaseVersionContext = createContext<string>("");
 
-const CONNECTION_ERROR =
-  "We couldn't confirm the generation — the connection may have dropped. Check the version history, or try again: retrying the same request won't charge you twice.";
-const FALLBACK_ERROR = "Something went wrong while generating. Please try again.";
 const initialState: GenerateStoryState = { status: "idle" };
 
 function generationKey(operation: StoryOperation, target: number | null | undefined): string {
@@ -115,6 +114,7 @@ export function StoryGenerationProvider({
   episodeCount,
   children,
 }: StoryGenerationProviderProps) {
+  const m = useAppI18n().m.stories.dialog;
   const router = useRouter();
   const [openKey, setOpenKey] = useState<string | null>(null);
   /** The latest open dialog, readable after an await (state in the closure would be stale). */
@@ -146,9 +146,9 @@ export function StoryGenerationProvider({
         state = await generateStoryAction(previous, formData);
       } catch {
         // The request may or may not have reached the server: keep the id so a retry replays it.
-        state = { status: "error", message: CONNECTION_ERROR };
+        state = { status: "error", message: m.connectionError };
         setResult({ key, state });
-        if (openKeyRef.current === null || openKeyRef.current !== submittedFromRef.current) toast.error(CONNECTION_ERROR);
+        if (openKeyRef.current === null || openKeyRef.current !== submittedFromRef.current) toast.error(m.connectionError);
         router.refresh();
         return state;
       }
@@ -160,11 +160,11 @@ export function StoryGenerationProvider({
         setResult(null);
         setDraft({ key: "", direction: "" });
         if (submittedFromOpen) setOpen(null);
-        toast.success(state.message ?? "Generated.");
+        toast.success(state.message ?? m.generated);
       } else {
         setResult({ key, state });
         // Closed while it ran: tell the user anyway.
-        if (!submittedFromOpen) toast.error(state.message ?? FALLBACK_ERROR);
+        if (!submittedFromOpen) toast.error(state.message ?? m.fallbackError);
       }
       // Credits and versions changed (or a generation is already running): show them.
       router.refresh();
@@ -263,7 +263,7 @@ export function GenerateDialog({
   triggerLabel,
   triggerContext,
   confirmLabel,
-  directionPlaceholder = "e.g. Raise the stakes and make the rival more sympathetic",
+  directionPlaceholder,
   variant = "outline",
   size = "default",
   className,
@@ -272,6 +272,8 @@ export function GenerateDialog({
   fresh = false,
   icon = "sparkles",
 }: GenerateDialogProps) {
+  const i18n = useAppI18n();
+  const m = i18n.m.stories.dialog;
   const generation = useGeneration();
   const key = generationKey(operation, target);
   const dialogKey = instance ? `${instance}|${key}` : key;
@@ -315,20 +317,24 @@ export function GenerateDialog({
           // The visible text plus what it applies to (e.g. the character's name).
           aria-label={
             running
-              ? `Generating${triggerContext ? ` ${triggerContext}` : ""}…`
-              : `${triggerLabel}${triggerContext ? ` ${triggerContext}` : ""} · ${creditsLabel(cost)}`
+              ? triggerContext
+                ? t(m.generatingContext, { context: triggerContext })
+                : m.generating
+              : triggerContext
+                ? t(m.withContextAndCost, { label: triggerLabel, context: triggerContext, cost: creditsLabel(cost, i18n) })
+                : t(m.withCost, { label: triggerLabel, cost: creditsLabel(cost, i18n) })
           }
         >
           {running ? (
             <>
               <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-              Generating…
+              {m.generating}
             </>
           ) : (
             <>
               <TriggerIcon aria-hidden="true" />
               {triggerLabel}
-              <span className="font-normal opacity-80">· {creditsLabel(cost)}</span>
+              <span className="font-normal opacity-80">· {creditsLabel(cost, i18n)}</span>
             </>
           )}
         </Button>
@@ -360,17 +366,17 @@ export function GenerateDialog({
 
           <div className="space-y-2">
             <Label htmlFor={`${fieldPrefix}-direction`}>
-              Direction <span className="font-normal text-muted-foreground">(optional)</span>
+              {rich(m.direction, { o: (text) => <span className="font-normal text-muted-foreground">{text}</span> })}
             </Label>
             <p id={`${fieldPrefix}-direction-hint`} className="text-xs text-muted-foreground">
-              Tell the writer what to change. Your brief is always used.
+              {m.directionHint}
             </p>
             <Textarea
               id={`${fieldPrefix}-direction`}
               name="direction"
               rows={3}
               maxLength={STORY_LIMITS.directionMax}
-              placeholder={directionPlaceholder}
+              placeholder={directionPlaceholder ?? i18n.m.stories.directionPlaceholders.default}
               value={generation.direction}
               onChange={(event) => generation.setDirection(event.target.value)}
               disabled={running}
@@ -386,25 +392,30 @@ export function GenerateDialog({
             />
             <FieldError id={`${fieldPrefix}-direction-error`} errors={directionErrors} />
             <p id={`${fieldPrefix}-direction-count`} className="text-xs text-muted-foreground tabular-nums">
-              {generation.direction.length} / {STORY_LIMITS.directionMax} characters
+              {t(m.directionCount, { count: generation.direction.length, max: STORY_LIMITS.directionMax })}
             </p>
           </div>
 
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <Coins className="size-4 shrink-0" aria-hidden="true" />
             <span>
-              Cost: <span className="font-medium text-foreground">{creditsLabel(cost)}</span>
-              {" · "}
-              {generation.balance === null ? (
-                "Balance unavailable"
-              ) : (
-                <>
-                  You have{" "}
-                  <span className={cn("font-medium text-foreground", insufficient && "text-destructive")}>
-                    {formatCredits(generation.balance)} {generation.balance === 1 ? "credit" : "credits"}
-                  </span>
-                </>
+              {rich(
+                m.cost,
+                { b: (text) => <span className="font-medium text-foreground">{text}</span> },
+                { cost: creditsLabel(cost, i18n) },
               )}
+              {" · "}
+              {generation.balance === null
+                ? m.balanceUnavailable
+                : rich(
+                    m.balance,
+                    {
+                      b: (text) => (
+                        <span className={cn("font-medium text-foreground", insufficient && "text-destructive")}>{text}</span>
+                      ),
+                    },
+                    { balance: creditsLabel(generation.balance, i18n) },
+                  )}
             </span>
           </p>
 
@@ -434,11 +445,8 @@ export function GenerateDialog({
           <div role="status" aria-live="polite">
             {running ? (
               <div className="rounded-lg border bg-muted/40 p-3 text-sm">
-                <p className="font-medium">Generating… this usually takes under a minute.</p>
-                <p className="mt-1 text-muted-foreground">
-                  You can close this window or leave the page and come back — the result appears in the version
-                  history. If it fails, your credits are refunded automatically.
-                </p>
+                <p className="font-medium">{m.runningTitle}</p>
+                <p className="mt-1 text-muted-foreground">{m.runningBody}</p>
                 <Elapsed since={generation.startedAt} />
               </div>
             ) : null}
@@ -447,7 +455,7 @@ export function GenerateDialog({
           <DialogFooter>
             <DialogClose asChild>
               <Button type="button" variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
-                {running ? "Close" : "Cancel"}
+                {running ? m.close : m.cancel}
               </Button>
             </DialogClose>
             <Button
@@ -460,10 +468,10 @@ export function GenerateDialog({
               {running ? (
                 <>
                   <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                  Generating…
+                  {m.generating}
                 </>
               ) : (
-                `${confirmLabel} · ${creditsLabel(cost)}`
+                t(m.withCost, { label: confirmLabel, cost: creditsLabel(cost, i18n) })
               )}
             </Button>
           </DialogFooter>
@@ -485,13 +493,19 @@ export function InsufficientCreditsAlert({
   balance: number;
   creditPath: CreditTopUpPath;
 }) {
+  const i18n = useAppI18n();
+  const m = i18n.m.stories.dialog;
   return (
     <Alert id={id} role="status">
       <TriangleAlert />
-      <AlertTitle>Not enough credits</AlertTitle>
+      <AlertTitle>{m.insufficientTitle}</AlertTitle>
       <AlertDescription>
         <p>
-          This costs {creditsLabel(cost)} and you have {creditsLabel(balance)}. <CreditTopUpHint path={creditPath} />
+          {rich(
+            m.insufficientBody,
+            { hint: () => <CreditTopUpHint path={creditPath} i18n={i18n} /> },
+            { cost: creditsLabel(cost, i18n), balance: creditsLabel(balance, i18n) },
+          )}
         </p>
       </AlertDescription>
     </Alert>
@@ -500,6 +514,7 @@ export function InsufficientCreditsAlert({
 
 /** Time since the generation started (decorative; the status text carries the meaning). */
 function Elapsed({ since }: { since: number }) {
+  const m = useAppI18n().m.stories.dialog;
   const [now, setNow] = useState(since);
 
   useEffect(() => {
@@ -512,7 +527,7 @@ function Elapsed({ since }: { since: number }) {
   const minutes = Math.floor(seconds / 60);
   return (
     <p className="mt-2 text-xs text-muted-foreground tabular-nums" aria-hidden="true">
-      Elapsed {minutes}:{String(seconds % 60).padStart(2, "0")}
+      {t(m.elapsed, { time: `${minutes}:${String(seconds % 60).padStart(2, "0")}` })}
     </p>
   );
 }

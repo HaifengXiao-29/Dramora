@@ -1,10 +1,11 @@
+import { LoadingStatus } from "@/components/dashboard/loading-status";
 import { Skeleton } from "@/components/ui/skeleton";
 
 /** Mirrors the billing page: header, plan + credits cards, plan grid. */
 export default function BillingLoading() {
   return (
     <div className="space-y-8" aria-busy="true" aria-live="polite">
-      <span className="sr-only">Loading billing…</span>
+      <LoadingStatus subject="billing" />
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="space-y-2">
           <Skeleton className="h-7 w-28" />

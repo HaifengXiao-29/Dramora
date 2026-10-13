@@ -7,7 +7,6 @@ import { toast } from "sonner";
 
 import { CreditTopUpHint } from "@/components/credits/credit-top-up-hint";
 import { FieldError } from "@/components/forms/form-fields";
-import { creditsLabel } from "@/components/episodes/labels";
 import { newRequestId } from "@/components/stories/request-id";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -24,9 +23,12 @@ import {
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { CreditTopUpPath } from "@/lib/billing/credit-path";
-import { formatCredits } from "@/lib/config/credits";
 import { EPISODE_LIMITS, type EpisodeOperation } from "@/lib/config/episodes";
 import { generateEpisodeAction, type GenerateEpisodeState } from "@/lib/episodes/actions";
+import { creditsLabel } from "@/lib/i18n/app";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { formatNumber, t } from "@/lib/i18n/format";
+import { rich } from "@/lib/i18n/rich";
 import { cn } from "@/lib/utils";
 
 /**
@@ -80,9 +82,6 @@ const EpisodeGenerationContext = createContext<EpisodeGenerationContextValue | n
 /** Static for the page; the dialogs send it in hidden fields. */
 const EpisodeIdentityContext = createContext<EpisodeIdentity>({ storyId: "", episodeNumber: 0, baseVersionId: "" });
 
-const CONNECTION_ERROR =
-  "We couldn't confirm the script change — the connection may have dropped. Check the version history, or try again: retrying the same request won't charge you twice.";
-const FALLBACK_ERROR = "Something went wrong while writing the script. Please try again.";
 const initialState: GenerateEpisodeState = { status: "idle" };
 
 /** A dialog's key: its operation and target, unless it names its own (e.g. a retry of a failed change). */
@@ -114,6 +113,8 @@ export function EpisodeGenerationProvider({
   children,
 }: EpisodeGenerationProviderProps) {
   const router = useRouter();
+  const { m } = useAppI18n();
+  const copy = m.episodes.dialog;
   const [openKey, setOpenKey] = useState<string | null>(null);
   /** The latest open dialog, readable after an await (state in the closure would be stale). */
   const openKeyRef = useRef<string | null>(null);
@@ -145,9 +146,9 @@ export function EpisodeGenerationProvider({
         state = await generateEpisodeAction(previous, formData);
       } catch {
         // The request may or may not have reached the server: keep the id so a retry replays it.
-        state = { status: "error", message: CONNECTION_ERROR };
+        state = { status: "error", message: copy.connectionError };
         setResult({ key, state });
-        if (openKeyRef.current !== key) toast.error(CONNECTION_ERROR);
+        if (openKeyRef.current !== key) toast.error(copy.connectionError);
         router.refresh();
         return state;
       }
@@ -158,11 +159,11 @@ export function EpisodeGenerationProvider({
         setResult(null);
         setDraft({ key: "", direction: "" });
         if (openKeyRef.current === key) setOpen(null);
-        toast.success(state.message ?? "Script written.");
+        toast.success(state.message ?? copy.success);
       } else {
         setResult({ key, state });
         // Closed while it ran: tell the user anyway.
-        if (openKeyRef.current !== key) toast.error(state.message ?? FALLBACK_ERROR);
+        if (openKeyRef.current !== key) toast.error(state.message ?? copy.fallbackError);
       }
       // Credits and versions changed (or a change is already running): show them.
       router.refresh();
@@ -243,10 +244,11 @@ type GenerateEpisodeDialogProps = {
   warning?: React.ReactNode;
   /** Visible trigger text, e.g. "Regenerate"; the cost is appended. */
   triggerLabel: string;
-  /** What the trigger applies to, for its accessible name (e.g. "scene 4"). */
+  /** What the trigger applies to, for its accessible name (e.g. "scene 4"; in the page's language). */
   triggerContext?: string;
   /** Confirm button text, e.g. "Regenerate scene"; the cost is appended. */
   confirmLabel: string;
+  /** The direction field's example (default: a general one). */
   directionPlaceholder?: string;
   /** Why this particular change isn't possible (beyond the page-wide reasons), or null. */
   disabledReason?: string | null;
@@ -270,7 +272,7 @@ export function GenerateEpisodeDialog({
   triggerLabel,
   triggerContext,
   confirmLabel,
-  directionPlaceholder = "e.g. More tension in the confrontation, and a sharper cliffhanger",
+  directionPlaceholder,
   disabledReason = null,
   describedBy,
   variant = "outline",
@@ -278,6 +280,10 @@ export function GenerateEpisodeDialog({
   className,
 }: GenerateEpisodeDialogProps) {
   const generation = useEpisodeGeneration();
+  const i18n = useAppI18n();
+  const copy = i18n.m.episodes.dialog;
+  const costs = i18n.m.episodes.cost;
+  const costLabel = creditsLabel(cost, i18n);
   const key = dialogKey ?? generationKey(operation, target);
   const running = generation.pending && generation.activeKey === key;
   const otherRunning = generation.pending && generation.activeKey !== key;
@@ -319,20 +325,26 @@ export function GenerateEpisodeDialog({
           // The visible text plus what it applies to (e.g. the scene).
           aria-label={
             running
-              ? `Writing${triggerContext ? ` ${triggerContext}` : ""}…`
-              : `${triggerLabel}${triggerContext ? ` ${triggerContext}` : ""} · ${creditsLabel(cost)}`
+              ? triggerContext
+                ? t(copy.writingWithContext, { context: triggerContext })
+                : copy.writing
+              : t(triggerContext ? copy.triggerLabelWithContext : copy.triggerLabel, {
+                  label: triggerLabel,
+                  context: triggerContext ?? "",
+                  cost: costLabel,
+                })
           }
         >
           {running ? (
             <>
               <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-              Writing…
+              {copy.writing}
             </>
           ) : (
             <>
               <Sparkles aria-hidden="true" />
               {triggerLabel}
-              <span className="font-normal opacity-80">· {creditsLabel(cost)}</span>
+              <span className="font-normal opacity-80">· {costLabel}</span>
             </>
           )}
         </Button>
@@ -364,10 +376,10 @@ export function GenerateEpisodeDialog({
 
           {includes?.length ? (
             <div className="rounded-lg border bg-muted/40 p-3 text-sm">
-              <p className="font-medium">This will write:</p>
+              <p className="font-medium">{copy.includes}</p>
               <ul className="mt-1.5 list-disc space-y-1 pl-5 text-muted-foreground">
-                {includes.map((item) => (
-                  <li key={item}>{item}</li>
+                {includes.map((item, index) => (
+                  <li key={index}>{item}</li>
                 ))}
               </ul>
             </div>
@@ -382,17 +394,19 @@ export function GenerateEpisodeDialog({
 
           <div className="space-y-2">
             <Label htmlFor={`${fieldPrefix}-direction`}>
-              Direction <span className="font-normal text-muted-foreground">(optional)</span>
+              {rich(copy.direction, {
+                optional: (text) => <span className="font-normal text-muted-foreground">{text}</span>,
+              })}
             </Label>
             <p id={`${fieldPrefix}-direction-hint`} className="text-xs text-muted-foreground">
-              Tell the writer what to change. The story and this episode&apos;s outline are always used.
+              {copy.directionHint}
             </p>
             <Textarea
               id={`${fieldPrefix}-direction`}
               name="direction"
               rows={3}
               maxLength={EPISODE_LIMITS.directionMax}
-              placeholder={directionPlaceholder}
+              placeholder={directionPlaceholder ?? copy.defaultPlaceholder}
               value={generation.direction}
               onChange={(event) => generation.setDirection(event.target.value)}
               disabled={running}
@@ -408,36 +422,43 @@ export function GenerateEpisodeDialog({
             />
             <FieldError id={`${fieldPrefix}-direction-error`} errors={directionErrors} />
             <p id={`${fieldPrefix}-direction-count`} className="text-xs text-muted-foreground tabular-nums">
-              {generation.direction.length} / {EPISODE_LIMITS.directionMax} characters
+              {t(copy.count, {
+                count: formatNumber(generation.direction.length, i18n.locale),
+                max: formatNumber(EPISODE_LIMITS.directionMax, i18n.locale),
+              })}
             </p>
           </div>
 
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <Coins className="size-4 shrink-0" aria-hidden="true" />
             <span>
-              Cost: <span className="font-medium text-foreground">{creditsLabel(cost)}</span>
+              {rich(costs.cost, { amount: (text) => <span className="font-medium text-foreground">{text}</span> }, { amount: costLabel })}
               {" · "}
-              {generation.balance === null ? (
-                "Balance unavailable"
-              ) : (
-                <>
-                  You have{" "}
-                  <span className={cn("font-medium text-foreground", insufficient && "text-destructive")}>
-                    {formatCredits(generation.balance)} {generation.balance === 1 ? "credit" : "credits"}
-                  </span>
-                </>
-              )}
+              {generation.balance === null
+                ? costs.balanceUnavailable
+                : rich(
+                    costs.youHave,
+                    {
+                      amount: (text) => (
+                        <span className={cn("font-medium text-foreground", insufficient && "text-destructive")}>{text}</span>
+                      ),
+                    },
+                    { amount: creditsLabel(generation.balance, i18n) },
+                  )}
             </span>
           </p>
 
           {insufficient ? (
             <Alert id={`${fieldPrefix}-blocked`} role="status">
               <TriangleAlert />
-              <AlertTitle>Not enough credits</AlertTitle>
+              <AlertTitle>{copy.notEnoughCredits}</AlertTitle>
               <AlertDescription>
                 <p>
-                  This costs {creditsLabel(cost)} and you have {creditsLabel(generation.balance ?? 0)}.{" "}
-                  <CreditTopUpHint path={generation.creditPath} />
+                  {rich(
+                    copy.insufficient,
+                    { hint: () => <CreditTopUpHint path={generation.creditPath} i18n={i18n} /> },
+                    { cost: costLabel, balance: creditsLabel(generation.balance ?? 0, i18n) },
+                  )}
                 </p>
               </AlertDescription>
             </Alert>
@@ -460,11 +481,8 @@ export function GenerateEpisodeDialog({
           <div role="status" aria-live="polite">
             {running ? (
               <div className="rounded-lg border bg-muted/40 p-3 text-sm">
-                <p className="font-medium">Writing… this usually takes a minute or two.</p>
-                <p className="mt-1 text-muted-foreground">
-                  You can close this window or leave the page and come back — the new version appears in the version
-                  history. If it fails, your credits are refunded automatically.
-                </p>
+                <p className="font-medium">{copy.runningTitle}</p>
+                <p className="mt-1 text-muted-foreground">{copy.runningDescription}</p>
                 <Elapsed since={generation.startedAt} />
               </div>
             ) : null}
@@ -473,7 +491,7 @@ export function GenerateEpisodeDialog({
           <DialogFooter>
             <DialogClose asChild>
               <Button type="button" variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
-                {running ? "Close" : "Cancel"}
+                {running ? copy.close : copy.cancel}
               </Button>
             </DialogClose>
             <Button
@@ -486,10 +504,10 @@ export function GenerateEpisodeDialog({
               {running ? (
                 <>
                   <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                  Writing…
+                  {copy.writing}
                 </>
               ) : (
-                `${confirmLabel} · ${creditsLabel(cost)}`
+                t(copy.confirm, { label: confirmLabel, cost: costLabel })
               )}
             </Button>
           </DialogFooter>
@@ -501,6 +519,7 @@ export function GenerateEpisodeDialog({
 
 /** Time since the change started (decorative; the status text carries the meaning). */
 function Elapsed({ since }: { since: number }) {
+  const { m } = useAppI18n();
   const [now, setNow] = useState(since);
 
   useEffect(() => {
@@ -513,7 +532,7 @@ function Elapsed({ since }: { since: number }) {
   const minutes = Math.floor(seconds / 60);
   return (
     <p className="mt-2 text-xs text-muted-foreground tabular-nums" aria-hidden="true">
-      Elapsed {minutes}:{String(seconds % 60).padStart(2, "0")}
+      {t(m.episodes.dialog.elapsed, { time: `${minutes}:${String(seconds % 60).padStart(2, "0")}` })}
     </p>
   );
 }

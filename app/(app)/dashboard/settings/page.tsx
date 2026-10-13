@@ -18,29 +18,37 @@ import {
 import { requireUser } from "@/lib/auth/session";
 import { getCurrentProfile } from "@/lib/db/profiles";
 import { formatDate } from "@/lib/format";
-import { getMessages } from "@/lib/i18n/messages";
+import { getAppI18n, getMessages } from "@/lib/i18n/messages";
 import { getRequestLocale } from "@/lib/i18n/request";
+import { rich } from "@/lib/i18n/rich";
 
-export const metadata: Metadata = {
-  title: "Settings",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { m } = getAppI18n(await getRequestLocale());
+  return {
+    title: m.account.settings.title,
+  };
+}
 
 export default async function SettingsPage() {
   const { user } = await requireUser();
   const profile = await getCurrentProfile();
   const email = profile?.email ?? user.email;
-  const language = getMessages(await getRequestLocale()).client.i18n.settings;
+  const locale = await getRequestLocale();
+  const language = getMessages(locale).client.i18n.settings;
+  const m = getAppI18n(locale).m.account.settings;
+  // The address is rendered by the renderer, never put through the template.
+  const emailText = () => <span className="font-medium text-foreground">{email}</span>;
 
   return (
     <div className="max-w-3xl space-y-6">
-      <PageHeader title="Settings" description="Manage your profile and account." />
+      <PageHeader title={m.title} description={m.description} />
 
       <Card className="shadow-xs">
         <CardHeader>
           <CardTitle>
-            <h2>Profile</h2>
+            <h2>{m.profile.title}</h2>
           </CardTitle>
-          <CardDescription>How you appear in the app.</CardDescription>
+          <CardDescription>{m.profile.description}</CardDescription>
         </CardHeader>
         <CardContent>
           <ProfileForm displayName={profile?.displayName ?? null} email={email} />
@@ -50,37 +58,34 @@ export default async function SettingsPage() {
       <Card className="shadow-xs">
         <CardHeader>
           <CardTitle>
-            <h2>Account</h2>
+            <h2>{m.account.title}</h2>
           </CardTitle>
           <CardDescription>
-            {profile ? (
-              <>
-                Member since{" "}
-                <time dateTime={profile.createdAt}>{formatDate(profile.createdAt)}</time>.
-              </>
-            ) : (
-              "Your sign-in session."
-            )}
+            {profile
+              ? rich(
+                  m.account.memberSince,
+                  { time: (date) => <time dateTime={profile.createdAt}>{date}</time> },
+                  { date: formatDate(profile.createdAt, locale) },
+                )
+              : m.account.session}
           </CardDescription>
         </CardHeader>
         <CardContent className="divide-y">
           <div className="flex flex-col gap-4 pb-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-sm text-muted-foreground">
-              Change your password with a reset link sent to{" "}
-              {email ? <span className="font-medium text-foreground">{email}</span> : "your email"}.
+              {email ? rich(m.account.resetWithEmail, { email: emailText }) : m.account.reset}
             </p>
             <Button asChild variant="outline">
               <Link href="/forgot-password">
                 <KeyRound aria-hidden="true" />
-                Reset password
+                {m.account.resetButton}
               </Link>
             </Button>
           </div>
           <div className="flex flex-col gap-4 pt-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-sm text-muted-foreground">
               {/* logout() signs out globally (every session of this account), not just this browser. */}
-              Sign out of {email ? <span className="font-medium text-foreground">{email}</span> : "your account"} on all your
-              devices.
+              {email ? rich(m.account.signOutWithEmail, { email: emailText }) : m.account.signOut}
             </p>
             <LogoutButton />
           </div>
@@ -106,13 +111,11 @@ export default async function SettingsPage() {
         <CardHeader>
           <div className="flex flex-wrap items-center gap-2">
             <CardTitle>
-              <h2>Preferences</h2>
+              <h2>{m.preferences.title}</h2>
             </CardTitle>
-            <Badge variant="secondary">Coming soon</Badge>
+            <Badge variant="secondary">{m.preferences.badge}</Badge>
           </div>
-          <CardDescription>
-            Notification, appearance and default project settings will appear here.
-          </CardDescription>
+          <CardDescription>{m.preferences.description}</CardDescription>
         </CardHeader>
       </Card>
     </div>

@@ -1,3 +1,4 @@
+import { LoadingStatus } from "@/components/dashboard/loading-status";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -9,7 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 export default function BillingReturnLoading() {
   return (
     <div className="mx-auto max-w-xl py-6" aria-busy="true" aria-live="polite">
-      <span className="sr-only">Loading…</span>
+      <LoadingStatus />
       <Card className="shadow-xs">
         <CardHeader>
           <Skeleton className="mb-2 size-10 rounded-full" />

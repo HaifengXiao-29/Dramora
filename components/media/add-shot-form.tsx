@@ -5,9 +5,11 @@ import { useActionState, useId, useState } from "react";
 import { toast } from "sonner";
 
 import { FieldError } from "@/components/forms/form-fields";
+import { joined } from "@/components/media/labels";
 import {
   KEYFRAME_COST,
   SHOTS_FOCUS,
+  audioInline,
   audioLabel,
   clipCost,
   creditsLabel,
@@ -18,6 +20,8 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { MEDIA_LIMITS, VIDEO_AUDIO_MODES, VIDEO_DURATIONS, type VideoAudioMode } from "@/lib/config/media";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { plural, t } from "@/lib/i18n/format";
 import { createShotAction, type CreateShotState } from "@/lib/media/actions";
 
 /**
@@ -27,7 +31,9 @@ import { createShotAction, type CreateShotState } from "@/lib/media/actions";
  * the scene's, and only those with an approved reference can be chosen (up
  * to three; fixed once the shot is added). The clip length and sound set the
  * clip's price, shown before anything is generated. The server checks the
- * version, the scene, the characters and the shot limit again.
+ * version, the scene, the characters and the shot limit again. The scenes'
+ * labels and the characters' reasons come in the page's language
+ * (shotScenes(…, i18n) on the server); the form's own copy from useAppI18n().
  */
 
 export type AddShotFormProps = {
@@ -38,7 +44,6 @@ export type AddShotFormProps = {
   remaining: number;
 };
 
-const CONNECTION_ERROR = "We couldn't confirm the shot was added — the connection may have dropped. Reload the page to check.";
 const initialState: CreateShotState = { status: "idle" };
 
 type Draft = {
@@ -63,6 +68,8 @@ function draftFor(scene: ShotScene | undefined, previous?: Draft): Draft {
 }
 
 export function AddShotForm({ episodeVersionId, scenes, remaining }: AddShotFormProps) {
+  const i18n = useAppI18n();
+  const m = i18n.m.media;
   const idPrefix = `add-shot-${useId().replace(/[^A-Za-z0-9_-]/g, "")}`;
   const [draft, setDraft] = useState<Draft>(() => draftFor(scenes[0]));
   const scene = scenes.find((candidate) => candidate.number === draft.sceneNumber) ?? scenes[0];
@@ -72,15 +79,15 @@ export function AddShotForm({ episodeVersionId, scenes, remaining }: AddShotForm
     try {
       result = await createShotAction(previous, formData);
     } catch {
-      toast.error(CONNECTION_ERROR);
-      return { status: "error", message: CONNECTION_ERROR };
+      toast.error(m.addShot.connectionError);
+      return { status: "error", message: m.addShot.connectionError };
     }
     if (result.status === "success") {
-      toast.success(result.message ?? "Shot added.");
+      toast.success(result.message ?? m.addShot.added);
       // Ready for the next shot of the same scene: its suggested prompt again.
       setDraft((current) => ({ ...draftFor(scenes.find((candidate) => candidate.number === current.sceneNumber)), durationSeconds: current.durationSeconds, audioMode: current.audioMode }));
     } else {
-      toast.error(result.message ?? CONNECTION_ERROR);
+      toast.error(result.message ?? m.addShot.connectionError);
     }
     return result;
   }, initialState);
@@ -92,6 +99,18 @@ export function AddShotForm({ episodeVersionId, scenes, remaining }: AddShotForm
   const chosen = draft.characterIds.filter((id) => selectable.has(id));
   const full = chosen.length >= MEDIA_LIMITS.maxCharactersPerShot;
   const formError = state.status === "error" && !fieldErrors?.prompt && !fieldErrors?.characterIds ? state.message : null;
+  const keyframePrice = creditsLabel(KEYFRAME_COST, i18n);
+  const pricing =
+    cost !== null
+      ? t(m.addShot.pricedClip, {
+          keyframe: keyframePrice,
+          clip: creditsLabel(cost, i18n),
+          seconds: draft.durationSeconds,
+          audio: audioInline(draft.audioMode, i18n),
+        })
+      : t(m.addShot.priced, { keyframe: keyframePrice });
+  // Close to the limit, the form says how many shots the version can still take.
+  const intro = remaining <= 5 ? joined(pricing, plural(m.addShot.remaining, remaining, i18n.locale), i18n) : pricing;
 
   if (!scene) return null;
 
@@ -99,19 +118,15 @@ export function AddShotForm({ episodeVersionId, scenes, remaining }: AddShotForm
     <form action={action} className="space-y-4 rounded-lg border border-dashed p-4" noValidate aria-busy={pending} aria-labelledby={`${idPrefix}-heading`}>
       <div className="space-y-1">
         <h3 id={`${idPrefix}-heading`} className="text-base font-semibold outline-none" tabIndex={-1} data-shots-focus={SHOTS_FOCUS.addShot}>
-          Add a shot
+          {m.addShot.title}
         </h3>
-        <p className="text-sm text-muted-foreground">
-          Adding a shot is free. Its keyframe costs {creditsLabel(KEYFRAME_COST)}; its clip is priced by length and sound
-          {cost !== null ? ` — ${creditsLabel(cost)} for ${draft.durationSeconds} seconds ${audioLabel(draft.audioMode).toLowerCase()}` : ""}.
-          {remaining <= 5 ? ` This version can take ${remaining} more ${remaining === 1 ? "shot" : "shots"}.` : ""}
-        </p>
+        <p className="text-sm text-muted-foreground">{intro}</p>
       </div>
 
       <input type="hidden" name="episodeVersionId" value={episodeVersionId} />
 
       <div className="space-y-2">
-        <Label htmlFor={`${idPrefix}-scene`}>Scene</Label>
+        <Label htmlFor={`${idPrefix}-scene`}>{m.shared.scene}</Label>
         <select
           id={`${idPrefix}-scene`}
           name="sceneNumber"
@@ -135,10 +150,9 @@ export function AddShotForm({ episodeVersionId, scenes, remaining }: AddShotForm
       </div>
 
       <div className="space-y-2">
-        <Label htmlFor={`${idPrefix}-prompt`}>Prompt</Label>
+        <Label htmlFor={`${idPrefix}-prompt`}>{m.shared.prompt}</Label>
         <p id={`${idPrefix}-prompt-hint`} className="text-xs text-muted-foreground">
-          Starts from the scene&apos;s visual direction and first action lines — edit it to describe this shot. The script isn&apos;t
-          changed.
+          {m.addShot.promptHint}
         </p>
         <Textarea
           id={`${idPrefix}-prompt`}
@@ -159,15 +173,14 @@ export function AddShotForm({ episodeVersionId, scenes, remaining }: AddShotForm
         />
         <FieldError id={`${idPrefix}-prompt-error`} errors={fieldErrors?.prompt} />
         <p id={`${idPrefix}-prompt-count`} className="text-xs text-muted-foreground tabular-nums">
-          {draft.prompt.length} / {MEDIA_LIMITS.promptMaxChars} characters
+          {t(m.shared.characterCount, { count: draft.prompt.length, max: MEDIA_LIMITS.promptMaxChars })}
         </p>
       </div>
 
       <fieldset className="space-y-2" aria-describedby={`${idPrefix}-characters-hint`}>
-        <legend className="text-sm font-medium">Characters</legend>
+        <legend className="text-sm font-medium">{m.shared.characters}</legend>
         <p id={`${idPrefix}-characters-hint`} className="text-xs text-muted-foreground">
-          Up to {MEDIA_LIMITS.maxCharactersPerShot}. Only characters with an approved reference can be chosen; they can&apos;t be
-          changed once the shot is added. None: the keyframe shows the scene only.
+          {t(m.addShot.charactersHint, { max: MEDIA_LIMITS.maxCharactersPerShot })}
         </p>
         {scene.cast.length > 0 ? (
           <ul className="space-y-1.5">
@@ -216,7 +229,7 @@ export function AddShotForm({ episodeVersionId, scenes, remaining }: AddShotForm
 
       <div className="flex flex-wrap gap-x-8 gap-y-4">
         <fieldset className="space-y-2">
-          <legend className="text-sm font-medium">Clip length</legend>
+          <legend className="text-sm font-medium">{m.shared.clipLength}</legend>
           <div className="flex flex-wrap gap-x-4 gap-y-2">
             {VIDEO_DURATIONS.map((seconds) => (
               <label key={seconds} htmlFor={`${idPrefix}-duration-${seconds}`} className="flex min-h-11 items-center gap-2 text-sm lg:min-h-8">
@@ -230,14 +243,14 @@ export function AddShotForm({ episodeVersionId, scenes, remaining }: AddShotForm
                   disabled={pending}
                   className="size-4 accent-primary"
                 />
-                {seconds} seconds
+                {t(m.shared.seconds, { seconds })}
               </label>
             ))}
           </div>
           <FieldError id={`${idPrefix}-duration-error`} errors={fieldErrors?.durationSeconds} />
         </fieldset>
         <fieldset className="space-y-2">
-          <legend className="text-sm font-medium">Sound</legend>
+          <legend className="text-sm font-medium">{m.shared.sound}</legend>
           <div className="flex flex-wrap gap-x-4 gap-y-2">
             {VIDEO_AUDIO_MODES.map((mode) => (
               <label key={mode} htmlFor={`${idPrefix}-audio-${mode}`} className="flex min-h-11 items-center gap-2 text-sm lg:min-h-8">
@@ -251,7 +264,7 @@ export function AddShotForm({ episodeVersionId, scenes, remaining }: AddShotForm
                   disabled={pending}
                   className="size-4 accent-primary"
                 />
-                {audioLabel(mode)}
+                {audioLabel(mode, i18n)}
               </label>
             ))}
           </div>
@@ -267,7 +280,7 @@ export function AddShotForm({ episodeVersionId, scenes, remaining }: AddShotForm
 
       <Button type="submit" variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5" disabled={pending} aria-disabled={pending}>
         {pending ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Plus aria-hidden="true" />}
-        {pending ? "Adding…" : "Add shot"}
+        {pending ? m.addShot.adding : m.addShot.add}
       </Button>
     </form>
   );

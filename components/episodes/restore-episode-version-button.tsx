@@ -8,6 +8,8 @@ import { toast } from "sonner";
 import { episodePath } from "@/components/episodes/labels";
 import { Button } from "@/components/ui/button";
 import { restoreEpisodeVersionAction } from "@/lib/episodes/actions";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { t } from "@/lib/i18n/format";
 
 type RestoreEpisodeVersionButtonProps = {
   storyId: string;
@@ -27,6 +29,7 @@ export function RestoreEpisodeVersionButton({
   disabledReason = null,
 }: RestoreEpisodeVersionButtonProps) {
   const router = useRouter();
+  const copy = useAppI18n().m.episodes.restore;
   const [pending, startTransition] = useTransition();
   const disabled = pending || disabledReason !== null;
 
@@ -36,14 +39,14 @@ export function RestoreEpisodeVersionButton({
       try {
         result = await restoreEpisodeVersionAction(storyId, episodeNumber, versionId);
       } catch {
-        toast.error("Couldn't restore this version. Please try again.");
+        toast.error(copy.failed);
         return;
       }
       if (result.status === "error") {
         toast.error(result.message);
         return;
       }
-      toast.success(`Version ${versionNumber} is now the current version.`);
+      toast.success(t(copy.restored, { number: versionNumber }));
       router.push(episodePath(storyId, episodeNumber));
     });
   }
@@ -57,7 +60,7 @@ export function RestoreEpisodeVersionButton({
       title={disabledReason ?? undefined}
     >
       {pending ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Undo2 aria-hidden="true" />}
-      {pending ? "Restoring…" : "Make current"}
+      {pending ? copy.restoring : copy.makeCurrent}
     </Button>
   );
 }

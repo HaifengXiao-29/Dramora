@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 
 import { AnalysisHistory } from "@/components/analyzer/analysis-history";
 import { ActionCard } from "@/components/dashboard/action-card";
+import { analysisCostLabel, episodeCostLabel, storyCostLabel } from "@/components/dashboard/credit-costs";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { ProjectMedia } from "@/components/media/project-media";
@@ -19,17 +20,20 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { requireUser } from "@/lib/auth/session";
-import { CREDIT_COSTS, formatCredits } from "@/lib/config/credits";
 import { listAnalyses, type AnalysisPage } from "@/lib/db/analyses";
 import { listEpisodesForStories, type EpisodeSummary } from "@/lib/db/episodes";
 import { listProjectMedia, type ProjectMediaOverview } from "@/lib/db/media";
 import { getProject, type Project } from "@/lib/db/projects";
 import { listStories, type StoryPage, type StorySummary } from "@/lib/db/stories";
 import { formatDateTime, formatRelativeDate } from "@/lib/format";
+import { genreDisplay, projectStatusDisplay, type AppI18n } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
+import { getAppI18n } from "@/lib/i18n/messages";
+import { getRequestLocale } from "@/lib/i18n/request";
+import { rich } from "@/lib/i18n/rich";
 import { logger } from "@/lib/logger";
 import { getMediaService, type MediaAvailability } from "@/lib/media/service";
 import { deleteProjectAction, updateProjectAction } from "@/lib/projects/actions";
-import { genreLabel, statusLabel } from "@/lib/projects/constants";
 
 const TABS = ["overview", "analyses", "stories", "episodes", "media"] as const;
 type Tab = (typeof TABS)[number];
@@ -37,9 +41,17 @@ type Tab = (typeof TABS)[number];
 /** Earlier tab names that old links may still use. */
 const TAB_ALIASES: Record<string, Tab> = { story: "stories" };
 
-const ANALYZE_COST = `${formatCredits(CREDIT_COSTS.ANALYZE_DRAMA)} credits per analysis`;
-const STORY_COST = `${formatCredits(CREDIT_COSTS.GENERATE_STORY)} credits per story, ${formatCredits(CREDIT_COSTS.GENERATE_EPISODE_OUTLINE)} per 10-episode outline`;
-const EPISODE_COST = `${formatCredits(CREDIT_COSTS.GENERATE_EPISODE_SCRIPT)} credits per episode script, ${formatCredits(CREDIT_COSTS.REGENERATE_EPISODE_SCENE)} to regenerate one scene`;
+/** The tools' costs in the page's language (components/dashboard/credit-costs.ts, from lib/config/credits.ts). */
+type Costs = { analysis: string; story: string; episode: string };
+
+/** "Updated 5 minutes ago" (the time in a <time> element). */
+function updatedAt(iso: string, i18n: AppI18n) {
+  return rich(
+    i18n.m.projects.detail.updated,
+    { time: (date) => <time dateTime={iso}>{date}</time> },
+    { date: formatRelativeDate(iso, undefined, i18n) },
+  );
+}
 
 /** Generated stories whose episode scripts the Episodes tab lists (newest first). */
 const EPISODE_STORIES_LIMIT = 10;
@@ -130,13 +142,15 @@ export async function generateMetadata(
   props: PageProps<"/dashboard/projects/[id]">,
 ): Promise<Metadata> {
   const { id } = await props.params;
-  const project = await getProject(id).catch(() => null);
-  return { title: project?.name ?? "Project not found" };
+  const [project, locale] = await Promise.all([getProject(id).catch(() => null), getRequestLocale()]);
+  return { title: project?.name ?? getAppI18n(locale).m.projects.notFound.title };
 }
 
 export default async function ProjectPage(props: PageProps<"/dashboard/projects/[id]">) {
   const { user } = await requireUser();
-  const [{ id }, { tab }] = await Promise.all([props.params, props.searchParams]);
+  const [{ id }, { tab }, locale] = await Promise.all([props.params, props.searchParams, getRequestLocale()]);
+  const i18n = getAppI18n(locale);
+  const m = i18n.m.projects.detail;
   // Memoized: generateMetadata above shares this query.
   const project = await getProject(id);
 
@@ -151,7 +165,8 @@ export default async function ProjectPage(props: PageProps<"/dashboard/projects/
     loadProjectMediaTab(user.id, project.id),
   ]);
   const episodes = await loadProjectEpisodes(stories);
-  const genre = genreLabel(project.genre);
+  const genre = genreDisplay(project.genre, i18n);
+  const costs: Costs = { analysis: analysisCostLabel(i18n), story: storyCostLabel(i18n), episode: episodeCostLabel(i18n) };
   // ?tab=analyses, ?tab=stories, ?tab=episodes or ?tab=media opens a tab directly (e.g. links back from an analysis, a story
   // or an episode). The Media tab only while it's shown.
   const requestedTab = typeof tab === "string" ? (TAB_ALIASES[tab] ?? tab) : undefined;
@@ -163,13 +178,10 @@ export default async function ProjectPage(props: PageProps<"/dashboard/projects/
         title={project.name}
         description={
           <span className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <ProjectStatusBadge status={project.status} />
-            <span>{genre ?? "No genre"}</span>
+            <ProjectStatusBadge status={project.status} i18n={i18n} />
+            <span>{genre ?? m.noGenre}</span>
             <span aria-hidden="true">·</span>
-            <span>
-              Updated{" "}
-              <time dateTime={project.updatedAt}>{formatRelativeDate(project.updatedAt)}</time>
-            </span>
+            <span>{updatedAt(project.updatedAt, i18n)}</span>
           </span>
         }
         actions={
@@ -189,28 +201,28 @@ export default async function ProjectPage(props: PageProps<"/dashboard/projects/
       <Tabs defaultValue={initialTab}>
         {/* Five tabs can be wider than a phone: the strip scrolls instead of the page. */}
         <TabsList className="max-w-full overflow-x-auto">
-          <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="analyses">Analyses</TabsTrigger>
-          <TabsTrigger value="stories">Stories</TabsTrigger>
-          <TabsTrigger value="episodes">Episodes</TabsTrigger>
-          {media ? <TabsTrigger value="media">Media</TabsTrigger> : null}
+          <TabsTrigger value="overview">{m.tabs.overview}</TabsTrigger>
+          <TabsTrigger value="analyses">{m.tabs.analyses}</TabsTrigger>
+          <TabsTrigger value="stories">{m.tabs.stories}</TabsTrigger>
+          <TabsTrigger value="episodes">{m.tabs.episodes}</TabsTrigger>
+          {media ? <TabsTrigger value="media">{m.tabs.media}</TabsTrigger> : null}
         </TabsList>
 
         <TabsContent value="overview" className="mt-6">
-          <ProjectOverview project={project} />
+          <ProjectOverview project={project} i18n={i18n} costs={costs} />
         </TabsContent>
         <TabsContent value="analyses" className="mt-6">
-          <ProjectAnalyses project={project} page={analyses} />
+          <ProjectAnalyses project={project} page={analyses} i18n={i18n} costs={costs} />
         </TabsContent>
         <TabsContent value="stories" className="mt-6">
-          <ProjectStories project={project} page={stories} />
+          <ProjectStories project={project} page={stories} i18n={i18n} costs={costs} />
         </TabsContent>
         <TabsContent value="episodes" className="mt-6">
-          <ProjectEpisodes project={project} stories={stories} storyEpisodes={episodes} />
+          <ProjectEpisodes project={project} stories={stories} storyEpisodes={episodes} i18n={i18n} costs={costs} />
         </TabsContent>
         {media ? (
           <TabsContent value="media" className="mt-6">
-            <ProjectMedia overview={media.overview} mode={media.mode} />
+            <ProjectMedia overview={media.overview} mode={media.mode} i18n={i18n} />
           </TabsContent>
         ) : null}
       </Tabs>
@@ -218,17 +230,22 @@ export default async function ProjectPage(props: PageProps<"/dashboard/projects/
   );
 }
 
-function ProjectOverview({ project }: { project: Project }) {
+type TabProps = { project: Project; i18n: AppI18n; costs: Costs };
+
+function ProjectOverview({ project, i18n, costs }: TabProps) {
+  const m = i18n.m.projects.detail.overview;
   const details = [
-    { label: "Genre", value: genreLabel(project.genre) ?? "Not set" },
-    { label: "Status", value: statusLabel(project.status) },
+    { id: "genre", label: m.details.genre, value: genreDisplay(project.genre, i18n) ?? m.notSet },
+    { id: "status", label: m.details.status, value: projectStatusDisplay(project.status, i18n) },
     {
-      label: "Created",
-      value: <time dateTime={project.createdAt}>{formatDateTime(project.createdAt)}</time>,
+      id: "created",
+      label: m.details.created,
+      value: <time dateTime={project.createdAt}>{formatDateTime(project.createdAt, i18n.locale)}</time>,
     },
     {
-      label: "Last updated",
-      value: <time dateTime={project.updatedAt}>{formatDateTime(project.updatedAt)}</time>,
+      id: "updated",
+      label: m.details.lastUpdated,
+      value: <time dateTime={project.updatedAt}>{formatDateTime(project.updatedAt, i18n.locale)}</time>,
     },
   ];
 
@@ -238,7 +255,7 @@ function ProjectOverview({ project }: { project: Project }) {
         <Card className="shadow-xs">
           <CardHeader>
             <CardTitle>
-              <h2>Description</h2>
+              <h2>{m.descriptionHeading}</h2>
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -247,29 +264,29 @@ function ProjectOverview({ project }: { project: Project }) {
                 {project.description}
               </p>
             ) : (
-              <p className="text-sm text-muted-foreground">
-                No description yet. Use Edit to add one.
-              </p>
+              <p className="text-sm text-muted-foreground">{m.noDescription}</p>
             )}
           </CardContent>
         </Card>
 
         <section aria-labelledby="project-actions-heading" className="space-y-3">
           <h2 id="project-actions-heading" className="text-sm font-semibold">
-            Next steps
+            {m.nextStepsHeading}
           </h2>
           <div className="grid gap-4 sm:grid-cols-2">
             <ActionCard
               href={analyzeHref(project.id)}
-              title="Analyze a drama"
-              description={`Study a reference drama's hooks, twists and pacing. ${ANALYZE_COST}.`}
+              title={m.analyze.title}
+              description={t(m.analyze.description, { cost: costs.analysis })}
               icon={ScanSearch}
+              i18n={i18n}
             />
             <ActionCard
               href={newStoryHref(project.id)}
-              title="Create a story"
-              description={`Develop this idea into a story bible and an episode outline. ${STORY_COST}.`}
+              title={m.story.title}
+              description={t(m.story.description, { cost: costs.story })}
               icon={BookOpen}
+              i18n={i18n}
             />
           </div>
         </section>
@@ -278,13 +295,13 @@ function ProjectOverview({ project }: { project: Project }) {
       <Card className="h-fit shadow-xs">
         <CardHeader>
           <CardTitle>
-            <h2>Details</h2>
+            <h2>{m.detailsHeading}</h2>
           </CardTitle>
         </CardHeader>
         <CardContent>
           <dl className="space-y-3 text-sm">
             {details.map((item) => (
-              <div key={item.label} className="flex justify-between gap-4">
+              <div key={item.id} className="flex justify-between gap-4">
                 <dt className="text-muted-foreground">{item.label}</dt>
                 <dd className="text-right font-medium">{item.value}</dd>
               </div>
@@ -300,12 +317,14 @@ function ProjectOverview({ project }: { project: Project }) {
  * The project's analyses, newest first: the first page server-rendered, then
  * "Load more" (filtered to this project), each linking to its report.
  */
-function ProjectAnalyses({ project, page }: { project: Project; page: AnalysisPage | null }) {
+function ProjectAnalyses({ project, page, i18n, costs }: TabProps & { page: AnalysisPage | null }) {
+  const { costNote } = i18n.m.projects.detail;
+  const m = i18n.m.projects.detail.analyses;
   const analyzeLink = (
     <Button asChild>
       <Link href={analyzeHref(project.id)}>
         <ScanSearch aria-hidden="true" />
-        Analyze a drama for this project
+        {m.analyze}
       </Link>
     </Button>
   );
@@ -315,15 +334,15 @@ function ProjectAnalyses({ project, page }: { project: Project; page: AnalysisPa
       <Card className="shadow-xs">
         <CardHeader>
           <CardTitle>
-            <h2 id="project-analyses-heading">Analyses</h2>
+            <h2 id="project-analyses-heading">{m.heading}</h2>
           </CardTitle>
-          <CardDescription>Reference dramas analyzed for this project, newest first.</CardDescription>
+          <CardDescription>{m.description}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           {page === null ? (
             <>
               <p className="text-sm text-muted-foreground" role="alert">
-                We couldn&apos;t load this project&apos;s analyses. Please refresh to try again.
+                {m.loadFailed}
               </p>
               {analyzeLink}
             </>
@@ -331,14 +350,14 @@ function ProjectAnalyses({ project, page }: { project: Project; page: AnalysisPa
             <EmptyState
               headingLevel="h3"
               icon={ScanSearch}
-              title="No analyses yet"
-              description={`Paste the script, transcript or synopsis of a drama you're studying and keep its analysis with this project. ${ANALYZE_COST}.`}
+              title={m.emptyTitle}
+              description={t(m.emptyDescription, { cost: costs.analysis })}
               action={analyzeLink}
             />
           ) : (
             <>
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <p className="text-sm text-muted-foreground">{ANALYZE_COST}, shown before you run it.</p>
+                <p className="text-sm text-muted-foreground">{t(costNote, { cost: costs.analysis })}</p>
                 {analyzeLink}
               </div>
               <AnalysisHistory
@@ -359,12 +378,14 @@ function ProjectAnalyses({ project, page }: { project: Project; page: AnalysisPa
  * workspace. Stories without a generated version yet are marked "Draft", as on
  * the Stories list (components/stories/story-status-badge.tsx).
  */
-function ProjectStories({ project, page }: { project: Project; page: StoryPage | null }) {
+function ProjectStories({ project, page, i18n, costs }: TabProps & { page: StoryPage | null }) {
+  const { costNote } = i18n.m.projects.detail;
+  const m = i18n.m.projects.detail.stories;
   const newStoryLink = (
     <Button asChild>
       <Link href={newStoryHref(project.id)}>
         <BookOpen aria-hidden="true" />
-        Create a story for this project
+        {m.create}
       </Link>
     </Button>
   );
@@ -374,15 +395,15 @@ function ProjectStories({ project, page }: { project: Project; page: StoryPage |
       <Card className="shadow-xs">
         <CardHeader>
           <CardTitle>
-            <h2 id="project-stories-heading">Stories</h2>
+            <h2 id="project-stories-heading">{m.heading}</h2>
           </CardTitle>
-          <CardDescription>Story bibles and episode outlines for this project, newest first.</CardDescription>
+          <CardDescription>{m.description}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           {page === null ? (
             <>
               <p className="text-sm text-muted-foreground" role="alert">
-                We couldn&apos;t load this project&apos;s stories. Please refresh to try again.
+                {m.loadFailed}
               </p>
               {newStoryLink}
             </>
@@ -390,14 +411,14 @@ function ProjectStories({ project, page }: { project: Project; page: StoryPage |
             <EmptyState
               headingLevel="h3"
               icon={BookOpen}
-              title="No stories yet"
-              description={`Write a short brief and turn it into a story bible, then an episode-by-episode outline. ${STORY_COST}.`}
+              title={m.emptyTitle}
+              description={t(m.emptyDescription, { cost: costs.story })}
               action={newStoryLink}
             />
           ) : (
             <>
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <p className="text-sm text-muted-foreground">{STORY_COST}, shown before you run it.</p>
+                <p className="text-sm text-muted-foreground">{t(costNote, { cost: costs.story })}</p>
                 {newStoryLink}
               </div>
               <ul className="-mx-2 divide-y">
@@ -415,12 +436,12 @@ function ProjectStories({ project, page }: { project: Project; page: StoryPage |
                           </span>
                         ) : null}
                         <span className="mt-1 block text-xs text-muted-foreground">
-                          {[genreLabel(story.genre), `${story.episodeCount} episodes`].filter(Boolean).join(" · ")} ·
-                          Updated <time dateTime={story.updatedAt}>{formatRelativeDate(story.updatedAt)}</time>
+                          {storyMeta(story, i18n)} · {updatedAt(story.updatedAt, i18n)}
                         </span>
                       </span>
                       <StoryStatusBadge
                         state={story.hasVersion ? { kind: "generated", versionNumber: null } : { kind: "draft" }}
+                        i18n={i18n}
                       />
                     </Link>
                   </li>
@@ -428,7 +449,7 @@ function ProjectStories({ project, page }: { project: Project; page: StoryPage |
               </ul>
               {page.nextCursor ? (
                 <Button asChild variant="outline">
-                  <Link href="/dashboard/stories">View all stories</Link>
+                  <Link href="/dashboard/stories">{m.viewAll}</Link>
                 </Button>
               ) : null}
             </>
@@ -437,6 +458,12 @@ function ProjectStories({ project, page }: { project: Project; page: StoryPage |
       </Card>
     </section>
   );
+}
+
+/** A story's genre and episode count, e.g. "Romance · 20 episodes". */
+function storyMeta(story: StorySummary, i18n: AppI18n): string {
+  const episodes = t(i18n.m.projects.detail.stories.episodes, { count: story.episodeCount });
+  return [genreDisplay(story.genre, i18n), episodes].filter(Boolean).join(" · ");
 }
 
 /**
@@ -449,11 +476,13 @@ function ProjectEpisodes({
   project,
   stories,
   storyEpisodes,
-}: {
-  project: Project;
+  i18n,
+  costs,
+}: TabProps & {
   stories: StoryPage | null;
   storyEpisodes: StoryEpisodes[] | null;
 }) {
+  const m = i18n.m.projects.detail.episodes;
   const withScripts = (storyEpisodes ?? []).filter((entry) => entry.episodes === null || entry.episodes.length > 0);
   const latestGenerated = stories?.items.find((story) => story.hasVersion) ?? null;
   const generatedCount = stories?.items.filter((story) => story.hasVersion).length ?? 0;
@@ -463,14 +492,14 @@ function ProjectEpisodes({
     <Button asChild>
       <Link href={`/dashboard/stories/${latestGenerated.id}`}>
         <BookOpen aria-hidden="true" />
-        Open the latest story
+        {m.openLatestStory}
       </Link>
     </Button>
   ) : (
     <Button asChild>
       <Link href={newStoryHref(project.id)}>
         <BookOpen aria-hidden="true" />
-        Create a story for this project
+        {m.createStory}
       </Link>
     </Button>
   );
@@ -480,35 +509,26 @@ function ProjectEpisodes({
       <Card className="shadow-xs">
         <CardHeader>
           <CardTitle>
-            <h2 id="project-episodes-heading">Episode scripts</h2>
+            <h2 id="project-episodes-heading">{m.heading}</h2>
           </CardTitle>
-          <CardDescription>
-            Scene-by-scene scripts with a production breakdown, written from your stories&apos; outlines.
-          </CardDescription>
+          <CardDescription>{m.description}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           {storyEpisodes === null ? (
             <p className="text-sm text-muted-foreground" role="alert">
-              We couldn&apos;t load this project&apos;s stories. Please refresh to try again.
+              {m.loadFailed}
             </p>
           ) : withScripts.length === 0 ? (
             <EmptyState
               headingLevel="h3"
               icon={Clapperboard}
-              title="No episode scripts yet"
-              description={
-                latestGenerated
-                  ? `Open one of this project's stories (see Stories) and pick an episode from its outline to write its script. ${EPISODE_COST}.`
-                  : `Episode scripts are written from a story's outline. Create a story for this project first, then pick an episode to script. ${EPISODE_COST}.`
-              }
+              title={m.emptyTitle}
+              description={t(latestGenerated ? m.emptyWithStory : m.emptyWithoutStory, { cost: costs.episode })}
               action={storyLink}
             />
           ) : (
             <>
-              <p className="text-sm text-muted-foreground">
-                {EPISODE_COST}, shown before you run it. To script another episode, open its story and pick the
-                episode from the outline.
-              </p>
+              <p className="text-sm text-muted-foreground">{t(m.costNote, { cost: costs.episode })}</p>
               <div className="space-y-6">
                 {withScripts.map(({ story, episodes }) => (
                   <div key={story.id} className="space-y-2">
@@ -521,13 +541,13 @@ function ProjectEpisodes({
                       </Link>
                       {episodes ? (
                         <span className="text-xs font-normal text-muted-foreground">
-                          {episodes.length} of {story.episodeCount} episodes scripted
+                          {t(m.scripted, { count: episodes.length, total: story.episodeCount })}
                         </span>
                       ) : null}
                     </h3>
                     {episodes === null ? (
                       <p className="text-sm text-muted-foreground" role="alert">
-                        We couldn&apos;t load this story&apos;s episode scripts. Please refresh to try again.
+                        {m.storyLoadFailed}
                       </p>
                     ) : (
                       <ul className="-mx-2 divide-y">
@@ -538,16 +558,17 @@ function ProjectEpisodes({
                               className="flex items-center justify-between gap-4 rounded-md px-2 py-2.5 hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
                             >
                               <span className="min-w-0">
-                                <span className="block text-sm font-medium">Episode {episode.episodeNumber}</span>
+                                <span className="block text-sm font-medium">
+                                  {t(m.episode, { number: episode.episodeNumber })}
+                                </span>
                                 <span className="mt-0.5 block text-xs text-muted-foreground">
-                                  Updated{" "}
-                                  <time dateTime={episode.updatedAt}>{formatRelativeDate(episode.updatedAt)}</time>
+                                  {updatedAt(episode.updatedAt, i18n)}
                                 </span>
                               </span>
                               {episode.processing ? (
-                                <Badge variant="outline">Generating</Badge>
+                                <Badge variant="outline">{m.generating}</Badge>
                               ) : (
-                                <Badge variant="secondary">Script</Badge>
+                                <Badge variant="secondary">{m.script}</Badge>
                               )}
                             </Link>
                           </li>
@@ -558,10 +579,7 @@ function ProjectEpisodes({
                 ))}
               </div>
               {truncated ? (
-                <p className="text-xs text-muted-foreground">
-                  Showing scripts from this project&apos;s newest stories. Older stories&apos; scripts are on each
-                  story&apos;s page (see Stories).
-                </p>
+                <p className="text-xs text-muted-foreground">{m.truncated}</p>
               ) : null}
             </>
           )}

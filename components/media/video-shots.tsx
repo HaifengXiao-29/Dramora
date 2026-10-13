@@ -3,13 +3,15 @@ import { CircleAlert, Info } from "lucide-react";
 import { AddShotForm } from "@/components/media/add-shot-form";
 import { ShotCard, type ShotCardCharacter } from "@/components/media/shot-card";
 import {
-  CLIP_PRICE_SUMMARY,
   KEYFRAME_COST,
   SHOTS_FOCUS,
+  clipPriceSummary,
   creditsLabel,
   isActiveJob,
   sceneLabel,
+  sceneNumberLabel,
   shotScenes,
+  shotTitle,
   type VideoProviderKind,
 } from "@/components/media/shot-labels";
 import { ShotsProcessing } from "@/components/media/shots-processing";
@@ -20,6 +22,8 @@ import type { EpisodeScript } from "@/lib/ai/schemas/episode";
 import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { MEDIA_LIMITS } from "@/lib/config/media";
 import type { CharacterMedia, ShotMedia } from "@/lib/db/media";
+import { EN_APP, type AppI18n } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
 
 /**
  * The episode page's "Video shots" section (M11 P1.3). The page renders it
@@ -31,7 +35,9 @@ import type { CharacterMedia, ShotMedia } from "@/lib/db/media";
  * one in the loaded history the section only explains why there are no
  * shots. Each shot goes keyframe → approved keyframe → clip → selected take;
  * the section polls (and asks the worker to run) only while one of its jobs
- * is queued or generating.
+ * is queued or generating. A server component: its copy (and the scene
+ * labels, shot titles and character reasons it hands the client cards)
+ * comes from `i18n`, the page's language.
  */
 
 export type VideoShotsProps = {
@@ -53,6 +59,8 @@ export type VideoShotsProps = {
   balance: number | null;
   /** How this user can get more credits (getCreditTopUpPath() on the server). */
   creditPath: CreditTopUpPath;
+  /** The app's strings in the page's language (lib/i18n/app.ts); English by default. */
+  i18n?: AppI18n;
 };
 
 function simulated(imageProvider: VideoShotsProps["imageProvider"], videoProvider: VideoProviderKind): SimulatedMedia | null {
@@ -73,17 +81,19 @@ export function VideoShots({
   videoProvider,
   balance,
   creditPath,
+  i18n = EN_APP,
 }: VideoShotsProps) {
+  const m = i18n.m.media;
   const banner = simulated(imageProvider, videoProvider);
   const storyHref = `/dashboard/stories/${storyId}`;
-  const scenes = script ? shotScenes(script, characterMedia) : null;
+  const scenes = script ? shotScenes(script, characterMedia, i18n) : null;
   const byId = new Map((characterMedia ?? []).map((entry) => [entry.profile.id, entry.profile]));
   const charactersOf = (entry: ShotMedia): ShotCardCharacter[] =>
     entry.characterIds.map((id) => {
       const profile = byId.get(id);
       return {
         id,
-        name: profile?.displayName ?? "A character",
+        name: profile?.displayName ?? m.shots.unknownCharacter,
         approved: characterMedia === null || !profile ? null : profile.approvedAssetId !== null,
       };
     });
@@ -96,7 +106,11 @@ export function VideoShots({
     .sort((a, b) => a - b)
     .map((number) => {
       const scene = script?.scenes.find((candidate) => candidate.number === number);
-      return { number, label: scene ? sceneLabel(scene) : `Scene ${number}`, shots: list.filter((entry) => entry.shot.sceneNumber === number) };
+      return {
+        number,
+        label: scene ? sceneLabel(scene, i18n) : sceneNumberLabel(number, i18n),
+        shots: list.filter((entry) => entry.shot.sceneNumber === number),
+      };
     });
   const remaining = Math.max(0, MEDIA_LIMITS.shotsPerVersion - list.length);
   const fromEdit = pin !== null && pin.id !== shown.id;
@@ -108,44 +122,36 @@ export function VideoShots({
           <CardTitle>
             {/* Where focus goes after a removal when nothing nearer is left (shotRemovalFocusOrder). */}
             <h2 id="video-shots-heading" className="text-lg font-semibold outline-none" tabIndex={-1} data-shots-focus={SHOTS_FOCUS.section}>
-              Video shots
+              {m.shots.title}
             </h2>
           </CardTitle>
           <CardDescription>
-            Turn this script&apos;s scenes into vertical clips: add a shot (free), generate its keyframe (
-            {creditsLabel(KEYFRAME_COST)}), approve the one you like, then generate a clip that starts from it ({CLIP_PRICE_SUMMARY}).
+            {t(m.shots.description, { keyframe: creditsLabel(KEYFRAME_COST, i18n), clipPrices: clipPriceSummary(i18n) })}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
-          {banner ? <SimulatedBanner media={banner} /> : null}
+          {banner ? <SimulatedBanner media={banner} i18n={i18n} /> : null}
 
           {pin === null ? (
             <Alert role="status">
               <Info />
-              <AlertTitle>Shots need a generated script version</AlertTitle>
-              <AlertDescription>
-                Shots belong to a version the Episode Generator wrote. This version is a text edit, and the generated version it was
-                edited from isn&apos;t among this episode&apos;s recent versions, so it has no shots here. Open or regenerate a
-                generated version to add shots.
-              </AlertDescription>
+              <AlertTitle>{m.shots.noPin.title}</AlertTitle>
+              <AlertDescription>{m.shots.noPin.body}</AlertDescription>
             </Alert>
           ) : (
             <>
               {fromEdit ? (
                 <p className="flex items-start gap-2 rounded-lg bg-muted/50 px-3 py-2 text-sm text-muted-foreground">
                   <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                  <span>
-                    You&apos;re looking at a text edit. Its shots belong to version {pin.versionNumber ?? "?"}, the generated version
-                    it was edited from: text edits don&apos;t change the scenes.
-                  </span>
+                  <span>{t(m.shots.fromEdit, { version: pin.versionNumber ?? "?" })}</span>
                 </p>
               ) : null}
 
               {shots === null ? (
                 <Alert>
                   <CircleAlert />
-                  <AlertTitle>Shots couldn&apos;t be loaded</AlertTitle>
-                  <AlertDescription>Reload the page to try again. Nothing was changed or charged.</AlertDescription>
+                  <AlertTitle>{m.shots.unreadableTitle}</AlertTitle>
+                  <AlertDescription>{m.shared.reloadUnchanged}</AlertDescription>
                 </Alert>
               ) : (
                 <>
@@ -154,15 +160,13 @@ export function VideoShots({
                   {characterMedia === null ? (
                     <Alert>
                       <CircleAlert />
-                      <AlertTitle>Characters couldn&apos;t be loaded</AlertTitle>
-                      <AlertDescription>
-                        New shots can&apos;t use character references until they load. Reload the page to try again.
-                      </AlertDescription>
+                      <AlertTitle>{m.shots.charactersUnreadable.title}</AlertTitle>
+                      <AlertDescription>{m.shots.charactersUnreadable.body}</AlertDescription>
                     </Alert>
                   ) : null}
 
                   {groups.length === 0 ? (
-                    <p className="text-sm text-muted-foreground">No shots yet. Add the first one below.</p>
+                    <p className="text-sm text-muted-foreground">{m.shots.empty}</p>
                   ) : (
                     <div className="space-y-6">
                       {groups.map((group) => (
@@ -170,12 +174,12 @@ export function VideoShots({
                           <h3 id={`shots-scene-${group.number}-heading`} className="text-base font-semibold">
                             {group.label}
                           </h3>
-                          <ul className="space-y-4" aria-label={`Shots of ${group.label}`}>
+                          <ul className="space-y-4" aria-label={t(m.shots.sceneShots, { scene: group.label })}>
                             {group.shots.map((entry, index) => (
                               <ShotCard
                                 key={entry.shot.id}
                                 entry={entry}
-                                title={`Shot ${index + 1}`}
+                                title={shotTitle(index + 1, i18n)}
                                 sceneLabel={group.label}
                                 characters={charactersOf(entry)}
                                 balance={balance}
@@ -197,13 +201,11 @@ export function VideoShots({
                   {scenes === null ? (
                     <Alert>
                       <CircleAlert />
-                      <AlertTitle>This version&apos;s scenes can&apos;t be read</AlertTitle>
-                      <AlertDescription>New shots can&apos;t be added to it. Your other versions are unaffected.</AlertDescription>
+                      <AlertTitle>{m.shots.scenesUnreadable.title}</AlertTitle>
+                      <AlertDescription>{m.shots.scenesUnreadable.body}</AlertDescription>
                     </Alert>
                   ) : remaining === 0 ? (
-                    <p className="text-sm text-muted-foreground">
-                      This script version has reached its limit of {MEDIA_LIMITS.shotsPerVersion} shots.
-                    </p>
+                    <p className="text-sm text-muted-foreground">{t(m.shots.limit, { limit: MEDIA_LIMITS.shotsPerVersion })}</p>
                   ) : (
                     // Keyed by the version: another version (a ?version= link, a new current one) starts a fresh draft
                     // from its own scenes instead of keeping the previous version's scene and prompt.

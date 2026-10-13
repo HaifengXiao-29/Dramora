@@ -6,24 +6,33 @@ import { HideGuideButton, OnboardingVisibility } from "@/components/dashboard/on
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { formatCredits } from "@/lib/config/credits";
+import { EN_APP, type AppI18n } from "@/lib/i18n/app";
+import { formatNumber, t } from "@/lib/i18n/format";
+import { rich } from "@/lib/i18n/rich";
 import type { Onboarding, OnboardingStep } from "@/lib/onboarding";
 import { cn } from "@/lib/utils";
 
 type OnboardingGuideProps = {
+  /** From deriveOnboarding(facts, i18n): its copy is in the same language. */
   onboarding: Onboarding;
   /** Current balance, or null when it couldn't be loaded. */
   balance: number | null;
+  /** The app's strings in the page's language (lib/i18n/app.ts); English by default. */
+  i18n?: AppI18n;
 };
+
+/** The step's state after its title, for screen readers. */
+const SR_ONLY = { sr: (text: string) => <span className="sr-only">{text}</span> };
 
 /**
  * Dashboard "Get started" card: the core loop as a checklist derived from the
  * user's data, with the next step highlighted. Disappears once the loop is
  * done; a browser that hid it gets a button to bring it back instead.
  */
-export function OnboardingGuide({ onboarding, balance }: OnboardingGuideProps) {
+export function OnboardingGuide({ onboarding, balance, i18n = EN_APP }: OnboardingGuideProps) {
   if (onboarding.complete) return null;
   const { steps, nextStepId, completed, total } = onboarding;
+  const m = i18n.m.dashboard.guide;
 
   return (
     <OnboardingVisibility>
@@ -33,12 +42,10 @@ export function OnboardingGuide({ onboarding, balance }: OnboardingGuideProps) {
             <CardTitle>
               {/* Focusable so "Show getting started guide" and Undo can move focus here. */}
               <h2 id="getting-started-heading" tabIndex={-1} className="rounded-sm text-base font-semibold">
-                Get started
+                {m.heading}
               </h2>
             </CardTitle>
-            <CardDescription>
-              From idea to a finished episode script — {completed} of {total} steps done.
-            </CardDescription>
+            <CardDescription>{t(m.progress, { completed, total })}</CardDescription>
             <CardAction>
               <HideGuideButton />
             </CardAction>
@@ -50,23 +57,26 @@ export function OnboardingGuide({ onboarding, balance }: OnboardingGuideProps) {
 
             <ol className="space-y-2">
               {steps.map((step, index) => (
-                <StepItem key={step.id} step={step} number={index + 1} isNext={step.id === nextStepId} />
+                <StepItem key={step.id} step={step} number={index + 1} isNext={step.id === nextStepId} i18n={i18n} />
               ))}
             </ol>
 
             <p className="text-sm text-muted-foreground">
-              {balance !== null ? (
-                <>
-                  You have <span className="font-medium text-foreground">{formatCredits(balance)} credits</span>.{" "}
-                </>
-              ) : null}
-              {creditCostsSentence()} If a run fails, its credits are refunded automatically.{" "}
-              <Link
-                href="/dashboard/credits"
-                className="rounded-sm font-medium text-foreground underline underline-offset-4 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-              >
-                Credit history
-              </Link>
+              {rich(
+                balance !== null ? m.credits : m.creditsWithoutBalance,
+                {
+                  b: (text) => <span className="font-medium text-foreground">{text}</span>,
+                  link: (text) => (
+                    <Link
+                      href="/dashboard/credits"
+                      className="rounded-sm font-medium text-foreground underline underline-offset-4 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                    >
+                      {text}
+                    </Link>
+                  ),
+                },
+                { balance: balance !== null ? formatNumber(balance, i18n.locale) : "", costs: creditCostsSentence(i18n) },
+              )}
             </p>
           </CardContent>
         </Card>
@@ -75,7 +85,8 @@ export function OnboardingGuide({ onboarding, balance }: OnboardingGuideProps) {
   );
 }
 
-function StepItem({ step, number, isNext }: { step: OnboardingStep; number: number; isNext: boolean }) {
+function StepItem({ step, number, isNext, i18n }: { step: OnboardingStep; number: number; isNext: boolean; i18n: AppI18n }) {
+  const m = i18n.m.dashboard.guide;
   return (
     <li
       className={cn(
@@ -98,10 +109,10 @@ function StepItem({ step, number, isNext }: { step: OnboardingStep; number: numb
           <p className={cn("flex flex-wrap items-center gap-2 text-sm font-medium", step.done && "text-muted-foreground")}>
             <span>
               {step.title}
-              <span className="sr-only">{step.done ? " (done)" : " (not done yet)"}</span>
+              {rich(step.done ? m.stepDone : m.stepNotDone, SR_ONLY)}
             </span>
-            {step.optional ? <Badge variant="outline">Optional</Badge> : null}
-            {isNext ? <Badge className="bg-brand text-brand-foreground">Next step</Badge> : null}
+            {step.optional ? <Badge variant="outline">{m.optional}</Badge> : null}
+            {isNext ? <Badge className="bg-brand text-brand-foreground">{m.nextStep}</Badge> : null}
           </p>
           {step.done ? null : <p className="mt-0.5 text-sm text-muted-foreground">{step.description}</p>}
         </div>

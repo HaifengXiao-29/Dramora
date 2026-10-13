@@ -6,6 +6,9 @@ import { flushSync } from "react-dom";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { EN_APP, type AppI18n } from "@/lib/i18n/app";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { rich } from "@/lib/i18n/rich";
 
 /**
  * "Hide" for the getting-started guide: a per-browser convenience only, kept
@@ -85,18 +88,20 @@ export function OnboardingVisibility({ children }: { children: React.ReactNode }
  * Hides the guide. Hiding is reversible at any time through the "Show getting
  * started guide" button that takes the guide's place (so no time limit applies,
  * WCAG 2.2.1); the Undo toast is a shortcut and closes on its own like other
- * toasts, so it doesn't follow the user across pages.
+ * toasts, so it doesn't follow the user across pages. The toast speaks the
+ * page's language (`i18n`, English by default).
  */
-export function hideGuide() {
+export function hideGuide(i18n: AppI18n = EN_APP) {
+  const m = i18n.m.dashboard.guide;
   // Render now, so focus can move to the button that took the guide's place.
   flushSync(() => writeHidden(true));
   const target = document.getElementById(SHOW_GUIDE_BUTTON_ID) ?? document.getElementById("main");
   target?.focus({ preventScroll: true });
-  toast.success("Getting started guide hidden.", {
+  toast.success(m.hidden, {
     id: UNDO_TOAST_ID,
     duration: UNDO_TOAST_DURATION_MS,
     closeButton: true,
-    action: { label: "Undo", onClick: () => showGuide() },
+    action: { label: m.undo, onClick: () => showGuide() },
   });
 }
 
@@ -107,23 +112,43 @@ export function showGuide() {
   (document.getElementById(GUIDE_HEADING_ID) ?? document.getElementById("main"))?.focus();
 }
 
-export function HideGuideButton() {
+/** The rest of the Hide button's name, for screen readers. */
+const SR_ONLY = { sr: (text: string) => <span className="sr-only">{text}</span> };
+
+/*
+ * HideGuideButton and ShowGuideButton stay plain functions without hooks (a
+ * test calls them directly to reach their click handlers): the buttons inside
+ * read the page's language and hand it to `onClick`, so the toast speaks it too.
+ */
+
+function HideButton({ onClick }: { onClick: (i18n: AppI18n) => void }) {
+  const i18n = useAppI18n();
   return (
-    <Button variant="ghost" size="sm" onClick={() => hideGuide()}>
+    <Button variant="ghost" size="sm" onClick={() => onClick(i18n)}>
       <EyeOff aria-hidden="true" />
-      Hide
-      <span className="sr-only"> the getting started guide</span>
+      {rich(i18n.m.dashboard.guide.hide, SR_ONLY)}
     </Button>
   );
+}
+
+function ShowButton({ onClick }: { onClick: () => void }) {
+  const { m } = useAppI18n();
+  return (
+    <Button id={SHOW_GUIDE_BUTTON_ID} variant="outline" size="sm" onClick={() => onClick()}>
+      <Eye aria-hidden="true" />
+      {m.dashboard.guide.show}
+    </Button>
+  );
+}
+
+export function HideGuideButton() {
+  return <HideButton onClick={hideGuide} />;
 }
 
 export function ShowGuideButton() {
   return (
     <div>
-      <Button id={SHOW_GUIDE_BUTTON_ID} variant="outline" size="sm" onClick={() => showGuide()}>
-        <Eye aria-hidden="true" />
-        Show getting started guide
-      </Button>
+      <ShowButton onClick={() => showGuide()} />
     </div>
   );
 }

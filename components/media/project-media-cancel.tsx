@@ -5,8 +5,10 @@ import { useRouter } from "next/navigation";
 import { useId, useTransition } from "react";
 import { toast } from "sonner";
 
-import { CANCEL_HINT } from "@/components/media/labels";
+import { cancelHint, joined } from "@/components/media/labels";
 import { Button } from "@/components/ui/button";
+import { EN_APP } from "@/lib/i18n/app";
+import { useAppI18n } from "@/lib/i18n/app-client";
 import { cancelMediaJobAction, type MediaActionResult } from "@/lib/media/actions";
 
 /**
@@ -17,13 +19,17 @@ import { cancelMediaJobAction, type MediaActionResult } from "@/lib/media/action
  * so the page then shows the job as cancelled with its refund. The button
  * goes away with the queued job, so keyboard focus moves to its item's
  * heading (`focusId`, present before and after) instead of dropping to the
- * page.
+ * page. `label` is the screen-reader suffix after "Cancel generation", in
+ * the page's language (the overview builds it).
  */
 
-export const CANCELLED_TOAST = "Generation cancelled.";
-export const CANCEL_CONNECTION_ERROR = "We couldn't confirm that change — the connection may have dropped. Please try again.";
+// In English (kept for older imports; the component shows the page's language).
+export const CANCELLED_TOAST = EN_APP.m.media.project.cancelled;
+export const CANCEL_CONNECTION_ERROR = EN_APP.m.media.shared.connectionError;
 
 export function ProjectMediaCancel({ jobId, label, focusId }: { jobId: string; label: string; focusId: string }) {
+  const i18n = useAppI18n();
+  const m = i18n.m.media;
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const hintId = `cancel-hint-${useId().replace(/[^A-Za-z0-9_-]/g, "")}`;
@@ -40,13 +46,13 @@ export function ProjectMediaCancel({ jobId, label, focusId }: { jobId: string; l
       try {
         result = await cancelMediaJobAction({ jobId });
       } catch {
-        toast.error(CANCEL_CONNECTION_ERROR);
+        toast.error(m.shared.connectionError);
         router.refresh();
         focusItem();
         return;
       }
       if (result.status === "ok") {
-        toast.success(CANCELLED_TOAST);
+        toast.success(m.project.cancelled);
       } else {
         // e.g. a worker sent it meanwhile: show what it is doing now.
         toast.error(result.message);
@@ -68,11 +74,11 @@ export function ProjectMediaCancel({ jobId, label, focusId }: { jobId: string; l
         onClick={cancel}
       >
         {pending ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
-        {pending ? "Cancelling…" : "Cancel generation"}
-        <span className="sr-only"> {label}</span>
+        {pending ? m.shared.cancelling : m.shared.cancelGeneration}
+        <span className="sr-only">{joined("", label, i18n)}</span>
       </Button>
       <p id={hintId} className="text-xs text-muted-foreground">
-        {CANCEL_HINT}
+        {cancelHint(i18n)}
       </p>
     </div>
   );

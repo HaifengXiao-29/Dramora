@@ -59,6 +59,53 @@ implementer and approved by the PO (2026-10-11).
 | optional | 选填 | proposed | |
 | How it works (section) | 工作流程 | proposed | Tool pages: 使用流程. |
 
+## Terms introduced in Phase 2 — the app (proposed — PO review)
+
+Chosen by the Phase 2 translators and editors (2026-10-13) so the app reads
+the same everywhere; the dictionaries mark the doubtful ones `// PO-REVIEW`.
+
+| English | 简体中文 | Status | Notes |
+|---|---|---|---|
+| credit history | 积分记录 | proposed | Same as the public site. |
+| Welcome credits (ledger) | 注册赠送积分 | proposed | Same as the public site's sample ledger. |
+| Not charged / Refund pending | 未扣积分 / 退还处理中 | proposed | All tools and media. |
+| run (an AI run) | 任务 | proposed | "Failed runs are refunded" → 失败的任务会自动退还积分. |
+| Version N | 第 N 版 | proposed | Also 当前版本 (current version). |
+| Episode N (page, breadcrumb) | 第 N 集 | proposed | |
+| Story (breadcrumb) / Stories (nav) | 故事详情 / 故事 | proposed | The nav names the section, not the tool (故事生成). |
+| outline entry | 单集大纲 | proposed | The regenerate button says 本集大纲. |
+| Format (episode count + length) | 篇幅 | proposed | |
+| status reversal | 身份反转 | proposed | Alternative 地位反转. |
+| retention mechanism | 留存机制 | proposed | |
+| reveal | 揭示 | proposed | |
+| arc (character) | 成长弧线 | proposed | |
+| Characters (section) | 人物 | proposed | One character: 角色. |
+| Edited by you | 已手动编辑 | proposed | |
+| visual / audio direction | 画面指示 / 声音指示 | proposed | |
+| approve (a reference image, a keyframe) | 选定 | proposed | |
+| select (a take) | 选用 | proposed | |
+| provider (image / video service) | 服务商 | proposed | |
+| shot direction | 镜头设定 | proposed | |
+| prompt | 提示词 | proposed | |
+| Media (project tab) | 媒体素材 | proposed | |
+| Getting started guide | 快速上手 / 入门指南 | proposed | Heading / in sentences. |
+| Optional (a step) | 可选 | proposed | Fields keep 选填. |
+| Checkout complete / canceled | 结账完成 / 已取消结账 | proposed | |
+| billing period / billed | 计费周期 / 计费 | proposed | Credits are 扣除; money is 计费. |
+| scheduled change | 已安排的套餐变更 | proposed | |
+| Skip to content | 跳到主要内容 | proposed | |
+| Breadcrumb (screen reader) | 页面路径 | proposed | |
+| Coming soon | 即将推出 | proposed | |
+
+Writing rules the app adds:
+
+- **Names inside Chinese sentences** are quoted with 「」 (重新生成「Mara」？),
+  which also avoids a missing space next to Latin names.
+- **Dates:** "Updated {date}" is 「{date}更新」 with relative dates (3 小时前更新)
+  and 「更新于 {date}」 with absolute times (更新于 2026年10月2日 21:30 UTC).
+- **Server messages** (errors, notices, validation) are still English until
+  Phase 3; Chinese templates that embed one don't add spaces around it.
+
 ## Account and app
 
 | English | 简体中文 | Status |

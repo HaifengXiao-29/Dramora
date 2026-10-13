@@ -11,12 +11,7 @@ import { EpisodeScriptList, scriptsOutsideOutline } from "@/components/stories/e
 import { FailedGeneration } from "@/components/stories/failed-generation";
 import { GenerateDialog, StoryGenerationProvider } from "@/components/stories/generate-dialog";
 import { GenerationProcessing } from "@/components/stories/generation-processing";
-import {
-  creditsLabel,
-  generatingLabel,
-  storyGenerationDescription,
-  type StoryState,
-} from "@/components/stories/labels";
+import { generatingLabel, storyGenerationDescription, type StoryState } from "@/components/stories/labels";
 import { RestoreVersionButton } from "@/components/stories/restore-version-button";
 import { StoryBriefCard } from "@/components/stories/story-brief-card";
 import { StoryContentView, type EpisodeScripts } from "@/components/stories/story-content";
@@ -45,6 +40,11 @@ import {
   type StoryVersionSummary,
 } from "@/lib/db/stories";
 import { formatDateTime } from "@/lib/format";
+import { creditsLabel, type AppI18n } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
+import { getAppI18n } from "@/lib/i18n/messages";
+import { getRequestLocale } from "@/lib/i18n/request";
+import { rich } from "@/lib/i18n/rich";
 import { logger } from "@/lib/logger";
 import { getMediaService, type MediaAvailability } from "@/lib/media/service";
 import { getStoryService } from "@/lib/stories/service";
@@ -60,7 +60,9 @@ export const maxDuration = 300;
 export async function generateMetadata(props: PageProps<"/dashboard/stories/[id]">): Promise<Metadata> {
   const { id } = await props.params;
   const story = await getStory(id).catch(() => null);
-  return { title: story?.title ?? "Story not found" };
+  if (story) return { title: story.title };
+  const { m } = getAppI18n(await getRequestLocale());
+  return { title: m.stories.storyPage.notFoundTitle };
 }
 
 function firstParam(value: string | string[] | undefined): string | undefined {
@@ -188,14 +190,12 @@ function unresolvedFailure(story: StoryDetail, versions: StoryVersionSummary[]):
   return Date.parse(latest.updatedAt) >= Date.parse(story.updatedAt) ? latest : null;
 }
 
-const UNAVAILABLE_REASON =
-  "The Story Generator isn't available here: no AI provider is configured in this environment. Nothing will be charged.";
-const RUNNING_REASON = "A generation is already running for this story. Wait for it to finish, then try again.";
-
 export default async function StoryPage(props: PageProps<"/dashboard/stories/[id]">) {
   const { user } = await requireUser();
   const { id } = await props.params;
   const searchParams = await props.searchParams;
+  const i18n = getAppI18n(await getRequestLocale());
+  const m = i18n.m.stories.storyPage;
 
   const [, media] = await Promise.all([settleInterrupted(user.id), loadMediaAvailability(user.id)]);
 
@@ -241,19 +241,19 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
   const processing = versions.find((version) => version.status === "processing") ?? null;
   const failure = processing ? null : unresolvedFailure(story, versions);
   const available = isAIConfigured();
-  const blockedReason = !available ? UNAVAILABLE_REASON : processing ? RUNNING_REASON : null;
+  const blockedReason = !available ? m.unavailableReason : processing ? m.runningReason : null;
   const balance = credits.status === "ready" ? credits.balance : null;
 
   const project = story.projectId ? (projects.find((p) => p.id === story.projectId) ?? null) : null;
   const projectOptions = withCurrentOption(
     projects.map((p) => ({ id: p.id, label: p.name })),
     story.projectId,
-    "Current project",
+    i18n.m.stories.brief.currentProject,
   );
   const analysisOptions = withCurrentOption(
     recentAnalyses.map((analysis) => ({ id: analysis.id, label: analysis.title })),
     story.sourceAnalysisId,
-    inspiration?.title ?? "Current inspiration",
+    inspiration?.title ?? i18n.m.stories.brief.currentInspiration,
   );
 
   const state: StoryState = processing
@@ -262,12 +262,12 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
       ? { kind: "generated", versionNumber: currentVersion.versionNumber }
       : { kind: "draft" };
   const announcement = processing
-    ? "Generation in progress."
+    ? m.announcement.processing
     : failure
-      ? "The last generation didn't complete."
+      ? m.announcement.failed
       : currentVersion?.versionNumber
-        ? `Version ${currentVersion.versionNumber} is current.`
-        : "Draft — nothing generated yet.";
+        ? t(m.announcement.current, { number: currentVersion.versionNumber })
+        : m.announcement.draft;
 
   const storyCost = storyOperationCost("story", story.episodeCount);
   // "Try again" applies to the current version, so it isn't offered while an earlier one is shown.
@@ -312,20 +312,27 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
           title={story.title}
           description={
             <span className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              <StoryStatusBadge state={state} />
+              <StoryStatusBadge state={state} i18n={i18n} />
               {project ? (
                 <span className="min-w-0 break-words">
-                  Project:{" "}
-                  <Link
-                    href={`/dashboard/projects/${project.id}`}
-                    className="rounded-sm font-medium text-foreground underline underline-offset-4 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-                  >
-                    {project.name}
-                  </Link>
+                  {rich(m.project, {
+                    link: () => (
+                      <Link
+                        href={`/dashboard/projects/${project.id}`}
+                        className="rounded-sm font-medium text-foreground underline underline-offset-4 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                      >
+                        {project.name}
+                      </Link>
+                    ),
+                  })}
                 </span>
               ) : null}
               <span>
-                Updated <time dateTime={story.updatedAt}>{formatDateTime(story.updatedAt)}</time>
+                {rich(
+                  m.updated,
+                  { time: (date) => <time dateTime={story.updatedAt}>{date}</time> },
+                  { date: formatDateTime(story.updatedAt, i18n.locale) },
+                )}
               </span>
             </span>
           }
@@ -345,6 +352,7 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
               story={story}
               project={project ? { id: project.id, name: project.name } : null}
               inspiration={inspiration}
+              i18n={i18n}
             />
           </div>
 
@@ -352,9 +360,7 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
             {versionMissing ? (
               <Alert role="status">
                 <CircleAlert />
-                <AlertDescription>
-                  That version isn&apos;t available — it may not have completed. Showing the current version.
-                </AlertDescription>
+                <AlertDescription>{m.versionMissing}</AlertDescription>
               </Alert>
             ) : null}
 
@@ -362,20 +368,21 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
               <Alert role="status">
                 <Eye />
                 <AlertTitle>
-                  You&apos;re viewing version {viewing.versionNumber}
-                  {currentVersion?.versionNumber ? ` (the current version is ${currentVersion.versionNumber})` : ""}
+                  {currentVersion?.versionNumber
+                    ? t(m.viewingWithCurrent, { number: viewing.versionNumber ?? "", current: currentVersion.versionNumber })
+                    : t(m.viewing, { number: viewing.versionNumber ?? "" })}
                 </AlertTitle>
                 <AlertDescription>
-                  <p>It&apos;s read-only. Make it current to keep working from it — that&apos;s free, and nothing is deleted.</p>
+                  <p>{m.viewingBody}</p>
                   <div className="mt-3 flex flex-col gap-2 sm:flex-row">
                     <RestoreVersionButton
                       storyId={story.id}
                       versionId={viewing.id}
                       versionNumber={viewing.versionNumber ?? 0}
-                      disabledReason={processing ? RUNNING_REASON : null}
+                      disabledReason={processing ? m.runningReason : null}
                     />
                     <Button asChild variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
-                      <Link href={`/dashboard/stories/${story.id}`}>Back to current version</Link>
+                      <Link href={`/dashboard/stories/${story.id}`}>{m.backToCurrent}</Link>
                     </Button>
                   </div>
                 </AlertDescription>
@@ -385,15 +392,12 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
             {!available && !viewing ? (
               <Alert>
                 <CircleAlert />
-                <AlertTitle>Story generation isn&apos;t available here</AlertTitle>
-                <AlertDescription>
-                  No AI provider is configured in this environment, so nothing can be generated. You can still edit
-                  your brief and browse versions. Nothing will be charged.
-                </AlertDescription>
+                <AlertTitle>{m.unavailableTitle}</AlertTitle>
+                <AlertDescription>{m.unavailableBody}</AlertDescription>
               </Alert>
             ) : null}
 
-            {processing ? <GenerationProcessing label={generatingLabel(processing, characterNames)} /> : null}
+            {processing ? <GenerationProcessing label={generatingLabel(processing, characterNames, i18n)} /> : null}
             {failure ? (
               <FailedGeneration
                 version={failure}
@@ -401,6 +405,7 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
                 hasOutline={Boolean(currentVersion?.content?.outline)}
                 episodeCount={story.episodeCount}
                 retryCost={retryCost}
+                i18n={i18n}
               />
             ) : null}
 
@@ -412,14 +417,14 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
                 episodeCount={story.episodeCount}
                 episodeScripts={episodeScripts}
                 scriptsListedSeparately={separateScripts?.scripts.length ?? 0}
+                i18n={i18n}
                 meta={
                   <>
-                    Version {shown.versionNumber}
-                    {viewing ? " (read-only)" : " · current"}
+                    {t(viewing ? m.metaReadOnly : m.metaCurrent, { number: shown.versionNumber ?? "" })}
                     {shown.completedAt ? (
                       <>
                         {" · "}
-                        <time dateTime={shown.completedAt}>{formatDateTime(shown.completedAt)}</time>
+                        <time dateTime={shown.completedAt}>{formatDateTime(shown.completedAt, i18n.locale)}</time>
                       </>
                     ) : null}
                   </>
@@ -428,13 +433,11 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
             ) : shown ? (
               <Alert>
                 <CircleAlert />
-                <AlertTitle>This version can&apos;t be displayed</AlertTitle>
-                <AlertDescription>
-                  It was saved in a format this version of the app can&apos;t read. Your other versions are unaffected.
-                </AlertDescription>
+                <AlertTitle>{m.unreadableTitle}</AlertTitle>
+                <AlertDescription>{m.unreadableBody}</AlertDescription>
               </Alert>
             ) : processing ? null : (
-              <DraftState cost={storyCost} />
+              <DraftState cost={storyCost} i18n={i18n} />
             )}
 
             {referenceCast && media.available ? (
@@ -445,11 +448,17 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
                 imageProvider={media.imageProvider}
                 balance={balance}
                 creditPath={creditPath}
+                i18n={i18n}
               />
             ) : null}
 
             {separateScripts ? (
-              <EpisodeScriptList storyId={story.id} scripts={separateScripts.scripts} reason={separateScripts.reason} />
+              <EpisodeScriptList
+                storyId={story.id}
+                scripts={separateScripts.scripts}
+                reason={separateScripts.reason}
+                i18n={i18n}
+              />
             ) : null}
           </div>
 
@@ -460,6 +469,7 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
               currentVersionId={story.currentVersionId}
               shownVersionId={shown?.id ?? null}
               characterNames={characterNames}
+              i18n={i18n}
             />
           </div>
         </div>
@@ -469,7 +479,9 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
 }
 
 /** Nothing generated yet: the brief is saved, the story is one (paid) step away. */
-function DraftState({ cost }: { cost: number }) {
+function DraftState({ cost, i18n }: { cost: number; i18n: AppI18n }) {
+  const m = i18n.m.stories.storyPage;
+  const { actions, directionPlaceholders } = i18n.m.stories;
   return (
     <section aria-labelledby="generated-story-heading">
       <Card className="shadow-xs">
@@ -479,24 +491,25 @@ function DraftState({ cost }: { cost: number }) {
           </div>
           <CardTitle>
             <h2 id="generated-story-heading" className="text-lg font-semibold">
-              Nothing generated yet
+              {m.draftTitle}
             </h2>
           </CardTitle>
           <p className="text-sm text-muted-foreground">
-            Your brief is saved. Generate the story to get its overview, characters, world and season arc (
-            {creditsLabel(cost)}); the episode outline is the next step, and each episode&apos;s script is written from
-            its outline row ({creditsLabel(episodeOperationCost("episode"))} each).
+            {t(m.draftBody, {
+              cost: creditsLabel(cost, i18n),
+              scriptCost: creditsLabel(episodeOperationCost("episode"), i18n),
+            })}
           </p>
         </CardHeader>
         <CardContent>
           <GenerateDialog
             operation="story"
             cost={cost}
-            title="Generate the story"
-            description={storyGenerationDescription({ regenerate: false, hasOutline: false })}
-            triggerLabel="Generate story"
-            confirmLabel="Generate story"
-            directionPlaceholder="e.g. Keep it grounded — no supernatural twists"
+            title={m.generateTitle}
+            description={storyGenerationDescription({ regenerate: false, hasOutline: false }, i18n)}
+            triggerLabel={actions.generateStory}
+            confirmLabel={actions.generateStory}
+            directionPlaceholder={directionPlaceholders.storyGenerate}
             variant="default"
             className="w-full sm:w-auto"
           />

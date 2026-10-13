@@ -1,5 +1,7 @@
 import { ConfirmBillingAction } from "@/components/billing/confirm-billing-action";
 import { changePlan } from "@/lib/billing/actions";
+import { EN_APP, type AppI18n } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
 
 type PlanChangeDialogProps = {
   planId: string;
@@ -13,6 +15,8 @@ type PlanChangeDialogProps = {
   direction: "upgrade" | "downgrade";
   /** Name of a plan change already scheduled, which this change replaces. */
   replacesScheduledPlanName: string | null;
+  /** The app's strings in the page's language (the labels above come in it too); English by default. */
+  i18n?: AppI18n;
 };
 
 /** Confirms a plan change (upgrades charge immediately) before submitting it. */
@@ -25,28 +29,32 @@ export function PlanChangeDialog({
   periodEnd,
   direction,
   replacesScheduledPlanName,
+  i18n = EN_APP,
 }: PlanChangeDialogProps) {
+  const m = i18n.m.billing.planChange;
   const upgrade = direction === "upgrade";
-  const until = periodEnd ?? "the end of this billing period";
-  const replaces = replacesScheduledPlanName
-    ? ` This replaces your scheduled change to ${replacesScheduledPlanName}.`
-    : "";
+  const plan = { plan: planName };
+
+  const switching = { current: currentPlanName, price: priceLabel, credits: creditsLabel };
+  const change = upgrade
+    ? t(m.upgradeBody, { plan: planName, price: priceLabel })
+    : periodEnd
+      ? t(m.switchBodyDate, { ...switching, date: periodEnd })
+      : t(m.switchBodyPeriodEnd, switching);
+  const description = replacesScheduledPlanName
+    ? t(i18n.m.billing.sentences, { first: change, second: t(m.replacesScheduledChange, { plan: replacesScheduledPlanName }) })
+    : change;
 
   return (
     <ConfirmBillingAction
       action={changePlan}
       fields={{ plan: planId }}
-      triggerLabel={upgrade ? `Upgrade to ${planName}` : `Switch to ${planName}`}
+      triggerLabel={t(upgrade ? m.upgradeTrigger : m.switchTrigger, plan)}
       triggerVariant={upgrade ? "default" : "outline"}
-      title={upgrade ? `Upgrade to ${planName}?` : `Switch to ${planName}?`}
-      description={
-        (upgrade
-          ? `${planName} starts now. You'll be charged today for the rest of this billing period (prorated), then ${priceLabel}. Extra credits for this period are added once the payment is confirmed.`
-          : `You keep ${currentPlanName} and all your credits until ${until}. From then on you'll pay ${priceLabel} and get ${creditsLabel}.`) +
-        replaces
-      }
-      confirmLabel={upgrade ? "Upgrade and pay" : `Switch on ${periodEnd ?? "renewal"}`}
-      pendingLabel={upgrade ? "Upgrading…" : "Scheduling…"}
+      title={t(upgrade ? m.upgradeTitle : m.switchTitle, plan)}
+      description={description}
+      confirmLabel={upgrade ? m.upgradeConfirm : periodEnd ? t(m.switchConfirmDate, { date: periodEnd }) : m.switchConfirmRenewal}
+      pendingLabel={upgrade ? m.upgradePending : m.switchPending}
     />
   );
 }

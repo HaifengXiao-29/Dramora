@@ -23,4 +23,34 @@ export const labels: Messages["labels"] = {
     120: "约 2 分钟",
     180: "约 3 分钟",
   },
+  episodeLengthOther: "约 {minutes} 分钟",
+  // 与公开站点示例（samples.genres）一致。
+  // PO-REVIEW: historical 译作「古装」（短剧常用题材名），而非字面的「历史」。
+  genres: {
+    romance: "爱情",
+    revenge: "复仇",
+    family: "家庭",
+    mystery: "悬疑",
+    thriller: "惊悚",
+    comedy: "喜剧",
+    fantasy: "奇幻",
+    sci_fi: "科幻",
+    crime: "犯罪",
+    historical: "古装",
+    other: "其他",
+  },
+  projectStatuses: {
+    draft: "草稿",
+    in_progress: "进行中",
+    completed: "已完成",
+    archived: "已归档",
+  },
+  // PO-REVIEW: 界面上的场景时间（拍摄分解等）；剧本正文里的场景标题仍是存储的英文（NIGHT 等）。continuous 译作「接上场」。
+  timesOfDay: {
+    day: "日",
+    night: "夜",
+    dawn: "清晨",
+    dusk: "黄昏",
+    continuous: "接上场",
+  },
 };

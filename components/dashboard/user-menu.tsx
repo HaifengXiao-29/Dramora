@@ -14,6 +14,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { logout } from "@/lib/auth/actions";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { t } from "@/lib/i18n/format";
 
 /** Only what the UI needs — no ids or tokens reach the client. */
 export type ShellUser = {
@@ -41,14 +43,16 @@ export function UserAvatar({ user, className }: { user: ShellUser; className?: s
 /** Sidebar footer: current user with a menu for settings, billing and sign-out. */
 export function UserMenu({ user, onNavigate }: { user: ShellUser; onNavigate?: () => void }) {
   const [pending, startTransition] = useTransition();
-  const name = user.displayName || user.email || "Account";
+  const { m } = useAppI18n();
+  const name = user.displayName || user.email || m.shell.userMenu.fallbackName;
+  const menuLabel = user.displayName || user.email ? m.shell.userMenu.label : m.shell.userMenu.fallbackLabel;
   const showEmail = Boolean(user.displayName && user.email);
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
         className="flex w-full items-center gap-3 rounded-lg p-2 text-left transition-colors outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:bg-sidebar-accent"
-        aria-label={`Account menu for ${name}`}
+        aria-label={t(menuLabel, { name })}
       >
         <UserAvatar user={user} className="size-8" />
         <span className="min-w-0 flex-1">
@@ -70,13 +74,13 @@ export function UserMenu({ user, onNavigate }: { user: ShellUser; onNavigate?: (
         <DropdownMenuItem asChild>
           <Link href="/dashboard/settings" onClick={onNavigate}>
             <Settings aria-hidden="true" />
-            Settings
+            {m.shell.nav.settings}
           </Link>
         </DropdownMenuItem>
         <DropdownMenuItem asChild>
           <Link href="/dashboard/billing" onClick={onNavigate}>
             <CreditCard aria-hidden="true" />
-            Billing
+            {m.shell.nav.billing}
           </Link>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
@@ -89,7 +93,7 @@ export function UserMenu({ user, onNavigate }: { user: ShellUser; onNavigate?: (
           ) : (
             <LogOut aria-hidden="true" />
           )}
-          {pending ? "Signing out…" : "Sign out"}
+          {pending ? m.account.signingOut : m.account.signOut}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

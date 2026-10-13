@@ -8,6 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { resetPassword, type ResetPasswordState } from "@/lib/auth/password-actions";
 import { PASSWORD_RESET_MESSAGES } from "@/lib/auth/password-errors";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { t } from "@/lib/i18n/format";
 import { PASSWORD_MIN } from "@/lib/validation/auth";
 
 const initialState: ResetPasswordState = { status: "idle" };
@@ -18,6 +20,7 @@ export function ResetPasswordForm({ email }: { email: string | null }) {
   const passwordInvalid = Boolean(errors.password?.length);
   const confirmInvalid = Boolean(errors.confirmPassword?.length);
   const linkExpired = state.status === "error" && state.message === PASSWORD_RESET_MESSAGES.LINK_EXPIRED;
+  const { account: m } = useAppI18n().m;
 
   return (
     <form action={formAction} className="space-y-4" noValidate>
@@ -25,7 +28,7 @@ export function ResetPasswordForm({ email }: { email: string | null }) {
       {linkExpired ? (
         <p className="text-sm">
           <Link href="/forgot-password" className="font-medium underline underline-offset-4">
-            Request a new reset link
+            {m.resetPassword.requestNewLink}
           </Link>
         </p>
       ) : null}
@@ -36,7 +39,7 @@ export function ResetPasswordForm({ email }: { email: string | null }) {
       ) : null}
 
       <div className="space-y-2">
-        <Label htmlFor="password">New password</Label>
+        <Label htmlFor="password">{m.resetPassword.newPassword}</Label>
         <Input
           id="password"
           name="password"
@@ -48,13 +51,13 @@ export function ResetPasswordForm({ email }: { email: string | null }) {
           aria-describedby={passwordInvalid ? "password-error password-hint" : "password-hint"}
         />
         <p id="password-hint" className="text-xs text-muted-foreground">
-          At least {PASSWORD_MIN} characters.
+          {t(m.fields.passwordHint, { count: PASSWORD_MIN })}
         </p>
         <FieldError id="password-error" errors={errors.password} />
       </div>
 
       <div className="space-y-2">
-        <Label htmlFor="confirmPassword">Confirm new password</Label>
+        <Label htmlFor="confirmPassword">{m.resetPassword.confirmPassword}</Label>
         <Input
           id="confirmPassword"
           name="confirmPassword"
@@ -67,8 +70,8 @@ export function ResetPasswordForm({ email }: { email: string | null }) {
         <FieldError id="confirmPassword-error" errors={errors.confirmPassword} />
       </div>
 
-      <SubmitButton pending={pending} pendingLabel="Saving…" className="w-full">
-        Save new password
+      <SubmitButton pending={pending} pendingLabel={m.resetPassword.submitting} className="w-full">
+        {m.resetPassword.submit}
       </SubmitButton>
     </form>
   );

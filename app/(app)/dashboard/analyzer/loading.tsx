@@ -1,9 +1,10 @@
+import { LoadingStatus } from "@/components/dashboard/loading-status";
 import { Skeleton } from "@/components/ui/skeleton";
 
 export default function AnalyzerLoading() {
   return (
     <div className="space-y-8" aria-busy="true" aria-live="polite">
-      <span className="sr-only">Loading the analyzer…</span>
+      <LoadingStatus subject="analyzer" />
       <div className="space-y-2">
         <Skeleton className="h-7 w-48" />
         <Skeleton className="h-4 w-96 max-w-full" />

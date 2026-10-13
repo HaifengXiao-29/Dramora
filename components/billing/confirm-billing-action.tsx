@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import type { BillingActionState } from "@/lib/billing/actions";
+import { useAppI18n } from "@/lib/i18n/app-client";
 
 type ConfirmBillingActionProps = {
   /** A billing server action; it either redirects to Stripe or returns a message. */
@@ -28,7 +29,7 @@ type ConfirmBillingActionProps = {
   description: React.ReactNode;
   confirmLabel: string;
   pendingLabel: string;
-  /** Label of the button that closes the dialog without acting. */
+  /** Label of the button that closes the dialog without acting; "Cancel" (in the page's language) by default. */
   dismissLabel?: string;
   destructive?: boolean;
 };
@@ -45,9 +46,10 @@ export function ConfirmBillingAction({
   description,
   confirmLabel,
   pendingLabel,
-  dismissLabel = "Cancel",
+  dismissLabel,
   destructive = false,
 }: ConfirmBillingActionProps) {
+  const i18n = useAppI18n();
   const [open, setOpen] = useState(false);
 
   async function submit(previous: BillingActionState, formData: FormData) {
@@ -81,7 +83,7 @@ export function ConfirmBillingAction({
             <input key={name} type="hidden" name={name} value={value} />
           ))}
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={pending}>{dismissLabel}</AlertDialogCancel>
+            <AlertDialogCancel disabled={pending}>{dismissLabel ?? i18n.m.billing.confirmDismiss}</AlertDialogCancel>
             <SubmitButton
               pending={pending}
               pendingLabel={pendingLabel}

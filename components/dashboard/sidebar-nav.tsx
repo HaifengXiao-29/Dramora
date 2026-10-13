@@ -3,14 +3,17 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { DASHBOARD_NAV, isNavItemActive } from "@/lib/config/navigation";
+import { DASHBOARD_NAV, isNavItemActive, navItemLabel } from "@/lib/config/app-navigation";
+import { useAppI18n } from "@/lib/i18n/app-client";
 import { cn } from "@/lib/utils";
 
 export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
+  const i18n = useAppI18n();
+  const m = i18n.m.shell.sidebar;
 
   return (
-    <nav aria-label="Main">
+    <nav aria-label={m.label}>
       <ul className="space-y-0.5">
         {DASHBOARD_NAV.map((item) => {
           const active = isNavItemActive(pathname, item);
@@ -32,16 +35,16 @@ export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
                   className={cn("size-4 shrink-0", active && "text-brand")}
                   aria-hidden="true"
                 />
-                <span className="flex-1">{item.label}</span>
+                <span className="flex-1">{navItemLabel(item, i18n)}</span>
                 {item.comingSoon ? (
                   <>
                     <span
                       aria-hidden="true"
                       className="rounded-md border px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground uppercase"
                     >
-                      Soon
+                      {m.soon}
                     </span>
-                    <span className="sr-only">(coming soon)</span>
+                    <span className="sr-only">{m.comingSoon}</span>
                   </>
                 ) : null}
               </Link>

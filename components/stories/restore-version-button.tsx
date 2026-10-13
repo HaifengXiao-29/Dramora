@@ -6,6 +6,8 @@ import { useTransition } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { t } from "@/lib/i18n/format";
 import { restoreStoryVersionAction } from "@/lib/stories/actions";
 
 type RestoreVersionButtonProps = {
@@ -18,6 +20,7 @@ type RestoreVersionButtonProps = {
 
 /** Makes an earlier completed version current again (free; nothing is deleted). */
 export function RestoreVersionButton({ storyId, versionId, versionNumber, disabledReason = null }: RestoreVersionButtonProps) {
+  const m = useAppI18n().m.stories.restore;
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const disabled = pending || disabledReason !== null;
@@ -28,14 +31,14 @@ export function RestoreVersionButton({ storyId, versionId, versionNumber, disabl
       try {
         result = await restoreStoryVersionAction(storyId, versionId);
       } catch {
-        toast.error("Couldn't restore this version. Please try again.");
+        toast.error(m.failed);
         return;
       }
       if (result.status === "error") {
         toast.error(result.message);
         return;
       }
-      toast.success(`Version ${versionNumber} is now the current version.`);
+      toast.success(t(m.restored, { number: versionNumber }));
       router.push(`/dashboard/stories/${storyId}`);
     });
   }
@@ -49,7 +52,7 @@ export function RestoreVersionButton({ storyId, versionId, versionNumber, disabl
       title={disabledReason ?? undefined}
     >
       {pending ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Undo2 aria-hidden="true" />}
-      {pending ? "Restoring…" : "Make current"}
+      {pending ? m.restoring : m.makeCurrent}
     </Button>
   );
 }

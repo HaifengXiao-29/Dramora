@@ -8,9 +8,10 @@ import { toast } from "sonner";
 
 import { CreditTopUpHint } from "@/components/credits/credit-top-up-hint";
 import { FieldError } from "@/components/forms/form-fields";
+import { joined, sentenceGap } from "@/components/media/labels";
 import {
   KEYFRAME_COST,
-  SHOT_CANCEL_HINT,
+  audioInline,
   audioLabel,
   clipCost,
   clipGenerateState,
@@ -21,6 +22,7 @@ import {
   keyframeGenerateState,
   measuredDuration,
   shotGenerationsLeft,
+  shotCancelHint,
   shotJobStatusCopy,
   shotRemovalFocusOrder,
   type ShotAction,
@@ -39,6 +41,10 @@ import { Textarea } from "@/components/ui/textarea";
 import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { MEDIA_LIMITS, VIDEO_AUDIO_MODES, VIDEO_DURATIONS, type VideoAudioMode } from "@/lib/config/media";
 import type { ShotClip, ShotJob, ShotJobKind, ShotKeyframe, ShotMedia } from "@/lib/db/media";
+import type { AppI18n } from "@/lib/i18n/app";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { t } from "@/lib/i18n/format";
+import { rich } from "@/lib/i18n/rich";
 import {
   approveKeyframeAction,
   cancelMediaJobAction,
@@ -76,6 +82,10 @@ import { cn } from "@/lib/utils";
  * and each keyframe and take keeps one button whatever its label. A removed
  * card goes away, so focus leaves it first (shotRemovalFocusOrder(): the next
  * or previous shot of the scene, the add-shot form, the section heading).
+ *
+ * Copy: the page's language (useAppI18n(), the `media` dictionary); `title`
+ * and `sceneLabel` come translated from the section. The server's messages
+ * (toasts, field errors) are shown as they arrive.
  */
 
 export type ShotCardCharacter = {
@@ -87,7 +97,7 @@ export type ShotCardCharacter = {
 
 export type ShotCardProps = {
   entry: ShotMedia;
-  /** The shot's place in its scene, e.g. "Shot 2". */
+  /** The shot's place in its scene, e.g. "Shot 2" (in the page's language). */
   title: string;
   /** Its scene, e.g. "Scene 3 · Town archive · Day" (part of accessible names). */
   sceneLabel: string;
@@ -104,11 +114,6 @@ export type ShotCardProps = {
   neighbours: { next: string | null; previous: string | null };
 };
 
-const SAVE_CONNECTION_ERROR = "We couldn't confirm the direction was saved — the connection may have dropped. Please try again.";
-const START_CONNECTION_ERROR =
-  "We couldn't confirm the generation started — the connection may have dropped. Try again: retrying won't charge you twice.";
-const ACTION_CONNECTION_ERROR = "We couldn't confirm that change — the connection may have dropped. Please try again.";
-const KEYFRAME_DISCLAIMER = "Keyframes use the characters' approved references as a guide; they don't guarantee an identical look.";
 const initialSave: UpdateShotState = { status: "idle" };
 
 function snapshotOf(entry: ShotMedia): ShotSnapshot {
@@ -117,11 +122,13 @@ function snapshotOf(entry: ShotMedia): ShotSnapshot {
 }
 
 export function ShotCard({ entry, title, sceneLabel, characters, balance, creditPath, videoProvider, storyHref, neighbours }: ShotCardProps) {
+  const i18n = useAppI18n();
+  const m = i18n.m.media;
   const router = useRouter();
   const { shot } = entry;
   const incoming = snapshotOf(entry);
   const idPrefix = `shot-${useId().replace(/[^A-Za-z0-9_-]/g, "")}`;
-  const name = `${sceneLabel}, ${title}`;
+  const name = t(m.shotCard.name, { scene: sceneLabel, shot: title });
 
   // The saved direction the form started from (its revision goes with every save and start) and the edits.
   const [form, setForm] = useState(() => initialShotForm(incoming));
@@ -146,16 +153,16 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
         state = await updateShotAction(previous, formData);
       } catch {
         focusAfter({ kind: "save", ok: false });
-        toast.error(SAVE_CONNECTION_ERROR);
-        return { status: "error", message: SAVE_CONNECTION_ERROR };
+        toast.error(m.shotCard.saveConnectionError);
+        return { status: "error", message: m.shotCard.saveConnectionError };
       }
       focusAfter({ kind: "save", ok: state.status === "success" });
       if (state.status === "success" && state.saved) {
         const { revision, prompt, durationSeconds, audioMode } = state.saved;
         setForm((current) => afterShotSave(current, { revision, prompt, durationSeconds, audioMode }));
-        toast.success(state.message ?? "Direction saved.");
+        toast.success(state.message ?? m.shotCard.saved);
       } else {
-        toast.error(state.message ?? SAVE_CONNECTION_ERROR);
+        toast.error(state.message ?? m.shotCard.saveConnectionError);
         // e.g. edited in another tab: show the newer direction (the edits stay, with an offer to load it).
         router.refresh();
       }
@@ -189,23 +196,29 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
   const missingReferences = characters.filter((character) => character.approved === false).map((character) => character.name);
   const clipPrice = clipCost(base.durationSeconds, base.audioMode);
 
-  const keyframeGate = keyframeGenerateState({
-    dirty,
-    missingReferences,
-    job: entry.keyframeJob,
-    used: entry.keyframesUsed,
-    balance,
-    cost: KEYFRAME_COST,
-  });
-  const clipGate = clipGenerateState({
-    dirty,
-    // The server checks the approved keyframe (ready, this shot's) again before charging.
-    keyframeApproved: approvedKeyframe !== null,
-    job: entry.clipJob,
-    used: entry.clipsUsed,
-    balance,
-    cost: clipPrice,
-  });
+  const keyframeGate = keyframeGenerateState(
+    {
+      dirty,
+      missingReferences,
+      job: entry.keyframeJob,
+      used: entry.keyframesUsed,
+      balance,
+      cost: KEYFRAME_COST,
+    },
+    i18n,
+  );
+  const clipGate = clipGenerateState(
+    {
+      dirty,
+      // The server checks the approved keyframe (ready, this shot's) again before charging.
+      keyframeApproved: approvedKeyframe !== null,
+      job: entry.clipJob,
+      used: entry.clipsUsed,
+      balance,
+      cost: clipPrice,
+    },
+    i18n,
+  );
   const fieldErrors = saveState.status === "error" ? saveState.fieldErrors : undefined;
   const staleEdits = !saving && shotChangedElsewhere(form, incoming);
 
@@ -223,7 +236,7 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
       } catch {
         // The request may or may not have reached the server: keep the id so a retry replays it.
         focusAfter({ kind: "generate", job: kind, ok: false });
-        toast.error(START_CONNECTION_ERROR);
+        toast.error(m.shared.startConnectionError);
         router.refresh();
         return;
       }
@@ -244,7 +257,7 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
         result = await action();
       } catch {
         focusAfter(then);
-        toast.error(ACTION_CONNECTION_ERROR);
+        toast.error(m.shared.connectionError);
         router.refresh();
         return;
       }
@@ -267,32 +280,35 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <h4 id={`${idPrefix}-title`} className="font-semibold outline-none" tabIndex={-1} data-shot-focus="heading">
             {title}
-            <span className="sr-only"> of {sceneLabel}</span>
+            <span className="sr-only">{joined("", t(m.shared.srOf, { label: sceneLabel }), i18n)}</span>
           </h4>
           <Badge variant="secondary">
-            {durationLabel(base.durationSeconds)} · {audioLabel(base.audioMode)}
+            {durationLabel(base.durationSeconds, i18n)} · {audioLabel(base.audioMode, i18n)}
           </Badge>
           {approvedKeyframe ? (
             <Badge variant="outline">
               <BadgeCheck aria-hidden="true" />
-              Keyframe approved
+              {m.shotCard.keyframeApproved}
             </Badge>
           ) : null}
           {selectedTake ? (
             <Badge variant="outline">
               <BadgeCheck aria-hidden="true" />
-              Take selected
+              {m.shotCard.takeSelected}
             </Badge>
           ) : null}
         </div>
         <p className="text-sm text-muted-foreground">
-          {characters.length > 0 ? (
-            <>
-              Characters: <span className="text-foreground">{characters.map((character) => character.name).join(", ")}</span>
-            </>
-          ) : (
-            "No characters: the keyframe shows the scene only."
-          )}
+          {characters.length > 0
+            ? rich(m.shotCard.characters, {
+                // The names are data: the tag only marks where they go (they never pass through the template).
+                names: () => (
+                  <span className="text-foreground">
+                    {characters.map((character) => character.name).reduce((first, second) => t(m.shared.list, { first, second }))}
+                  </span>
+                ),
+              })
+            : m.shotCard.noCharacters}
         </p>
       </div>
 
@@ -300,9 +316,9 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
         <input type="hidden" name="shotId" value={shot.id} />
         <input type="hidden" name="shotRevision" value={base.revision} />
         <div className="space-y-2">
-          <Label htmlFor={`${idPrefix}-prompt`}>Prompt</Label>
+          <Label htmlFor={`${idPrefix}-prompt`}>{m.shared.prompt}</Label>
           <p id={`${idPrefix}-prompt-hint`} className="text-xs text-muted-foreground">
-            What the viewer sees: framing, action, mood. Keyframes and clips are made from the saved prompt.
+            {m.shotCard.promptHint}
           </p>
           <Textarea
             id={`${idPrefix}-prompt`}
@@ -324,27 +340,27 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
           />
           <FieldError id={`${idPrefix}-prompt-error`} errors={fieldErrors?.prompt} />
           <p id={`${idPrefix}-prompt-count`} className="text-xs text-muted-foreground tabular-nums">
-            {draft.prompt.length} / {MEDIA_LIMITS.promptMaxChars} characters
+            {t(m.shared.characterCount, { count: draft.prompt.length, max: MEDIA_LIMITS.promptMaxChars })}
           </p>
         </div>
 
         <div className="flex flex-wrap gap-x-8 gap-y-4">
           <ChoiceGroup
             idPrefix={`${idPrefix}-duration`}
-            legend="Clip length"
+            legend={m.shared.clipLength}
             name="durationSeconds"
             value={String(draft.durationSeconds)}
-            options={VIDEO_DURATIONS.map((seconds) => ({ value: String(seconds), label: `${seconds} seconds` }))}
+            options={VIDEO_DURATIONS.map((seconds) => ({ value: String(seconds), label: t(m.shared.seconds, { seconds }) }))}
             disabled={saving}
             errors={fieldErrors?.durationSeconds}
             onChange={(value) => setForm((current) => editShot(current, { durationSeconds: Number(value) }))}
           />
           <ChoiceGroup
             idPrefix={`${idPrefix}-audio`}
-            legend="Sound"
+            legend={m.shared.sound}
             name="audioMode"
             value={draft.audioMode}
-            options={VIDEO_AUDIO_MODES.map((mode) => ({ value: mode, label: audioLabel(mode) }))}
+            options={VIDEO_AUDIO_MODES.map((mode) => ({ value: mode, label: audioLabel(mode, i18n) }))}
             disabled={saving}
             errors={fieldErrors?.audioMode}
             onChange={(value) => setForm((current) => editShot(current, { audioMode: value as VideoAudioMode }))}
@@ -354,12 +370,9 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
         {staleEdits ? (
           <Alert role="status">
             <CircleAlert />
-            <AlertTitle>This shot was changed somewhere else</AlertTitle>
+            <AlertTitle>{m.shotCard.stale.title}</AlertTitle>
             <AlertDescription>
-              <p>
-                Its direction changed after you started editing (another tab?). Load the saved direction to keep working from it
-                — your unsaved edits here are discarded.
-              </p>
+              <p>{m.shotCard.stale.body}</p>
               <Button
                 type="button"
                 variant="outline"
@@ -369,7 +382,7 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
                   setForm(initialShotForm(incoming));
                 }}
               >
-                Load the saved direction
+                {m.shotCard.stale.load}
               </Button>
             </AlertDescription>
           </Alert>
@@ -387,38 +400,40 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
             {saving ? (
               <>
                 <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                Saving…
+                {m.shared.saving}
               </>
             ) : (
               <>
-                Save direction<span className="sr-only"> of {name}</span>
+                {m.shotCard.save}
+                <span className="sr-only">{joined("", t(m.shared.srOf, { label: name }), i18n)}</span>
               </>
             )}
           </Button>
-          <span className="text-xs text-muted-foreground">{dirty ? "Unsaved changes" : "Saving is free."}</span>
+          <span className="text-xs text-muted-foreground">{dirty ? m.shared.unsaved : m.shared.savingFree}</span>
         </div>
       </form>
 
       <section aria-labelledby={`${idPrefix}-keyframe-heading`} className="space-y-3 border-t pt-4">
         <div className="space-y-1">
           <h5 id={`${idPrefix}-keyframe-heading`} className="text-sm font-semibold">
-            Keyframe
+            {m.shared.keyframe}
           </h5>
-          <p className="text-xs text-muted-foreground">The first frame of the clip, made from the prompt and the characters&apos; approved references.</p>
+          <p className="text-xs text-muted-foreground">{m.shotCard.keyframeHint}</p>
         </div>
         <JobStatus
-          copy={shotJobStatusCopy(entry.keyframeJob, "keyframe", videoProvider)}
+          copy={shotJobStatusCopy(entry.keyframeJob, "keyframe", videoProvider, i18n)}
           job={entry.keyframeJob}
           kind="keyframe"
           idPrefix={idPrefix}
           acting={acting}
           cancelling={busy("cancel:keyframe")}
           onCancel={(job) => run("cancel:keyframe", () => cancelMediaJobAction({ jobId: job.id }), { kind: "cancel", job: "keyframe" })}
+          i18n={i18n}
         />
         <GenerateButton
           kind="keyframe"
           idPrefix={idPrefix}
-          label="Generate keyframe"
+          label={m.shotCard.generateKeyframe}
           srName={name}
           cost={KEYFRAME_COST}
           gate={keyframeGate}
@@ -426,29 +441,33 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
           disabled={starting}
           balance={balance}
           creditPath={creditPath}
-          left={shotGenerationsLeft(entry.keyframesUsed)}
-          leftLabel="keyframe generations left for this shot."
+          leftText={t(m.shotCard.keyframesLeft, { left: shotGenerationsLeft(entry.keyframesUsed), limit: MEDIA_LIMITS.regenerationsPerSubject })}
+          notEnough={m.shotCard.notEnoughKeyframe}
           onClick={() => generate("keyframe")}
           blockedExtra={
             missingReferences.length > 0 && !dirty ? (
               <>
-                {" "}
-                <Link href={storyHref} className="font-medium text-foreground underline underline-offset-4">
-                  Open the story page
-                </Link>
-                .
+                {sentenceGap(i18n)}
+                {rich(m.shotCard.openStory, {
+                  link: (text) => (
+                    <Link href={storyHref} className="font-medium text-foreground underline underline-offset-4">
+                      {text}
+                    </Link>
+                  ),
+                })}
               </>
             ) : null
           }
+          i18n={i18n}
         />
         {entry.keyframes.length > 0 ? (
           <div className="space-y-2">
-            <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3" aria-label={`Keyframes of ${name}`}>
+            <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3" aria-label={t(m.shotCard.keyframes, { name })}>
               {entry.keyframes.map((image, index) => (
                 <KeyframeTile
                   key={image.id}
                   image={image}
-                  label={`${name} — keyframe ${entry.keyframes.length - index}`}
+                  label={t(m.shotCard.keyframeLabel, { name, number: entry.keyframes.length - index })}
                   approved={image.id === approvedKeyframe}
                   hasApproved={approvedKeyframe !== null}
                   disabled={acting}
@@ -460,15 +479,16 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
                       { kind: "approve-keyframe", assetId: image.id },
                     )
                   }
+                  i18n={i18n}
                 />
               ))}
             </ul>
-            <p className="text-xs text-muted-foreground">{KEYFRAME_DISCLAIMER}</p>
+            <p className="text-xs text-muted-foreground">{m.shotCard.keyframeDisclaimer}</p>
           </div>
         ) : (
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <ImageIcon className="size-4 shrink-0" aria-hidden="true" />
-            No keyframes yet.
+            {m.shotCard.noKeyframes}
           </p>
         )}
       </section>
@@ -476,26 +496,26 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
       <section aria-labelledby={`${idPrefix}-clip-heading`} className="space-y-3 border-t pt-4">
         <div className="space-y-1">
           <h5 id={`${idPrefix}-clip-heading`} className="text-sm font-semibold">
-            Clip
+            {m.shared.clip}
           </h5>
           <p className="text-xs text-muted-foreground">
-            A {durationLabel(base.durationSeconds)} vertical clip ({audioLabel(base.audioMode).toLowerCase()}) that starts from the
-            approved keyframe. Clips usually take a few minutes at the provider, sometimes much longer.
+            {t(m.shotCard.clipHint, { duration: durationLabel(base.durationSeconds, i18n), audio: audioInline(base.audioMode, i18n) })}
           </p>
         </div>
         <JobStatus
-          copy={shotJobStatusCopy(entry.clipJob, "video_clip", videoProvider)}
+          copy={shotJobStatusCopy(entry.clipJob, "video_clip", videoProvider, i18n)}
           job={entry.clipJob}
           kind="video_clip"
           idPrefix={idPrefix}
           acting={acting}
           cancelling={busy("cancel:video_clip")}
           onCancel={(job) => run("cancel:video_clip", () => cancelMediaJobAction({ jobId: job.id }), { kind: "cancel", job: "video_clip" })}
+          i18n={i18n}
         />
         <GenerateButton
           kind="video_clip"
           idPrefix={idPrefix}
-          label="Generate clip"
+          label={m.shotCard.generateClip}
           srName={name}
           cost={clipPrice}
           gate={clipGate}
@@ -503,18 +523,19 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
           disabled={starting}
           balance={balance}
           creditPath={creditPath}
-          left={shotGenerationsLeft(entry.clipsUsed)}
-          leftLabel="clip generations left for this shot."
+          leftText={t(m.shotCard.clipsLeft, { left: shotGenerationsLeft(entry.clipsUsed), limit: MEDIA_LIMITS.regenerationsPerSubject })}
+          notEnough={m.shotCard.notEnoughClip}
           onClick={() => generate("video_clip")}
           blockedExtra={null}
+          i18n={i18n}
         />
         {entry.takes.length > 0 ? (
-          <ul className="grid gap-4 sm:grid-cols-2" aria-label={`Takes of ${name}`}>
+          <ul className="grid gap-4 sm:grid-cols-2" aria-label={t(m.shotCard.takes, { name })}>
             {entry.takes.map((take, index) => (
               <TakeTile
                 key={take.id}
                 take={take}
-                label={`${name} — take ${entry.takes.length - index}`}
+                label={t(m.shotCard.take.label, { name, number: entry.takes.length - index })}
                 number={entry.takes.length - index}
                 selected={take.id === selectedTake}
                 hasSelected={selectedTake !== null}
@@ -526,13 +547,14 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
                     assetId: take.id,
                   })
                 }
+                i18n={i18n}
               />
             ))}
           </ul>
         ) : (
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <Clapperboard className="size-4 shrink-0" aria-hidden="true" />
-            No clips yet.
+            {m.shotCard.noClips}
           </p>
         )}
       </section>
@@ -554,9 +576,10 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
             }
           >
             {busy("remove") ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Trash2 aria-hidden="true" />}
-            Remove shot<span className="sr-only"> {name}</span>
+            {m.shotCard.remove}
+            <span className="sr-only">{joined("", t(m.shared.srTarget, { label: name }), i18n)}</span>
           </Button>
-          <p className="mt-1 text-xs text-muted-foreground">Nothing was generated for this shot yet, so it can still be removed.</p>
+          <p className="mt-1 text-xs text-muted-foreground">{m.shotCard.removeHint}</p>
         </div>
       )}
     </li>
@@ -615,6 +638,7 @@ function JobStatus({
   acting,
   cancelling,
   onCancel,
+  i18n,
 }: {
   copy: ShotStatusCopy | null;
   job: ShotJob | null;
@@ -623,8 +647,10 @@ function JobStatus({
   acting: boolean;
   cancelling: boolean;
   onCancel: (job: ShotJob) => void;
+  i18n: AppI18n;
 }) {
   if (!copy || !job) return null;
+  const m = i18n.m.media;
   return (
     <Alert
       role="status"
@@ -655,10 +681,10 @@ function JobStatus({
               onClick={() => onCancel(job)}
             >
               {cancelling ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
-              {cancelling ? "Cancelling…" : kind === "keyframe" ? "Cancel keyframe" : "Cancel clip"}
+              {cancelling ? m.shared.cancelling : kind === "keyframe" ? m.shotCard.cancelKeyframe : m.shotCard.cancelClip}
             </Button>
             <p id={`${idPrefix}-${kind}-cancel-hint`} className="mt-1 text-xs">
-              {SHOT_CANCEL_HINT}
+              {shotCancelHint(i18n)}
             </p>
           </>
         ) : copy.noCancel ? (
@@ -680,10 +706,11 @@ function GenerateButton({
   disabled,
   balance,
   creditPath,
-  left,
-  leftLabel,
+  leftText,
+  notEnough,
   onClick,
   blockedExtra,
+  i18n,
 }: {
   kind: ShotJobKind;
   idPrefix: string;
@@ -695,14 +722,17 @@ function GenerateButton({
   disabled: boolean;
   balance: number | null;
   creditPath: CreditTopUpPath;
-  left: number;
-  leftLabel: string;
+  /** "3 of 5 keyframe generations left for this shot." */
+  leftText: string;
+  /** The "not enough credits" sentence's template ({cost}, {balance}). */
+  notEnough: string;
   onClick: () => void;
   blockedExtra: ReactNode;
+  i18n: AppI18n;
 }) {
+  const m = i18n.m.media.shared;
   const blocked = gate.reason !== null || gate.insufficient;
   const off = disabled || blocked;
-  const what = kind === "keyframe" ? "a keyframe" : "this clip";
   return (
     <div className="space-y-2">
       <Button
@@ -719,14 +749,15 @@ function GenerateButton({
         {starting ? (
           <>
             <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-            Starting…<span className="sr-only"> {srName}</span>
+            {m.starting}
+            <span className="sr-only">{joined("", t(m.srTarget, { label: srName }), i18n)}</span>
           </>
         ) : (
           <>
             <Sparkles aria-hidden="true" />
             {label}
-            <span className="sr-only"> for {srName}</span>
-            {cost !== null ? <span className="font-normal opacity-80"> · {creditsLabel(cost)}</span> : null}
+            <span className="sr-only">{joined("", t(m.srFor, { label: srName }), i18n)}</span>
+            {cost !== null ? <span className="font-normal opacity-80"> · {creditsLabel(cost, i18n)}</span> : null}
           </>
         )}
       </Button>
@@ -734,8 +765,9 @@ function GenerateButton({
         <p id={`${idPrefix}-${kind}-blocked`} className="flex gap-2 text-sm text-muted-foreground">
           <Coins className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span>
-            Not enough credits: {what} costs {creditsLabel(cost)} and you have {creditsLabel(balance ?? 0)}.{" "}
-            <CreditTopUpHint path={creditPath} />
+            {t(notEnough, { cost: creditsLabel(cost, i18n), balance: creditsLabel(balance ?? 0, i18n) })}
+            {sentenceGap(i18n)}
+            <CreditTopUpHint path={creditPath} i18n={i18n} />
           </span>
         </p>
       ) : gate.reason ? (
@@ -745,7 +777,7 @@ function GenerateButton({
         </p>
       ) : null}
       <p id={`${idPrefix}-${kind}-left`} className="text-xs text-muted-foreground tabular-nums">
-        {left} of {MEDIA_LIMITS.regenerationsPerSubject} {leftLabel}
+        {leftText}
       </p>
     </div>
   );
@@ -759,6 +791,7 @@ function KeyframeTile({
   disabled,
   busy,
   onToggle,
+  i18n,
 }: {
   image: ShotKeyframe;
   label: string;
@@ -767,7 +800,9 @@ function KeyframeTile({
   disabled: boolean;
   busy: boolean;
   onToggle: (approved: boolean) => void;
+  i18n: AppI18n;
 }) {
+  const m = i18n.m.media;
   return (
     <li className="min-w-0 space-y-2">
       <div className={cn("overflow-hidden rounded-lg border bg-muted", approved && "ring-2 ring-brand")}>
@@ -786,7 +821,7 @@ function KeyframeTile({
         {approved ? (
           <Badge>
             <BadgeCheck aria-hidden="true" />
-            Approved keyframe
+            {m.shotCard.approvedKeyframe}
           </Badge>
         ) : null}
         <Button
@@ -801,12 +836,13 @@ function KeyframeTile({
           {busy ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
           {approved ? (
             <>
-              Clear approval<span className="sr-only"> of {label}</span>
+              {m.shared.clearApproval}
+              <span className="sr-only">{joined("", t(m.shared.srOf, { label }), i18n)}</span>
             </>
           ) : (
             <>
-              {hasApproved ? "Use this instead" : "Approve"}
-              <span className="sr-only"> {label}</span>
+              {hasApproved ? m.shared.useInstead : m.shared.approve}
+              <span className="sr-only">{joined("", t(m.shared.srTarget, { label }), i18n)}</span>
             </>
           )}
         </Button>
@@ -824,6 +860,7 @@ function TakeTile({
   disabled,
   busy,
   onToggle,
+  i18n,
 }: {
   take: ShotClip;
   label: string;
@@ -833,9 +870,18 @@ function TakeTile({
   disabled: boolean;
   busy: boolean;
   onToggle: (selected: boolean) => void;
+  i18n: AppI18n;
 }) {
+  const m = i18n.m.media;
+  const copy = m.shotCard.take;
   const src = `/api/media/assets/${take.id}`;
-  const length = measuredDuration(take.durationMs);
+  const length = measuredDuration(take.durationMs, i18n);
+  // "Take 2 · 8.0 s · silent": the parts that are known.
+  const details = [
+    t(copy.number, { number }),
+    length,
+    take.hasAudio === null ? null : audioInline(take.hasAudio ? "native" : "off", i18n),
+  ].filter((part): part is string => Boolean(part));
   return (
     <li className="min-w-0 space-y-2">
       <div className={cn("overflow-hidden rounded-lg border bg-black", selected && "ring-2 ring-brand")}>
@@ -850,20 +896,16 @@ function TakeTile({
           aria-label={label}
           className="aspect-[9/16] h-auto w-full object-contain"
         >
-          <a href={`${src}?download=1`}>Download {label}</a>
+          <a href={`${src}?download=1`}>{t(copy.download, { label })}</a>
         </video>
       </div>
-      <p className="text-xs text-muted-foreground tabular-nums">
-        Take {number}
-        {length ? ` · ${length}` : ""}
-        {take.hasAudio === null ? "" : take.hasAudio ? " · with sound" : " · silent"}
-      </p>
+      <p className="text-xs text-muted-foreground tabular-nums">{details.join(" · ")}</p>
       {/* One select button per take whatever its label, so it keeps keyboard focus when the selection changes. */}
       <div className="flex flex-wrap items-center gap-2">
         {selected ? (
           <Badge>
             <BadgeCheck aria-hidden="true" />
-            Selected take
+            {copy.selected}
           </Badge>
         ) : null}
         <Button
@@ -878,19 +920,21 @@ function TakeTile({
           {busy ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
           {selected ? (
             <>
-              Clear selection<span className="sr-only"> of {label}</span>
+              {copy.clearSelection}
+              <span className="sr-only">{joined("", t(m.shared.srOf, { label }), i18n)}</span>
             </>
           ) : (
             <>
-              {hasSelected ? "Use this take instead" : "Select take"}
-              <span className="sr-only"> {label}</span>
+              {hasSelected ? copy.useInstead : copy.select}
+              <span className="sr-only">{joined("", t(m.shared.srTarget, { label }), i18n)}</span>
             </>
           )}
         </Button>
         <Button asChild variant="outline" className="h-11 px-3 lg:h-7 lg:px-2.5 lg:text-[0.8rem]">
           <a href={`${src}?download=1`} download>
             <Download aria-hidden="true" />
-            Download<span className="sr-only"> {label}</span>
+            {copy.downloadButton}
+            <span className="sr-only">{joined("", t(m.shared.srTarget, { label }), i18n)}</span>
           </a>
         </Button>
       </div>

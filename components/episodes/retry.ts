@@ -1,8 +1,9 @@
-import { NO_DIALOGUE_REASON, TEXT_EDITS_WARNING } from "@/components/episodes/labels";
+import { noDialogueReason, textEditsWarning } from "@/components/episodes/labels";
 import { dialogueLineIndices } from "@/lib/ai/schemas/episode";
 import { episodeOperationCost } from "@/lib/config/episodes";
 import type { EpisodeVersionDetail, EpisodeVersionSummary } from "@/lib/db/episodes";
 import { EPISODE_ERROR_MESSAGES } from "@/lib/episodes/errors";
+import { EN_APP, type AppI18n } from "@/lib/i18n/app";
 
 /** A paid retry of the failed change, as the server decided it. */
 export type FailedChangeRetry = {
@@ -33,10 +34,15 @@ type RetryInput = {
  * reported it), a scene change without a scene number, or while an earlier
  * version is on screen (a retry would change the current version, not the
  * one shown). The server checks all of this again when the run is submitted.
+ * The reasons and warning are in the page's language (`i18n`); the server's
+ * own messages (EPISODE_ERROR_MESSAGES) come as they are.
  */
-export function failedChangeRetry({ failure, current, rewriteDisabledReason, viewing }: RetryInput): FailedChangeRetry | null {
+export function failedChangeRetry(
+  { failure, current, rewriteDisabledReason, viewing }: RetryInput,
+  i18n: AppI18n = EN_APP,
+): FailedChangeRetry | null {
   if (viewing || failure.kind === "edit") return null;
-  const warning = current?.kind === "edit" ? TEXT_EDITS_WARNING : null;
+  const warning = current?.kind === "edit" ? textEditsWarning(i18n) : null;
   if (failure.kind === "episode") {
     return { cost: episodeOperationCost("episode"), disabledReason: rewriteDisabledReason, warning };
   }
@@ -47,7 +53,7 @@ export function failedChangeRetry({ failure, current, rewriteDisabledReason, vie
     : !scene
       ? EPISODE_ERROR_MESSAGES.TARGET_NOT_FOUND
       : failure.kind === "dialogue" && dialogueLineIndices(scene).length === 0
-        ? NO_DIALOGUE_REASON
+        ? noDialogueReason(i18n)
         : null;
   return { cost: episodeOperationCost(failure.kind), disabledReason, warning };
 }

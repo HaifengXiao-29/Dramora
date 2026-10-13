@@ -2,18 +2,16 @@ import { ChevronDown, FileText, Info, Loader2, Sparkles } from "lucide-react";
 import Link from "next/link";
 
 import { GenerateDialog } from "@/components/stories/generate-dialog";
-import {
-  CHARACTER_ROLE_LABELS,
-  creditsLabel,
-  outlineGenerationDescription,
-  storyGenerationDescription,
-} from "@/components/stories/labels";
+import { characterRoleLabel, outlineGenerationDescription, storyGenerationDescription } from "@/components/stories/labels";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { OutlineEpisode, StoryBible, StoryCharacter, StoryContent } from "@/lib/ai/schemas/story";
 import { episodeOperationCost } from "@/lib/config/episodes";
 import { storyOperationCost } from "@/lib/config/stories";
+import { EN_APP, creditsLabel, type AppI18n } from "@/lib/i18n/app";
+import { formatNumber, plural, t } from "@/lib/i18n/format";
+import { rich } from "@/lib/i18n/rich";
 import { cn } from "@/lib/utils";
 
 /**
@@ -24,15 +22,17 @@ import { cn } from "@/lib/utils";
  * new version.
  */
 
-export const STORY_SECTIONS = [
-  { id: "story-overview", label: "Overview" },
-  { id: "story-characters", label: "Characters" },
-  { id: "story-world", label: "World" },
-  { id: "story-arc", label: "Season arc" },
-  { id: "story-episodes", label: "Episode outline" },
-] as const;
+const SECTION_IDS = ["story-overview", "story-characters", "story-world", "story-arc", "story-episodes"] as const;
 
-type SectionId = (typeof STORY_SECTIONS)[number]["id"];
+type SectionId = (typeof SECTION_IDS)[number];
+
+/** The story's sections in page order, with their headings in the page's language. */
+export function storySections(i18n: AppI18n = EN_APP): { id: SectionId; label: string }[] {
+  return SECTION_IDS.map((id) => ({ id, label: i18n.m.stories.content.sections[id] }));
+}
+
+/** The sections with their English headings (kept for old imports; the UI uses storySections). */
+export const STORY_SECTIONS = storySections();
 
 /** Which outline episodes have a script (or one being written), by episode number. */
 export type EpisodeScripts = Record<number, { hasScript: boolean; processing: boolean }>;
@@ -50,6 +50,7 @@ type StoryContentViewProps = {
   episodeScripts?: EpisodeScripts;
   /** Scripts this view's outline doesn't reach, listed separately under "Episode scripts" (for a note). */
   scriptsListedSeparately?: number;
+  i18n?: AppI18n;
 };
 
 export function StoryContentView({
@@ -60,7 +61,9 @@ export function StoryContentView({
   meta,
   episodeScripts = {},
   scriptsListedSeparately = 0,
+  i18n = EN_APP,
 }: StoryContentViewProps) {
+  const m = i18n.m.stories.content;
   const { bible, outline } = content;
   const storyCost = storyOperationCost("story", episodeCount);
 
@@ -70,37 +73,35 @@ export function StoryContentView({
         <div className="min-w-0 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <h2 id="generated-story-heading" className="text-lg font-semibold">
-              Generated story
+              {m.heading}
             </h2>
             <Badge variant="outline" className="border-brand/40 text-brand">
               <Sparkles aria-hidden="true" />
-              AI-generated
+              {m.aiGenerated}
             </Badge>
           </div>
           <p className="text-sm text-muted-foreground">{meta}</p>
           <p className="flex items-start gap-2 text-xs text-muted-foreground">
             <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-            <span>
-              Read-only — to change a part, regenerate it. Every generation is kept in the version history.
-            </span>
+            <span>{m.readOnlyNote}</span>
           </p>
         </div>
         {editable ? (
           <GenerateDialog
             operation="story"
             cost={storyCost}
-            title="Regenerate the whole story?"
-            description={storyGenerationDescription({ regenerate: true, hasOutline: Boolean(outline) })}
-            triggerLabel="Regenerate story"
-            confirmLabel="Regenerate story"
-            directionPlaceholder="e.g. Make it darker and move the setting to Seoul"
+            title={m.regenerateStoryTitle}
+            description={storyGenerationDescription({ regenerate: true, hasOutline: Boolean(outline) }, i18n)}
+            triggerLabel={i18n.m.stories.actions.regenerateStory}
+            confirmLabel={i18n.m.stories.actions.regenerateStory}
+            directionPlaceholder={i18n.m.stories.directionPlaceholders.storyRegenerate}
             className="w-full sm:w-auto"
           />
         ) : null}
       </div>
 
-      <nav aria-label="Generated story sections" className="-mx-1 flex flex-wrap gap-1 text-sm">
-        {STORY_SECTIONS.map((section) => (
+      <nav aria-label={m.sectionsLabel} className="-mx-1 flex flex-wrap gap-1 text-sm">
+        {storySections(i18n).map((section) => (
           <a
             key={section.id}
             href={`#${section.id}`}
@@ -111,10 +112,10 @@ export function StoryContentView({
         ))}
       </nav>
 
-      <OverviewSection overview={bible.overview} />
-      <CharactersSection characters={bible.characters} editable={editable} episodeCount={episodeCount} />
-      <WorldSection world={bible.world} />
-      <ArcSection arc={bible.arc} />
+      <OverviewSection overview={bible.overview} i18n={i18n} />
+      <CharactersSection characters={bible.characters} editable={editable} episodeCount={episodeCount} i18n={i18n} />
+      <WorldSection world={bible.world} i18n={i18n} />
+      <ArcSection arc={bible.arc} i18n={i18n} />
       <EpisodesSection
         storyId={storyId}
         outline={outline}
@@ -122,6 +123,7 @@ export function StoryContentView({
         episodeCount={episodeCount}
         episodeScripts={episodeScripts}
         scriptsListedSeparately={scriptsListedSeparately}
+        i18n={i18n}
       />
     </section>
   );
@@ -169,11 +171,11 @@ function Prose({ children, className }: { children: React.ReactNode; className?:
 }
 
 /** Label/value pairs, stacked on small screens. */
-function Details({ items, columns = 1 }: { items: { label: string; value: string }[]; columns?: 1 | 2 }) {
+function Details({ items, columns = 1 }: { items: { key: string; label: string; value: string }[]; columns?: 1 | 2 }) {
   return (
     <dl className={cn("grid gap-4", columns === 2 && "sm:grid-cols-2")}>
       {items.map((item) => (
-        <div key={item.label} className="min-w-0 space-y-1">
+        <div key={item.key} className="min-w-0 space-y-1">
           <dt className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{item.label}</dt>
           <dd className="text-sm leading-relaxed break-words">{item.value}</dd>
         </div>
@@ -215,28 +217,29 @@ function TextList({
 
 // ---------------------------------------------------------------- sections
 
-function OverviewSection({ overview }: { overview: StoryBible["overview"] }) {
+function OverviewSection({ overview, i18n }: { overview: StoryBible["overview"]; i18n: AppI18n }) {
+  const m = i18n.m.stories.content.overview;
   return (
-    <Section id="story-overview" title="Overview">
+    <Section id="story-overview" title={i18n.m.stories.content.sections["story-overview"]}>
       <div className="space-y-5">
         <div className="rounded-lg border-l-2 border-brand bg-muted/50 px-4 py-3">
-          <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Logline</p>
+          <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{m.logline}</p>
           <Prose className="mt-1 font-medium">{overview.logline}</Prose>
         </div>
         <Details
           columns={2}
           items={[
-            { label: "Title", value: overview.title },
-            { label: "Genre", value: overview.genre },
-            { label: "Tone", value: overview.tone },
-            { label: "Target audience", value: overview.targetAudience },
+            { key: "title", label: m.title, value: overview.title },
+            { key: "genre", label: m.genre, value: overview.genre },
+            { key: "tone", label: m.tone, value: overview.tone },
+            { key: "audience", label: m.audience, value: overview.targetAudience },
           ]}
         />
         <Details
           items={[
-            { label: "Premise", value: overview.premise },
-            { label: "Core conflict", value: overview.coreConflict },
-            { label: "Central dramatic question", value: overview.centralQuestion },
+            { key: "premise", label: m.premise, value: overview.premise },
+            { key: "conflict", label: m.coreConflict, value: overview.coreConflict },
+            { key: "question", label: m.centralQuestion, value: overview.centralQuestion },
           ]}
         />
       </div>
@@ -248,34 +251,37 @@ function CharactersSection({
   characters,
   editable,
   episodeCount,
+  i18n,
 }: {
   characters: StoryCharacter[];
   editable: boolean;
   episodeCount: number;
+  i18n: AppI18n;
 }) {
+  const m = i18n.m.stories.content.characters;
   const cost = storyOperationCost("character", episodeCount);
   return (
-    <Section id="story-characters" title="Characters" description="The people who drive the story, and how they change.">
+    <Section id="story-characters" title={i18n.m.stories.content.sections["story-characters"]} description={m.description}>
       <div className="@container">
         <ul className="grid gap-4 @2xl:grid-cols-2">
           {characters.map((character, index) => (
             <li key={index} className="flex min-w-0 flex-col rounded-lg border p-4">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <h4 className="font-semibold break-words">{character.name}</h4>
-                <Badge variant="secondary">{CHARACTER_ROLE_LABELS[character.role]}</Badge>
+                <Badge variant="secondary">{characterRoleLabel(character.role, i18n)}</Badge>
               </div>
               <div className="mt-4 flex-1 space-y-4">
                 <Details
                   items={[
-                    { label: "Personality", value: character.personality },
-                    { label: "Motivation", value: character.motivation },
-                    { label: "Goal", value: character.goal },
-                    { label: "Fear / weakness", value: character.weakness },
-                    { label: "Arc", value: character.arc },
+                    { key: "personality", label: m.personality, value: character.personality },
+                    { key: "motivation", label: m.motivation, value: character.motivation },
+                    { key: "goal", label: m.goal, value: character.goal },
+                    { key: "weakness", label: m.weakness, value: character.weakness },
+                    { key: "arc", label: m.arc, value: character.arc },
                   ]}
                 />
                 <div className="space-y-1.5">
-                  <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Relationships</p>
+                  <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{m.relationships}</p>
                   {character.relationships.length > 0 ? (
                     <ul className="space-y-1.5 text-sm leading-relaxed break-words">
                       {character.relationships.map((relationship, relationshipIndex) => (
@@ -290,7 +296,7 @@ function CharactersSection({
                       ))}
                     </ul>
                   ) : (
-                    <p className="text-sm text-muted-foreground italic">No key relationships.</p>
+                    <p className="text-sm text-muted-foreground italic">{m.noRelationships}</p>
                   )}
                 </div>
               </div>
@@ -300,12 +306,12 @@ function CharactersSection({
                     operation="character"
                     target={index}
                     cost={cost}
-                    title={`Regenerate ${character.name}?`}
-                    description="Rewrites this character to fit the rest of the story. Everything else stays the same, and the current version stays in the version history."
-                    triggerLabel="Regenerate"
+                    title={t(m.regenerateTitle, { name: character.name })}
+                    description={m.regenerateDescription}
+                    triggerLabel={i18n.m.stories.actions.regenerate}
                     triggerContext={character.name}
-                    confirmLabel="Regenerate character"
-                    directionPlaceholder="e.g. Make them more sympathetic, with a secret tied to the protagonist"
+                    confirmLabel={i18n.m.stories.actions.regenerateCharacter}
+                    directionPlaceholder={i18n.m.stories.directionPlaceholders.character}
                     variant="ghost"
                     size="sm"
                     className="w-full justify-center sm:w-auto"
@@ -320,37 +326,37 @@ function CharactersSection({
   );
 }
 
-function WorldSection({ world }: { world: StoryBible["world"] }) {
+function WorldSection({ world, i18n }: { world: StoryBible["world"]; i18n: AppI18n }) {
+  const m = i18n.m.stories.content.world;
   return (
-    <Section id="story-world" title="World" description="Where the story happens and what shapes it.">
+    <Section id="story-world" title={i18n.m.stories.content.sections["story-world"]} description={m.description}>
       <div className="space-y-5">
         <Details
           items={[
-            { label: "Setting", value: world.setting },
-            { label: "Social environment", value: world.socialEnvironment },
-            ...(world.context ? [{ label: "Important context", value: world.context }] : []),
+            { key: "setting", label: m.setting, value: world.setting },
+            { key: "social", label: m.socialEnvironment, value: world.socialEnvironment },
+            ...(world.context ? [{ key: "context", label: m.context, value: world.context }] : []),
           ]}
         />
-        <TextList title="Rules of this world" items={world.rules} empty="No special rules." />
+        <TextList title={m.rules} items={world.rules} empty={m.noRules} />
       </div>
     </Section>
   );
 }
 
-const ARC_STEPS: { key: Exclude<keyof StoryBible["arc"], "turningPoints" | "unresolvedThreads">; label: string }[] = [
-  { key: "beginning", label: "Beginning" },
-  { key: "escalation", label: "Escalation" },
-  { key: "midpoint", label: "Midpoint" },
-  { key: "majorReversal", label: "Major reversal" },
-  { key: "climax", label: "Climax" },
-  { key: "resolution", label: "Resolution" },
-];
+/** The arc's steps after its beginning and turning points, in order (their headings are in `content.arc`). */
+const ARC_STEPS = ["escalation", "midpoint", "majorReversal", "climax", "resolution"] as const satisfies readonly Exclude<
+  keyof StoryBible["arc"],
+  "beginning" | "turningPoints" | "unresolvedThreads"
+>[];
 
-function ArcSection({ arc }: { arc: StoryBible["arc"] }) {
-  const steps: { label: string; body: React.ReactNode }[] = [
-    { label: ARC_STEPS[0].label, body: <Prose className="text-muted-foreground">{arc.beginning}</Prose> },
+function ArcSection({ arc, i18n }: { arc: StoryBible["arc"]; i18n: AppI18n }) {
+  const m = i18n.m.stories.content.arc;
+  const steps: { key: string; label: string; body: React.ReactNode }[] = [
+    { key: "beginning", label: m.beginning, body: <Prose className="text-muted-foreground">{arc.beginning}</Prose> },
     {
-      label: "Major turning points",
+      key: "turningPoints",
+      label: m.turningPoints,
       body: (
         <ol className="list-decimal space-y-1.5 pl-5 text-sm leading-relaxed break-words text-muted-foreground">
           {arc.turningPoints.map((point, index) => (
@@ -359,20 +365,21 @@ function ArcSection({ arc }: { arc: StoryBible["arc"] }) {
         </ol>
       ),
     },
-    ...ARC_STEPS.slice(1).map((step) => ({
-      label: step.label,
-      body: <Prose className="text-muted-foreground">{arc[step.key]}</Prose>,
+    ...ARC_STEPS.map((step) => ({
+      key: step,
+      label: m[step],
+      body: <Prose className="text-muted-foreground">{arc[step]}</Prose>,
     })),
   ];
 
   return (
-    <Section id="story-arc" title="Season arc" description="The season's shape, from the opening situation to the resolution.">
+    <Section id="story-arc" title={i18n.m.stories.content.sections["story-arc"]} description={m.description}>
       <div className="space-y-6">
         <ol className="relative">
           {steps.map((step, index) => {
             const last = index === steps.length - 1;
             return (
-              <li key={step.label} className={cn("relative flex gap-4", !last && "pb-6")}>
+              <li key={step.key} className={cn("relative flex gap-4", !last && "pb-6")}>
                 {!last ? <span aria-hidden="true" className="absolute top-5 bottom-0 left-[7px] w-px bg-border" /> : null}
                 <span
                   aria-hidden="true"
@@ -386,11 +393,7 @@ function ArcSection({ arc }: { arc: StoryBible["arc"] }) {
             );
           })}
         </ol>
-        <TextList
-          title="Unresolved threads"
-          items={arc.unresolvedThreads}
-          empty="Everything is resolved this season."
-        />
+        <TextList title={m.unresolvedThreads} items={arc.unresolvedThreads} empty={m.noUnresolvedThreads} />
       </div>
     </Section>
   );
@@ -404,6 +407,7 @@ function EpisodesSection({
   episodeCount,
   episodeScripts,
   scriptsListedSeparately,
+  i18n,
 }: {
   storyId: string;
   outline: StoryContent["outline"];
@@ -411,27 +415,28 @@ function EpisodesSection({
   episodeCount: number;
   episodeScripts: EpisodeScripts;
   scriptsListedSeparately: number;
+  i18n: AppI18n;
 }) {
+  const m = i18n.m.stories.content.episodes;
+  const { actions, directionPlaceholders } = i18n.m.stories;
+  const title = i18n.m.stories.content.sections["story-episodes"];
+  const count = (value: number) => formatNumber(value, i18n.locale);
   const outlineCost = storyOperationCost("outline", episodeCount);
-  const scriptCost = creditsLabel(episodeOperationCost("episode"));
+  const scriptCost = creditsLabel(episodeOperationCost("episode"), i18n);
   const keptScripts =
     scriptsListedSeparately > 0 ? (
       <p className="mt-3 max-w-md text-sm text-muted-foreground">
-        {scriptsListedSeparately === 1
-          ? "Your episode script is kept — it's listed under Episode scripts below."
-          : `Your ${scriptsListedSeparately} episode scripts are kept — they're listed under Episode scripts below.`}
+        {plural(m.keptScripts, scriptsListedSeparately, i18n.locale, { count: count(scriptsListedSeparately) })}
       </p>
     ) : null;
 
   if (!outline) {
     return (
-      <Section id="story-episodes" title="Episode outline">
+      <Section id="story-episodes" title={title}>
         <div className="flex flex-col items-center rounded-xl border border-dashed px-6 py-10 text-center">
-          <p className="text-base font-semibold">No episode outline yet</p>
+          <p className="text-base font-semibold">{m.emptyTitle}</p>
           <p className="mt-1 max-w-md text-sm text-muted-foreground">
-            {editable
-              ? `Plan ${episodeCount} episodes from this story — a hook, conflict, key events, reveal and cliffhanger for each. Then write each episode's script from the outline (${scriptCost} each).`
-              : "This version doesn't include an episode outline."}
+            {editable ? t(m.emptyEditable, { count: count(episodeCount), scriptCost }) : m.emptyReadOnly}
           </p>
           {keptScripts}
           {editable ? (
@@ -439,11 +444,11 @@ function EpisodesSection({
               <GenerateDialog
                 operation="outline"
                 cost={outlineCost}
-                title="Generate the episode outline"
-                description={outlineGenerationDescription({ hasOutline: false, episodeCount })}
-                triggerLabel="Generate outline"
-                confirmLabel="Generate outline"
-                directionPlaceholder="e.g. Put the first big reveal in episode 3"
+                title={m.generateTitle}
+                description={outlineGenerationDescription({ hasOutline: false, episodeCount }, i18n)}
+                triggerLabel={actions.generateOutline}
+                confirmLabel={actions.generateOutline}
+                directionPlaceholder={directionPlaceholders.outlineGenerate}
                 variant="default"
                 className="w-full sm:w-auto"
               />
@@ -460,22 +465,22 @@ function EpisodesSection({
   return (
     <Section
       id="story-episodes"
-      title="Episode outline"
+      title={title}
       description={
         editable
-          ? `${outline.episodes.length} episodes. Write each episode's script from here (${scriptCost} each); open an episode to see its beats.`
-          : `${outline.episodes.length} episodes. Open an episode to see its beats.`
+          ? t(m.descriptionEditable, { count: count(outline.episodes.length), scriptCost })
+          : t(m.descriptionReadOnly, { count: count(outline.episodes.length) })
       }
       action={
         editable ? (
           <GenerateDialog
             operation="outline"
             cost={outlineCost}
-            title="Regenerate the episode outline?"
-            description={outlineGenerationDescription({ hasOutline: true, episodeCount })}
-            triggerLabel="Regenerate outline"
-            confirmLabel="Regenerate outline"
-            directionPlaceholder="e.g. Faster pacing — the marriage deal should happen in episode 1"
+            title={m.regenerateTitle}
+            description={outlineGenerationDescription({ hasOutline: true, episodeCount }, i18n)}
+            triggerLabel={actions.regenerateOutline}
+            confirmLabel={actions.regenerateOutline}
+            directionPlaceholder={directionPlaceholders.outlineRegenerate}
             className="w-full sm:w-auto"
           />
         ) : null
@@ -484,13 +489,10 @@ function EpisodesSection({
       {mismatch && editable ? (
         <p className="mb-4 flex items-start gap-2 rounded-lg bg-muted/50 px-3 py-2 text-sm text-muted-foreground">
           <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <span>
-            Your brief now asks for {episodeCount} episodes; this outline has {outline.episodes.length}. Regenerate the
-            outline to match.
-          </span>
+          <span>{t(m.mismatch, { asked: count(episodeCount), count: count(outline.episodes.length) })}</span>
         </p>
       ) : null}
-      <ol className="space-y-2" aria-label="Episodes">
+      <ol className="space-y-2" aria-label={m.listLabel}>
         {outline.episodes.map((episode) => (
           <EpisodeItem
             key={episode.number}
@@ -499,6 +501,7 @@ function EpisodesSection({
             editable={editable}
             cost={episodeCost}
             script={episodeScripts[episode.number] ?? null}
+            i18n={i18n}
           />
         ))}
       </ol>
@@ -517,20 +520,25 @@ function EpisodeItem({
   editable,
   cost,
   script,
+  i18n,
 }: {
   storyId: string;
   episode: OutlineEpisode;
   editable: boolean;
   cost: number;
   script: EpisodeScripts[number] | null;
+  i18n: AppI18n;
 }) {
+  const m = i18n.m.stories.content.episode;
+  const { actions, directionPlaceholders } = i18n.m.stories;
+  const sr = (text: string) => <span className="sr-only">{text}</span>;
   const beats = [
-    { label: "Hook", value: episode.hook },
-    { label: "Conflict", value: episode.conflict },
-    ...(episode.turningPoint ? [{ label: "Turning point", value: episode.turningPoint }] : []),
-    ...(episode.reveal ? [{ label: "Reveal", value: episode.reveal }] : []),
-    { label: "Emotional objective", value: episode.emotionalObjective },
-    { label: "Cliffhanger", value: episode.cliffhanger },
+    { key: "hook", label: m.hook, value: episode.hook },
+    { key: "conflict", label: m.conflict, value: episode.conflict },
+    ...(episode.turningPoint ? [{ key: "turningPoint", label: m.turningPoint, value: episode.turningPoint }] : []),
+    ...(episode.reveal ? [{ key: "reveal", label: m.reveal, value: episode.reveal }] : []),
+    { key: "objective", label: m.emotionalObjective, value: episode.emotionalObjective },
+    { key: "cliffhanger", label: m.cliffhanger, value: episode.cliffhanger },
   ];
   const hasScript = Boolean(script?.hasScript);
   const writing = Boolean(script?.processing);
@@ -547,8 +555,7 @@ function EpisodeItem({
           </span>
           <span className="min-w-0 flex-1">
             <span className="block font-medium break-words">
-              <span className="sr-only">Episode {episode.number}: </span>
-              {episode.title}
+              {rich(m.title, { sr, title: () => episode.title }, { number: episode.number })}
               {editable && (writing || hasScript) ? (
                 <Badge variant={writing ? "outline" : "secondary"} className="ml-2 align-middle">
                   {writing ? (
@@ -556,7 +563,7 @@ function EpisodeItem({
                   ) : (
                     <FileText aria-hidden="true" />
                   )}
-                  {writing ? "Writing script" : "Script"}
+                  {writing ? m.writingScript : m.script}
                 </Badge>
               ) : null}
             </span>
@@ -571,23 +578,21 @@ function EpisodeItem({
         </summary>
         <div className="space-y-5 border-t px-3 py-4 sm:px-4">
           <Prose>{episode.summary}</Prose>
-          <TextList title="Major events" items={episode.majorEvents} empty="No major events listed." ordered />
+          <TextList title={m.majorEvents} items={episode.majorEvents} empty={m.noMajorEvents} ordered />
           <Details columns={2} items={beats} />
           {editable ? (
             <div className="space-y-2 border-t pt-3">
-              <p className="text-xs text-muted-foreground">
-                Rewrites this outline entry only — the episode&apos;s script isn&apos;t changed.
-              </p>
+              <p className="text-xs text-muted-foreground">{m.regenerateNote}</p>
               <GenerateDialog
                 operation="episode"
                 target={episode.number}
                 cost={cost}
-                title={`Regenerate the outline entry for episode ${episode.number}?`}
-                description="Rewrites this episode's outline entry (summary, events and beats) to fit the episodes around it. Its script isn't changed. The other episodes stay the same, and the current version stays in the version history."
-                triggerLabel="Regenerate outline entry"
-                triggerContext={`for episode ${episode.number}`}
-                confirmLabel="Regenerate outline entry"
-                directionPlaceholder="e.g. End on a stronger cliffhanger"
+                title={t(m.regenerateTitle, { number: episode.number })}
+                description={m.regenerateDescription}
+                triggerLabel={actions.regenerateOutlineEntry}
+                triggerContext={t(m.regenerateContext, { number: episode.number })}
+                confirmLabel={actions.regenerateOutlineEntry}
+                directionPlaceholder={directionPlaceholders.episode}
                 variant="ghost"
                 size="sm"
                 className="w-full justify-center sm:w-auto"
@@ -609,8 +614,8 @@ function EpisodeItem({
               ) : (
                 <FileText aria-hidden="true" />
               )}
-              {writing ? "Writing…" : hasScript ? "Open script" : "Write script"}
-              <span className="sr-only"> for episode {episode.number}</span>
+              {writing ? m.writing : hasScript ? m.openScript : m.writeScript}
+              {rich(m.forEpisode, { sr }, { number: episode.number })}
             </Link>
           </Button>
         </div>

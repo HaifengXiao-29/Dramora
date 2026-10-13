@@ -12,13 +12,7 @@ import { EpisodeStatusBadge } from "@/components/episodes/episode-status-badge";
 import { EpisodeVersionHistory } from "@/components/episodes/episode-version-history";
 import { FailedChange } from "@/components/episodes/failed-change";
 import { EpisodeGenerationProvider } from "@/components/episodes/generate-episode-dialog";
-import {
-  creditsLabel,
-  episodePath,
-  episodeVersionLabel,
-  episodeWorkingLabel,
-  type EpisodeState,
-} from "@/components/episodes/labels";
+import { episodePath, episodeVersionLabel, episodeWorkingLabel, type EpisodeState } from "@/components/episodes/labels";
 import { OutlineBriefCard } from "@/components/episodes/outline-brief-card";
 import { RestoreEpisodeVersionButton } from "@/components/episodes/restore-episode-version-button";
 import { failedChangeRetry } from "@/components/episodes/retry";
@@ -44,6 +38,11 @@ import { EPISODE_ERROR_MESSAGES } from "@/lib/episodes/errors";
 import { renderScreenplay } from "@/lib/episodes/screenplay";
 import { getEpisodeService } from "@/lib/episodes/service";
 import { formatDateTime } from "@/lib/format";
+import { creditsLabel } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
+import { getAppI18n } from "@/lib/i18n/messages";
+import { getRequestLocale } from "@/lib/i18n/request";
+import { rich } from "@/lib/i18n/rich";
 import { logger } from "@/lib/logger";
 import { getMediaService, type MediaAvailability } from "@/lib/media/service";
 import { episodeNumberSchema } from "@/lib/validation/episode";
@@ -54,10 +53,6 @@ import { episodeNumberSchema } from "@/lib/validation/episode";
  * platform default. Changes still running past this are settled as interrupted.
  */
 export const maxDuration = 300;
-
-const UNAVAILABLE_REASON =
-  "The Episode Generator isn't available here: no AI provider is configured in this environment. Nothing will be charged.";
-const RUNNING_REASON = "A script change is already running for this episode. Wait for it to finish, then try again.";
 
 /** "1"…"20" only (no "01"), so every episode has one URL. */
 function parseEpisodeNumber(value: string): number | null {
@@ -179,12 +174,15 @@ export async function generateMetadata(
   props: PageProps<"/dashboard/stories/[id]/episodes/[number]">,
 ): Promise<Metadata> {
   const { id, number } = await props.params;
+  const copy = getAppI18n(await getRequestLocale()).m.episodes.page;
   const episodeNumber = parseEpisodeNumber(number);
-  if (!episodeNumber) return { title: "Episode not found" };
+  if (!episodeNumber) return { title: copy.notFoundTitle };
   const workspace = await loadWorkspace(id, episodeNumber).catch(() => null);
-  if (!workspace) return { title: "Episode not found" };
+  if (!workspace) return { title: copy.notFoundTitle };
   const title = workspace.current?.script?.title ?? workspace.outlineEpisode?.title;
-  return { title: title ? `Ep. ${episodeNumber} · ${title}` : `Episode ${episodeNumber}` };
+  return {
+    title: title ? t(copy.titleWithName, { number: episodeNumber, title }) : t(copy.episode, { number: episodeNumber }),
+  };
 }
 
 /**
@@ -215,6 +213,8 @@ function generatedAncestor(
 }
 
 export default async function EpisodePage(props: PageProps<"/dashboard/stories/[id]/episodes/[number]">) {
+  const i18n = getAppI18n(await getRequestLocale());
+  const copy = i18n.m.episodes.page;
   const { id, number } = await props.params;
   const searchParams = await props.searchParams;
   const episodeNumber = parseEpisodeNumber(number);
@@ -244,7 +244,7 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
 
   const failure = processing ? null : unresolvedFailure(episode, versions);
   const available = isAIConfigured();
-  const blockedReason = !available ? UNAVAILABLE_REASON : processing ? RUNNING_REASON : null;
+  const blockedReason = !available ? copy.unavailableReason : processing ? copy.runningReason : null;
   const rewriteDisabledReason = outlineEpisode
     ? null
     : hasOutline
@@ -272,12 +272,12 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
       ? { kind: "ready", versionNumber: current.versionNumber }
       : { kind: "empty" };
   const announcement = processing
-    ? `${episodeWorkingLabel(processing)}…`
+    ? t(copy.announcement.working, { label: episodeWorkingLabel(processing, i18n) })
     : failure
-      ? "The last change didn't complete."
+      ? copy.announcement.failed
       : current?.versionNumber
-        ? `Version ${current.versionNumber} is current.`
-        : "No script yet.";
+        ? t(copy.announcement.current, { number: current.versionNumber })
+        : copy.announcement.none;
 
   // Video shots: only for a user who may make clips, and for a shown script. They belong to a generated
   // version — the one shown, or an edit's generated ancestor (null when it isn't in the loaded history).
@@ -319,50 +319,54 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
             className="-ml-1 inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-md px-1 text-sm text-muted-foreground hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none lg:min-h-8"
           >
             <ArrowLeft className="size-4 shrink-0" aria-hidden="true" />
-            <span className="sr-only">Back to the story: </span>
+            <span className="sr-only">{copy.backToStory} </span>
             <span className="truncate">{story.title}</span>
           </Link>
           <PageHeader
             title={
               <>
-                Episode {episodeNumber}
+                {t(copy.episode, { number: episodeNumber })}
                 {title ? <span className="font-normal text-muted-foreground"> — {title}</span> : null}
               </>
             }
             description={
               <span className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                <EpisodeStatusBadge state={state} />
+                <EpisodeStatusBadge state={state} i18n={i18n} />
                 {episode ? (
                   <span>
-                    Updated <time dateTime={episode.updatedAt}>{formatDateTime(episode.updatedAt)}</time>
+                    {rich(
+                      copy.updated,
+                      { time: (text) => <time dateTime={episode.updatedAt}>{text}</time> },
+                      { date: formatDateTime(episode.updatedAt, i18n.locale) },
+                    )}
                   </span>
                 ) : null}
                 <span>
-                  {balance === null ? (
-                    "Balance unavailable"
-                  ) : (
-                    <>
-                      Balance: <span className="font-medium text-foreground tabular-nums">{creditsLabel(balance)}</span>
-                    </>
-                  )}
+                  {balance === null
+                    ? copy.balanceUnavailable
+                    : rich(
+                        copy.balance,
+                        { amount: (text) => <span className="font-medium text-foreground tabular-nums">{text}</span> },
+                        { amount: creditsLabel(balance, i18n) },
+                      )}
                 </span>
               </span>
             }
             actions={
               previousNumber || nextNumber ? (
-                <nav aria-label="Other episodes" className="flex flex-wrap gap-2">
+                <nav aria-label={copy.otherEpisodes} className="flex flex-wrap gap-2">
                   {previousNumber ? (
                     <Button asChild variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
                       <Link href={episodePath(story.id, previousNumber)}>
                         <ChevronLeft aria-hidden="true" />
-                        Episode {previousNumber}
+                        {t(copy.episode, { number: previousNumber })}
                       </Link>
                     </Button>
                   ) : null}
                   {nextNumber ? (
                     <Button asChild variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
                       <Link href={episodePath(story.id, nextNumber)}>
-                        Episode {nextNumber}
+                        {t(copy.episode, { number: nextNumber })}
                         <ChevronRight aria-hidden="true" />
                       </Link>
                     </Button>
@@ -378,9 +382,7 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
             {versionMissing ? (
               <Alert role="status">
                 <CircleAlert />
-                <AlertDescription>
-                  That version isn&apos;t available — it may not have completed. Showing the current version.
-                </AlertDescription>
+                <AlertDescription>{copy.versionMissing}</AlertDescription>
               </Alert>
             ) : null}
 
@@ -388,21 +390,22 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
               <Alert role="status">
                 <Eye />
                 <AlertTitle>
-                  You&apos;re viewing version {viewing.versionNumber}
-                  {current?.versionNumber ? ` (the current version is ${current.versionNumber})` : ""}
+                  {current?.versionNumber
+                    ? t(copy.viewing.titleWithCurrent, { number: viewing.versionNumber ?? "", current: current.versionNumber })
+                    : t(copy.viewing.title, { number: viewing.versionNumber ?? "" })}
                 </AlertTitle>
                 <AlertDescription>
-                  <p>It&apos;s read-only. Make it current to keep working from it — that&apos;s free, and nothing is deleted.</p>
+                  <p>{copy.viewing.description}</p>
                   <div className="mt-3 flex flex-col gap-2 sm:flex-row">
                     <RestoreEpisodeVersionButton
                       storyId={story.id}
                       episodeNumber={episodeNumber}
                       versionId={viewing.id}
                       versionNumber={viewing.versionNumber ?? 0}
-                      disabledReason={processing ? RUNNING_REASON : null}
+                      disabledReason={processing ? copy.runningReason : null}
                     />
                     <Button asChild variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5">
-                      <Link href={episodePath(story.id, episodeNumber)}>Back to current version</Link>
+                      <Link href={episodePath(story.id, episodeNumber)}>{copy.viewing.backToCurrent}</Link>
                     </Button>
                   </div>
                 </AlertDescription>
@@ -412,35 +415,30 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
             {!available && !viewing ? (
               <Alert>
                 <CircleAlert />
-                <AlertTitle>Script writing isn&apos;t available here</AlertTitle>
-                <AlertDescription>
-                  No AI provider is configured in this environment, so scripts can&apos;t be written or regenerated.
-                  You can still edit, copy and download scripts and browse versions. Nothing will be charged.
-                </AlertDescription>
+                <AlertTitle>{copy.unavailable.title}</AlertTitle>
+                <AlertDescription>{copy.unavailable.description}</AlertDescription>
               </Alert>
             ) : null}
 
-            {processing ? <EpisodeProcessing label={episodeWorkingLabel(processing)} /> : null}
+            {processing ? <EpisodeProcessing label={episodeWorkingLabel(processing, i18n)} /> : null}
             {failure ? (
               <FailedChange
                 version={failure}
                 hasScript={Boolean(current)}
                 episodeNumber={episodeNumber}
                 // Offered only on the current version: a retry changes it, not an earlier one on screen.
-                retry={failedChangeRetry({ failure, current, rewriteDisabledReason, viewing: viewing !== null })}
+                retry={failedChangeRetry({ failure, current, rewriteDisabledReason, viewing: viewing !== null }, i18n)}
                 balance={balance}
                 creditPath={creditPath}
                 blockedReason={blockedReason}
+                i18n={i18n}
               />
             ) : null}
 
             {shown && storyChanged ? (
               <p className="flex items-start gap-2 rounded-lg bg-muted/50 px-3 py-2 text-sm text-muted-foreground">
                 <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                <span>
-                  The story has changed since this script was written. Rewrite the episode to use the latest story and
-                  outline — or keep this script as it is.
-                </span>
+                <span>{copy.storyChanged}</span>
               </p>
             ) : null}
 
@@ -456,12 +454,14 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
                 mode={viewing ? "viewing" : "current"}
                 meta={
                   <>
-                    Version {shown.versionNumber} · {episodeVersionLabel(shown)}
-                    {viewing ? " (read-only)" : " · current"}
+                    {t(viewing ? copy.meta.viewing : copy.meta.current, {
+                      number: shown.versionNumber ?? "",
+                      change: episodeVersionLabel(shown, i18n),
+                    })}
                     {shown.completedAt ? (
                       <>
                         {" · "}
-                        <time dateTime={shown.completedAt}>{formatDateTime(shown.completedAt)}</time>
+                        <time dateTime={shown.completedAt}>{formatDateTime(shown.completedAt, i18n.locale)}</time>
                       </>
                     ) : null}
                   </>
@@ -476,10 +476,8 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
             ) : shown ? (
               <Alert>
                 <CircleAlert />
-                <AlertTitle>This version can&apos;t be displayed</AlertTitle>
-                <AlertDescription>
-                  It was saved in a format this version of the app can&apos;t read. Your other versions are unaffected.
-                </AlertDescription>
+                <AlertTitle>{copy.unreadable.title}</AlertTitle>
+                <AlertDescription>{copy.unreadable.description}</AlertDescription>
               </Alert>
             ) : processing ? null : (
               <EmptyScript
@@ -488,6 +486,7 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
                 balance={balance}
                 creditPath={creditPath}
                 blockedReason={blockedReason ?? rewriteDisabledReason}
+                i18n={i18n}
               />
             )}
 
@@ -503,12 +502,13 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
                 videoProvider={video.videoProvider}
                 balance={balance}
                 creditPath={creditPath}
+                i18n={i18n}
               />
             ) : null}
           </div>
 
           <div className="min-w-0 xl:col-start-2 xl:row-start-1">
-            <OutlineBriefCard storyId={story.id} episodeNumber={episodeNumber} episode={outlineEpisode} />
+            <OutlineBriefCard storyId={story.id} episodeNumber={episodeNumber} episode={outlineEpisode} i18n={i18n} />
           </div>
 
           <div className="min-w-0 xl:col-start-2 xl:row-start-2">
@@ -518,6 +518,7 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
               versions={versions}
               currentVersionId={episode?.currentVersionId ?? null}
               shownVersionId={shown?.id ?? null}
+              i18n={i18n}
             />
           </div>
         </div>

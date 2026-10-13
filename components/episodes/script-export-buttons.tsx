@@ -5,40 +5,42 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { useAppI18n } from "@/lib/i18n/app-client";
 import { cn } from "@/lib/utils";
 
 const BUTTON_CLASS = "h-11 px-4 lg:h-8 lg:px-2.5";
 
-/** Copies text to the clipboard, with a short "Copied" confirmation. */
+/** Copies text to the clipboard, with a short "Copied" confirmation (`label` in the page's language). */
 export function CopyTextButton({ text, label, className }: { text: string; label: string; className?: string }) {
+  const copy = useAppI18n().m.episodes.copy;
   const [copied, setCopied] = useState(false);
   const timer = useRef<number | undefined>(undefined);
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
-  async function copy() {
+  async function copyText() {
     try {
       // Needs a secure context; fails e.g. on a LAN dev URL or when permission is denied.
       await navigator.clipboard.writeText(text);
     } catch {
-      toast.error("Couldn't copy to the clipboard. Select the text and copy it instead.");
+      toast.error(copy.failed);
       return;
     }
     setCopied(true);
-    toast.success("Copied to the clipboard.");
+    toast.success(copy.copied);
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setCopied(false), 2000);
   }
 
   return (
-    <Button type="button" variant="outline" className={cn(BUTTON_CLASS, className)} onClick={copy}>
+    <Button type="button" variant="outline" className={cn(BUTTON_CLASS, className)} onClick={copyText}>
       {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-      {copied ? "Copied" : label}
+      {copied ? copy.done : label}
     </Button>
   );
 }
 
-/** Saves text as a file (built in the browser — nothing is uploaded). */
+/** Saves text as a file (built in the browser — nothing is uploaded); `fileName` is data, `label` in the page's language. */
 export function DownloadTextButton({
   text,
   fileName,

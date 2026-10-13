@@ -5,7 +5,7 @@ import { useState } from "react";
 
 import { CreditTopUpHint } from "@/components/credits/credit-top-up-hint";
 import { GenerateEpisodeDialog, useEpisodeGenerationPending } from "@/components/episodes/generate-episode-dialog";
-import { creditsLabel, episodeDialogCopy, scriptFileName, TEXT_EDITS_WARNING } from "@/components/episodes/labels";
+import { episodeDialogCopy, scriptFileName, textEditsWarning } from "@/components/episodes/labels";
 import { ProductionBreakdown } from "@/components/episodes/production-breakdown";
 import { ScreenplayText } from "@/components/episodes/screenplay-text";
 import { CopyTextButton, DownloadTextButton } from "@/components/episodes/script-export-buttons";
@@ -17,8 +17,11 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { EpisodeScript } from "@/lib/ai/schemas/episode";
 import type { CreditTopUpPath } from "@/lib/billing/credit-path";
-import { formatCredits } from "@/lib/config/credits";
 import type { EpisodeVersionKind } from "@/lib/config/episodes";
+import { creditsLabel, type AppI18n } from "@/lib/i18n/app";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { t } from "@/lib/i18n/format";
+import { rich } from "@/lib/i18n/rich";
 
 /**
  * A completed version of the episode's script: the screenplay text (copy,
@@ -41,7 +44,7 @@ type EpisodeScriptViewProps = {
   breakdownFromVersion: number | null;
   /** "viewing" = an earlier version, read-only. */
   mode: "current" | "viewing";
-  /** e.g. "Version 3 · current · Oct 2, 2026" (rendered under the heading). */
+  /** e.g. "Version 3 · current · Oct 2, 2026" (rendered under the heading; in the page's language). */
   meta: React.ReactNode;
   /** Current balance, or null when it couldn't be read. */
   balance: number | null;
@@ -79,13 +82,15 @@ export function EpisodeScriptView({
   rewriteDisabledReason,
   changeRunning,
 }: EpisodeScriptViewProps) {
+  const i18n = useAppI18n();
+  const copy = i18n.m.episodes.scriptView;
   const [editing, setEditing] = useState(false);
   const generationPending = useEpisodeGenerationPending();
   const editable = mode === "current";
   const isEdit = version.kind === "edit";
   const editDisabled = changeRunning || generationPending;
 
-  const textEditsWarning = isEdit ? TEXT_EDITS_WARNING : null;
+  const editsWarning = isEdit ? textEditsWarning(i18n) : null;
 
   const fileName = (extension: "txt" | "json") =>
     scriptFileName(storyTitle, episodeNumber, version.versionNumber, extension);
@@ -99,17 +104,17 @@ export function EpisodeScriptView({
         <div className="min-w-0 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <h2 id="episode-script-heading" className="text-lg font-semibold">
-              {editing ? "Editing the script" : "Script"}
+              {editing ? copy.editingHeading : copy.heading}
             </h2>
             {isEdit ? (
               <Badge variant="outline">
                 <PenLine aria-hidden="true" />
-                Edited by you
+                {copy.editedByYou}
               </Badge>
             ) : (
               <Badge variant="outline" className="border-brand/40 text-brand">
                 <Sparkles aria-hidden="true" />
-                AI-generated
+                {copy.aiGenerated}
               </Badge>
             )}
           </div>
@@ -125,22 +130,22 @@ export function EpisodeScriptView({
               aria-disabled={editDisabled}
             >
               <PenLine aria-hidden="true" />
-              Edit script
+              {copy.edit}
             </Button>
             <GenerateEpisodeDialog
               operation="episode"
               cost={costs.episode}
-              {...episodeDialogCopy(episodeNumber, true)}
-              warning={textEditsWarning}
+              {...episodeDialogCopy(episodeNumber, true, i18n)}
+              warning={editsWarning}
               disabledReason={rewriteDisabledReason}
-              triggerLabel="Rewrite episode"
+              triggerLabel={copy.rewrite}
             />
           </div>
         ) : null}
       </div>
 
       {editable && !editing ? (
-        <CreditNotice balance={balance} costs={costs} creditPath={creditPath} blocked={blockedReason !== null} />
+        <CreditNotice balance={balance} costs={costs} creditPath={creditPath} blocked={blockedReason !== null} i18n={i18n} />
       ) : null}
       {editable && !editing && rewriteDisabledReason && !blockedReason ? (
         <p className="flex items-start gap-2 text-sm text-muted-foreground">
@@ -163,15 +168,15 @@ export function EpisodeScriptView({
         </Card>
       ) : (
         <Tabs defaultValue="script" className="flex-col gap-4">
-          <TabsList aria-label="Script views" className="h-auto w-full sm:w-fit">
+          <TabsList aria-label={copy.tabsLabel} className="h-auto w-full sm:w-fit">
             <TabsTrigger value="script" className={TAB_TRIGGER_CLASS}>
               <FileText aria-hidden="true" />
-              Script
+              {copy.scriptTab}
             </TabsTrigger>
             <TabsTrigger value="breakdown" className={TAB_TRIGGER_CLASS}>
               <ListOrdered aria-hidden="true" />
-              <span className="sm:hidden">Breakdown</span>
-              <span className="hidden sm:inline">Production breakdown</span>
+              <span className="sm:hidden">{copy.breakdownTabShort}</span>
+              <span className="hidden sm:inline">{copy.breakdownTab}</span>
             </TabsTrigger>
           </TabsList>
 
@@ -180,16 +185,15 @@ export function EpisodeScriptView({
               <CardHeader className="border-b">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <p className="text-sm text-muted-foreground">
-                    Screenplay for short vertical drama.{" "}
-                    {isEdit ? "Includes your edits." : "Edit it to make it yours — saving is free."}
+                    {t(copy.screenplayIntro, { note: isEdit ? copy.includesEdits : copy.editHint })}
                   </p>
                   <div className="flex flex-col gap-2 sm:flex-row sm:shrink-0">
-                    <CopyTextButton text={scriptText} label="Copy script" />
+                    <CopyTextButton text={scriptText} label={copy.copy} />
                     <DownloadTextButton
                       text={scriptText}
                       fileName={fileName("txt")}
                       mimeType="text/plain"
-                      label="Download .txt"
+                      label={copy.downloadText}
                     />
                   </div>
                 </div>
@@ -204,16 +208,13 @@ export function EpisodeScriptView({
             <Card className="shadow-xs">
               <CardHeader className="border-b">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <p className="text-sm text-muted-foreground">
-                    Scene by scene: location, time, characters, action, dialogue, and visual and audio direction —
-                    structured for production.
-                  </p>
+                  <p className="text-sm text-muted-foreground">{copy.breakdownIntro}</p>
                   {packageJson ? (
                     <DownloadTextButton
                       text={packageJson}
                       fileName={fileName("json")}
                       mimeType="application/json"
-                      label="Download .json"
+                      label={copy.downloadJson}
                       className="sm:shrink-0"
                     />
                   ) : null}
@@ -223,11 +224,11 @@ export function EpisodeScriptView({
                 {isEdit ? (
                   <Alert role="note">
                     <Info />
-                    <AlertTitle>From the generated version this edit is based on</AlertTitle>
+                    <AlertTitle>{copy.fromGenerated.title}</AlertTitle>
                     <AlertDescription>
                       {breakdownFromVersion
-                        ? `This breakdown is version ${breakdownFromVersion}'s, as the AI wrote it. Your text edits aren't reflected here — the Script tab has them.`
-                        : "This breakdown is the generated version's, as the AI wrote it. Your text edits aren't reflected here — the Script tab has them."}
+                        ? t(copy.fromGenerated.withVersion, { number: breakdownFromVersion })
+                        : copy.fromGenerated.withoutVersion}
                     </AlertDescription>
                   </Alert>
                 ) : null}
@@ -237,15 +238,13 @@ export function EpisodeScriptView({
                     editable={editable}
                     sceneCost={costs.scene}
                     dialogueCost={costs.dialogue}
-                    sceneWarning={textEditsWarning}
+                    sceneWarning={editsWarning}
                   />
                 ) : (
                   <Alert>
                     <CircleAlert />
-                    <AlertTitle>The production breakdown can&apos;t be displayed</AlertTitle>
-                    <AlertDescription>
-                      It was saved in a format this version of the app can&apos;t read. The script text is unaffected.
-                    </AlertDescription>
+                    <AlertTitle>{copy.unreadable.title}</AlertTitle>
+                    <AlertDescription>{copy.unreadable.description}</AlertDescription>
                   </Alert>
                 )}
               </CardContent>
@@ -266,23 +265,30 @@ function CreditNotice({
   costs,
   creditPath,
   blocked,
+  i18n,
 }: {
   balance: number | null;
   costs: EpisodeCosts;
   creditPath: CreditTopUpPath;
   blocked: boolean;
+  i18n: AppI18n;
 }) {
   if (blocked || balance === null || balance >= costs.episode) return null;
-  const have = `${formatCredits(balance)} ${balance === 1 ? "credit" : "credits"}`;
+  const copy = i18n.m.episodes.scriptView;
   const sceneChange = Math.max(costs.scene, costs.dialogue);
   return (
     <p className="flex items-start gap-2 text-sm text-muted-foreground" role="note">
       <Coins className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       <span>
-        {balance < sceneChange
-          ? `You have ${have}: rewriting the episode costs ${creditsLabel(costs.episode)} and regenerating a scene or its dialogue ${creditsLabel(sceneChange)}. Editing is free.`
-          : `You have ${have}: enough to regenerate a scene or its dialogue (${creditsLabel(sceneChange)}), not to rewrite the episode (${creditsLabel(costs.episode)}).`}{" "}
-        <CreditTopUpHint path={creditPath} />
+        {rich(
+          balance < sceneChange ? copy.lowBalance : copy.sceneOnly,
+          { hint: () => <CreditTopUpHint path={creditPath} i18n={i18n} /> },
+          {
+            have: creditsLabel(balance, i18n),
+            episode: creditsLabel(costs.episode, i18n),
+            scene: creditsLabel(sceneChange, i18n),
+          },
+        )}
       </span>
     </p>
   );

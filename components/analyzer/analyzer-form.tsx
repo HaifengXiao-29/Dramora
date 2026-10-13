@@ -16,7 +16,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { analyzeDrama, type AnalyzeFormState } from "@/lib/analyzer/actions";
 import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { ANALYZER_LIMITS, SOURCE_KINDS, type SourceKind } from "@/lib/config/analyzer";
-import { formatCredits } from "@/lib/config/credits";
+import { creditsLabel, type AppI18n } from "@/lib/i18n/app";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { formatNumber, t } from "@/lib/i18n/format";
+import { rich } from "@/lib/i18n/rich";
 import { PROJECT_GENRES } from "@/lib/projects/constants";
 import type { AnalyzeFormField } from "@/lib/validation/analyzer";
 import { cn } from "@/lib/utils";
@@ -53,19 +56,10 @@ const FIELD_IDS: Record<VisibleField, string> = {
   genre: "analyzer-genre",
   sourceText: "analyzer-source",
 };
-const LOOKS_AT = [
-  "The opening hook and why it holds attention",
-  "Story structure, from setup to cliffhanger",
-  "Characters, goals and relationships",
-  "Retention mechanisms: curiosity gaps, reveals, reversals",
-  "Pacing and emotional beats",
-  "Short-drama commercial elements and reusable patterns",
-];
-const CONNECTION_ERROR =
-  "We couldn't confirm your analysis — the connection may have dropped. Try again: resubmitting the same text won't charge you twice.";
+/** What the analysis covers, in order (their text: `form.looksAt`). */
+const LOOKS_AT = ["hook", "structure", "characters", "retention", "pacing", "commercial"] as const;
 
 const initialState: AnalyzeFormState = { status: "idle" };
-const numberFormat = new Intl.NumberFormat("en-US");
 
 /** A v4 UUID. randomUUID needs a secure context, so fall back to getRandomValues (e.g. a LAN dev URL). */
 function newRequestId(): string {
@@ -88,6 +82,9 @@ function isNavigation(error: unknown): boolean {
 }
 
 export function AnalyzerForm({ projects, defaults, cost, balance, creditPath, available }: AnalyzerFormProps) {
+  const i18n = useAppI18n();
+  const m = i18n.m.analyzer.form;
+  const number = (value: number) => formatNumber(value, i18n.locale);
   const [projectId, setProjectId] = useState(defaults.projectId || NONE);
   const [title, setTitle] = useState(defaults.title);
   const [sourceKind, setSourceKind] = useState<string>(defaults.sourceKind);
@@ -123,7 +120,7 @@ export function AnalyzerForm({ projects, defaults, cost, balance, creditPath, av
           throw error;
         }
         // The request may or may not have reached the server: keep the id so a retry replays it.
-        return { status: "error", message: CONNECTION_ERROR };
+        return { status: "error", message: m.connectionError };
       } finally {
         submitting.current = false;
       }
@@ -163,13 +160,11 @@ export function AnalyzerForm({ projects, defaults, cost, balance, creditPath, av
       return;
     }
     const found: Partial<Record<VisibleField, string[]>> = {};
-    if (!title.trim()) found.title = ["Give the drama a title."];
+    if (!title.trim()) found.title = [m.titleRequired];
     if (tooShort) {
-      found.sourceText = [
-        `Paste at least ${numberFormat.format(ANALYZER_LIMITS.sourceMin)} characters so there's a story to analyze.`,
-      ];
+      found.sourceText = [t(m.sourceTooShort, { min: number(ANALYZER_LIMITS.sourceMin) })];
     } else if (tooLong) {
-      found.sourceText = [`Keep the text under ${numberFormat.format(ANALYZER_LIMITS.sourceMax)} characters.`];
+      found.sourceText = [t(m.sourceTooLong, { max: number(ANALYZER_LIMITS.sourceMax) })];
     }
     const first = FIELD_ORDER.find((name) => found[name]);
     if (first) {
@@ -192,25 +187,23 @@ export function AnalyzerForm({ projects, defaults, cost, balance, creditPath, av
       {!available ? (
         <Alert>
           <CircleAlert />
-          <AlertTitle>The analyzer isn&apos;t available here</AlertTitle>
-          <AlertDescription>
-            No AI provider is configured in this environment, so analyses can&apos;t run. Nothing will be charged.
-          </AlertDescription>
+          <AlertTitle>{m.unavailableTitle}</AlertTitle>
+          <AlertDescription>{m.unavailableDescription}</AlertDescription>
         </Alert>
       ) : null}
 
       <fieldset disabled={pending || !available} className="min-w-0 space-y-5">
-        <legend className="sr-only">Drama details</legend>
+        <legend className="sr-only">{m.legend}</legend>
 
         <div className="space-y-2">
-          <Label htmlFor="analyzer-title">Title</Label>
+          <Label htmlFor="analyzer-title">{m.titleLabel}</Label>
           <Input
             id="analyzer-title"
             name="title"
             required
             maxLength={ANALYZER_LIMITS.titleMax}
             autoComplete="off"
-            placeholder="e.g. Signed in Rain, episodes 1–3"
+            placeholder={m.titlePlaceholder}
             value={title}
             onChange={(event) => setTitle(event.target.value)}
             className="h-11 lg:h-9"
@@ -221,7 +214,7 @@ export function AnalyzerForm({ projects, defaults, cost, balance, creditPath, av
 
         <div className="grid gap-5 sm:grid-cols-2">
           <div className="space-y-2">
-            <Label htmlFor="analyzer-kind">What are you pasting?</Label>
+            <Label htmlFor="analyzer-kind">{m.sourceKindLabel}</Label>
             <input type="hidden" name="sourceKind" value={sourceKind} />
             <Select value={sourceKind} onValueChange={setSourceKind} disabled={pending || !available}>
               <SelectTrigger
@@ -234,7 +227,7 @@ export function AnalyzerForm({ projects, defaults, cost, balance, creditPath, av
               <SelectContent>
                 {SOURCE_KINDS.map((kind) => (
                   <SelectItem key={kind.value} value={kind.value}>
-                    {kind.label}
+                    {i18n.m.labels.sourceKinds[kind.value]}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -243,9 +236,7 @@ export function AnalyzerForm({ projects, defaults, cost, balance, creditPath, av
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="analyzer-genre">
-              Genre <span className="font-normal text-muted-foreground">(optional)</span>
-            </Label>
+            <Label htmlFor="analyzer-genre">{rich(m.genreLabel, { optional: optionalHint })}</Label>
             <input type="hidden" name="genre" value={genre === NONE ? "" : genre} />
             <Select value={genre} onValueChange={setGenre} disabled={pending || !available}>
               <SelectTrigger
@@ -256,10 +247,10 @@ export function AnalyzerForm({ projects, defaults, cost, balance, creditPath, av
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value={NONE}>Not specified</SelectItem>
+                <SelectItem value={NONE}>{m.genreNone}</SelectItem>
                 {PROJECT_GENRES.map((option) => (
                   <SelectItem key={option.value} value={option.value}>
-                    {option.label}
+                    {i18n.m.labels.genres[option.value]}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -269,9 +260,7 @@ export function AnalyzerForm({ projects, defaults, cost, balance, creditPath, av
         </div>
 
         <div className="space-y-2">
-          <Label htmlFor="analyzer-project">
-            Project <span className="font-normal text-muted-foreground">(optional)</span>
-          </Label>
+          <Label htmlFor="analyzer-project">{rich(m.projectLabel, { optional: optionalHint })}</Label>
           <input type="hidden" name="projectId" value={projectId === NONE ? "" : projectId} />
           <Select value={projectId} onValueChange={setProjectId} disabled={pending || !available}>
             <SelectTrigger
@@ -283,7 +272,7 @@ export function AnalyzerForm({ projects, defaults, cost, balance, creditPath, av
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value={NONE}>No project</SelectItem>
+              <SelectItem value={NONE}>{m.projectNone}</SelectItem>
               {projects.map((project) => (
                 <SelectItem key={project.id} value={project.id}>
                   {project.name}
@@ -293,36 +282,29 @@ export function AnalyzerForm({ projects, defaults, cost, balance, creditPath, av
           </Select>
           <FieldError id="analyzer-project-error" errors={errors.projectId} />
           <p id="analyzer-project-hint" className="text-xs text-muted-foreground">
-            {projects.length > 0 ? (
-              "Keep this analysis with one of your projects."
-            ) : (
-              <>
-                You don&apos;t have any projects yet.{" "}
-                <Link
-                  href="/dashboard/projects/new"
-                  className="font-medium text-foreground underline underline-offset-4"
-                >
-                  Create a project
-                </Link>{" "}
-                to keep analyses together, or analyze without one.
-              </>
-            )}
+            {projects.length > 0
+              ? m.projectHint
+              : rich(m.noProjectsHint, {
+                  link: (text) => (
+                    <Link href="/dashboard/projects/new" className="font-medium text-foreground underline underline-offset-4">
+                      {text}
+                    </Link>
+                  ),
+                })}
           </p>
         </div>
 
         <div className="space-y-2">
-          <Label htmlFor="analyzer-source">Script, transcript or story</Label>
+          <Label htmlFor="analyzer-source">{m.sourceLabel}</Label>
           <p id="analyzer-source-hint" className="text-xs text-muted-foreground">
-            Paste the text of one or more episodes, a transcript, or a synopsis — at least{" "}
-            {numberFormat.format(ANALYZER_LIMITS.sourceMin)} and up to {numberFormat.format(ANALYZER_LIMITS.sourceMax)}{" "}
-            characters. Video links can&apos;t be analyzed.
+            {t(m.sourceHint, { min: number(ANALYZER_LIMITS.sourceMin), max: number(ANALYZER_LIMITS.sourceMax) })}
           </p>
           <Textarea
             id="analyzer-source"
             name="sourceText"
             required
             spellCheck={false}
-            placeholder="Paste your short drama script, transcript, or story here..."
+            placeholder={m.sourcePlaceholder}
             value={sourceText}
             onChange={(event) => setSourceText(event.target.value)}
             className="max-h-[36rem] min-h-64 resize-y leading-relaxed"
@@ -330,7 +312,7 @@ export function AnalyzerForm({ projects, defaults, cost, balance, creditPath, av
             aria-describedby={sourceDescribedBy}
           />
           <FieldError id="analyzer-source-error" errors={errors.sourceText} />
-          <SourceCounter id={counterId} length={length} />
+          <SourceCounter id={counterId} length={length} i18n={i18n} />
         </div>
       </fieldset>
 
@@ -347,11 +329,14 @@ export function AnalyzerForm({ projects, defaults, cost, balance, creditPath, av
         {available && insufficient ? (
           <Alert id="analyzer-blocked-reason" role="status">
             <TriangleAlert />
-            <AlertTitle>Not enough credits</AlertTitle>
+            <AlertTitle>{m.notEnoughTitle}</AlertTitle>
             <AlertDescription>
               <p>
-                An analysis costs {formatCredits(cost)} credits and you have {formatCredits(balance ?? 0)}.{" "}
-                <CreditTopUpHint path={creditPath} />
+                {rich(
+                  m.notEnoughLead,
+                  { hint: () => <CreditTopUpHint path={creditPath} i18n={i18n} /> },
+                  { cost: creditsLabel(cost, i18n), balance: number(balance ?? 0) },
+                )}
               </p>
             </AlertDescription>
           </Alert>
@@ -361,18 +346,23 @@ export function AnalyzerForm({ projects, defaults, cost, balance, creditPath, av
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <Coins className="size-4 shrink-0" aria-hidden="true" />
             <span>
-              Cost: <span className="font-medium text-foreground">{formatCredits(cost)} credits</span>
-              {" · "}
-              {balance === null ? (
-                "Balance unavailable"
-              ) : (
-                <>
-                  You have{" "}
-                  <span className={cn("font-medium text-foreground", insufficient && "text-destructive")}>
-                    {formatCredits(balance)} {balance === 1 ? "credit" : "credits"}
-                  </span>
-                </>
+              {rich(
+                m.cost,
+                { amount: (text) => <span className="font-medium text-foreground">{text}</span> },
+                { amount: creditsLabel(cost, i18n) },
               )}
+              {" · "}
+              {balance === null
+                ? m.balanceUnavailable
+                : rich(
+                    m.balance,
+                    {
+                      amount: (text) => (
+                        <span className={cn("font-medium text-foreground", insufficient && "text-destructive")}>{text}</span>
+                      ),
+                    },
+                    { amount: creditsLabel(balance, i18n) },
+                  )}
             </span>
           </p>
           <Button
@@ -386,28 +376,33 @@ export function AnalyzerForm({ projects, defaults, cost, balance, creditPath, av
             {pending ? (
               <>
                 <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                Analyzing…
+                {m.analyzing}
               </>
             ) : (
-              `Analyze drama · ${formatCredits(cost)} credits`
+              t(m.submit, { cost: creditsLabel(cost, i18n) })
             )}
           </Button>
         </div>
 
         <div role="status" aria-live="polite">
           {pending ? (
-            <p className="text-sm font-medium">
-              Analyzing — this usually takes under a minute. Don&apos;t close this tab.
-            </p>
+            <p className="text-sm font-medium">{m.pendingStatus}</p>
           ) : null}
         </div>
-        {pending ? <PendingDetails /> : null}
+        {pending ? <PendingDetails i18n={i18n} /> : null}
       </div>
     </form>
   );
 }
 
-function SourceCounter({ id, length }: { id: string; length: number }) {
+/** The "(optional)" after a field's label. */
+function optionalHint(text: string) {
+  return <span className="font-normal text-muted-foreground">{text}</span>;
+}
+
+function SourceCounter({ id, length, i18n }: { id: string; length: number; i18n: AppI18n }) {
+  const m = i18n.m.analyzer.form;
+  const number = (value: number) => formatNumber(value, i18n.locale);
   const { sourceMin, sourceMax } = ANALYZER_LIMITS;
   const over = length > sourceMax;
   const short = length < sourceMin;
@@ -417,26 +412,22 @@ function SourceCounter({ id, length }: { id: string; length: number }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs">
       <p id={id} className={cn("tabular-nums", over ? "font-medium text-destructive" : "text-muted-foreground")}>
-        {numberFormat.format(length)} / {numberFormat.format(sourceMax)} characters
         {over
-          ? ` · ${numberFormat.format(length - sourceMax)} over the limit`
+          ? t(m.counterOver, { length: number(length), max: number(sourceMax), over: number(length - sourceMax) })
           : short && length > 0
-            ? ` · ${numberFormat.format(sourceMin - length)} more needed`
-            : null}
+            ? t(m.counterShort, { length: number(length), max: number(sourceMax), needed: number(sourceMin - length) })
+            : t(m.counter, { length: number(length), max: number(sourceMax) })}
       </p>
       <p className="sr-only" aria-live="polite">
-        {bucket === "over"
-          ? "The text is over the character limit."
-          : bucket === "ok"
-            ? "The text is long enough to analyze."
-            : ""}
+        {bucket === "over" ? m.overLimit : bucket === "ok" ? m.longEnough : ""}
       </p>
     </div>
   );
 }
 
 /** Shown while the request runs. A list of what the analysis covers — not progress. */
-function PendingDetails() {
+function PendingDetails({ i18n }: { i18n: AppI18n }) {
+  const m = i18n.m.analyzer.form;
   const [seconds, setSeconds] = useState(0);
 
   useEffect(() => {
@@ -458,14 +449,14 @@ function PendingDetails() {
   return (
     <div className="rounded-lg border bg-muted/40 p-4 text-sm">
       <div className="flex items-center justify-between gap-4">
-        <p className="font-medium">What the analysis looks at</p>
+        <p className="font-medium">{m.looksAtTitle}</p>
         <p className="text-xs text-muted-foreground tabular-nums" aria-hidden="true">
-          Elapsed {elapsed}
+          {t(m.elapsed, { time: elapsed })}
         </p>
       </div>
       <ul className="mt-2 list-disc space-y-1 pl-5 text-muted-foreground">
         {LOOKS_AT.map((item) => (
-          <li key={item}>{item}</li>
+          <li key={item}>{m.looksAt[item]}</li>
         ))}
       </ul>
     </div>

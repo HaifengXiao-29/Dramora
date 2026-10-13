@@ -60,7 +60,7 @@ vi.mock("@/components/ui/dropdown-menu", () => {
 import HomePage, { generateMetadata as homeMetadata } from "@/app/(site)/(shell)/page";
 import ToolPage, { generateMetadata as toolMetadata } from "@/app/(site)/(shell)/tools/[slug]/page";
 import ToolsPage, { generateMetadata as toolsMetadata } from "@/app/(site)/(shell)/tools/page";
-import SettingsPage, { metadata as settingsMetadata } from "@/app/(app)/dashboard/settings/page";
+import SettingsPage, * as settingsModule from "@/app/(app)/dashboard/settings/page";
 import RootError from "@/app/(site)/error";
 import { NotFoundContent, metadata as notFoundMetadata } from "@/app/(site)/not-found";
 import robots from "@/app/robots";
@@ -149,6 +149,12 @@ function golden(name: string, actual: string) {
   checkGolden(`en/${name}`, actual);
 }
 
+/** The settings page's metadata: static until phase 2 made it per language (generateMetadata); the English is the same. */
+async function settingsMetadata(): Promise<unknown> {
+  const page = settingsModule as { metadata?: unknown; generateMetadata?: () => Promise<unknown> };
+  return page.generateMetadata ? await page.generateMetadata() : page.metadata;
+}
+
 const html = (element: ReactElement) => normalizeHtml(renderToStaticMarkup(element));
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
@@ -188,7 +194,7 @@ describe("English renders are unchanged by the i18n migration", () => {
       home: await homeMetadata({} as never, parent),
       tools: await toolsMetadata({} as never, parent),
       notFound: notFoundMetadata,
-      settings: settingsMetadata,
+      settings: await settingsMetadata(),
     };
     for (const tool of PUBLISHED_TOOLS) {
       pages[`tool:${tool.slug}`] = await toolMetadata({ params: Promise.resolve({ slug: tool.slug }) } as never, parent);

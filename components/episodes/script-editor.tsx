@@ -23,6 +23,8 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { EPISODE_LIMITS } from "@/lib/config/episodes";
 import { saveEpisodeEditAction, type SaveEpisodeEditState } from "@/lib/episodes/actions";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { formatNumber, t } from "@/lib/i18n/format";
 import { cn } from "@/lib/utils";
 
 /**
@@ -38,12 +40,7 @@ import { cn } from "@/lib/utils";
  * duplicate version.
  */
 
-const CONNECTION_ERROR =
-  "We couldn't confirm the save — the connection may have dropped. Check the version history, or save again: retrying won't create a duplicate version.";
-const FALLBACK_ERROR = "Your edit couldn't be saved. Please try again.";
-const DISCARD_PROMPT = "Discard your unsaved changes to the script?";
 const initialState: SaveEpisodeEditState = { status: "idle" };
-const numberFormat = new Intl.NumberFormat("en-US");
 
 type ScriptEditorProps = {
   storyId: string;
@@ -57,6 +54,9 @@ type ScriptEditorProps = {
 
 export function ScriptEditor({ storyId, episodeNumber, baseVersionId, initialText, onClose }: ScriptEditorProps) {
   const router = useRouter();
+  const i18n = useAppI18n();
+  const copy = i18n.m.episodes.editor;
+  const number = (value: number) => formatNumber(value, i18n.locale);
   const id = useId();
   // Fixed for this editing session, even if the page refreshes underneath.
   const [base] = useState({ versionId: baseVersionId, text: initialText });
@@ -79,13 +79,13 @@ export function ScriptEditor({ storyId, episodeNumber, baseVersionId, initialTex
       } catch {
         // The request may or may not have reached the server: keep the id so a retry replays it.
         router.refresh();
-        return { status: "error", message: CONNECTION_ERROR };
+        return { status: "error", message: copy.connectionError };
       }
 
       // The server answered: the next save is a new request.
       attempt.current = null;
       if (result.status === "success") {
-        toast.success(result.message ?? "Saved as a new version.");
+        toast.success(result.message ?? copy.saved);
         onClose();
       }
       router.refresh();
@@ -100,9 +100,9 @@ export function ScriptEditor({ storyId, episodeNumber, baseVersionId, initialTex
   const dirty = text !== base.text;
   const saveDisabled = pending || !dirty || over || empty;
   const scriptErrors = state.status === "error" ? state.fieldErrors?.scriptText : undefined;
-  const formError = state.status === "error" && !scriptErrors?.length ? (state.message ?? FALLBACK_ERROR) : null;
+  const formError = state.status === "error" && !scriptErrors?.length ? (state.message ?? copy.fallbackError) : null;
 
-  useUnsavedChangesGuard(dirty && !pending, DISCARD_PROMPT);
+  useUnsavedChangesGuard(dirty && !pending, copy.discardPrompt);
 
   // The editor opens on request: start in the text.
   useEffect(() => {
@@ -120,12 +120,12 @@ export function ScriptEditor({ storyId, episodeNumber, baseVersionId, initialTex
   }
 
   const hint = over
-    ? `${numberFormat.format(length - EPISODE_LIMITS.scriptTextMax)} characters over the limit`
+    ? t(copy.overLimit, { count: number(length - EPISODE_LIMITS.scriptTextMax) })
     : empty
-      ? "The script can't be empty."
+      ? copy.empty
       : !dirty
-        ? "No changes yet."
-        : "Unsaved changes.";
+        ? copy.noChanges
+        : copy.unsaved;
 
   return (
     <form
@@ -143,10 +143,9 @@ export function ScriptEditor({ storyId, episodeNumber, baseVersionId, initialTex
       <input type="hidden" name="baseVersionId" value={base.versionId} />
 
       <div className="space-y-2">
-        <Label htmlFor={`${id}-script`}>Screenplay text</Label>
+        <Label htmlFor={`${id}-script`}>{copy.label}</Label>
         <p id={`${id}-hint`} className="text-xs text-muted-foreground">
-          Saving creates a new version — free, and the current one stays in the version history. The production
-          breakdown isn&apos;t changed by text edits.
+          {copy.hint}
         </p>
         <Textarea
           ref={textareaRef}
@@ -172,13 +171,13 @@ export function ScriptEditor({ storyId, episodeNumber, baseVersionId, initialTex
         <FieldError id={`${id}-error`} errors={scriptErrors} />
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs">
           <p id={`${id}-count`} className={cn("tabular-nums", over ? "font-medium text-destructive" : "text-muted-foreground")}>
-            {numberFormat.format(length)} / {numberFormat.format(EPISODE_LIMITS.scriptTextMax)} characters
+            {t(copy.count, { count: number(length), max: number(EPISODE_LIMITS.scriptTextMax) })}
           </p>
           <p className={cn(over || empty ? "font-medium text-destructive" : "text-muted-foreground")}>{hint}</p>
         </div>
         {/* Announced only when the text crosses the limit, not on every keystroke. */}
         <p className="sr-only" aria-live="polite">
-          {over ? "The script is over the character limit." : ""}
+          {over ? copy.overLimitAnnouncement : ""}
         </p>
       </div>
 
@@ -193,7 +192,7 @@ export function ScriptEditor({ storyId, episodeNumber, baseVersionId, initialTex
 
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         <Button type="button" variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5" onClick={cancel} disabled={pending}>
-          Cancel
+          {copy.cancel}
         </Button>
         <Button
           type="submit"
@@ -207,25 +206,23 @@ export function ScriptEditor({ storyId, episodeNumber, baseVersionId, initialTex
           ) : (
             <Save aria-hidden="true" />
           )}
-          {pending ? "Saving…" : "Save as new version"}
+          {pending ? copy.saving : copy.save}
         </Button>
       </div>
       <p className="sr-only" role="status">
-        {pending ? "Saving your edit…" : ""}
+        {pending ? copy.savingAnnouncement : ""}
       </p>
 
       <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Discard your changes?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Your edits to the script haven&apos;t been saved. The current version stays as it is.
-            </AlertDialogDescription>
+            <AlertDialogTitle>{copy.discard.title}</AlertDialogTitle>
+            <AlertDialogDescription>{copy.discard.description}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel className="h-11 px-4 lg:h-8 lg:px-2.5">Keep editing</AlertDialogCancel>
+            <AlertDialogCancel className="h-11 px-4 lg:h-8 lg:px-2.5">{copy.discard.keep}</AlertDialogCancel>
             <AlertDialogAction variant="destructive" className="h-11 px-4 lg:h-8 lg:px-2.5" onClick={onClose}>
-              Discard changes
+              {copy.discard.confirm}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -236,7 +233,8 @@ export function ScriptEditor({ storyId, episodeNumber, baseVersionId, initialTex
 
 /**
  * Warns before unsaved changes are lost: leaving or reloading the page
- * (browser prompt) and following a link inside the app (confirmation).
+ * (browser prompt) and following a link inside the app (confirmation,
+ * `message` in the page's language).
  */
 function useUnsavedChangesGuard(active: boolean, message: string) {
   useEffect(() => {

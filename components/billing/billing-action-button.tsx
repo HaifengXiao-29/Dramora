@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import type { BillingActionState } from "@/lib/billing/actions";
+import { useAppI18n } from "@/lib/i18n/app-client";
 
 type BillingActionButtonProps = {
   /** A billing server action; it either redirects to Stripe or returns a message. */
@@ -13,6 +14,7 @@ type BillingActionButtonProps = {
   /** Hidden form fields, e.g. { plan: "pro" } or { intent: "cancel" }. */
   fields: Record<string, string>;
   children: React.ReactNode;
+  /** Shown while the action runs; "Redirecting…" (in the page's language) by default. */
   pendingLabel?: string;
   variant?: React.ComponentProps<typeof Button>["variant"];
   className?: string;
@@ -25,10 +27,11 @@ export function BillingActionButton({
   action,
   fields,
   children,
-  pendingLabel = "Redirecting…",
+  pendingLabel,
   variant = "default",
   className,
 }: BillingActionButtonProps) {
+  const i18n = useAppI18n();
   const [state, formAction, pending] = useActionState(action, initialState);
 
   useEffect(() => {
@@ -43,7 +46,7 @@ export function BillingActionButton({
       ))}
       <Button type="submit" variant={variant} className="w-full" disabled={pending} aria-disabled={pending}>
         {pending ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
-        {pending ? pendingLabel : children}
+        {pending ? (pendingLabel ?? i18n.m.billing.redirecting) : children}
       </Button>
     </form>
   );

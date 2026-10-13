@@ -9,16 +9,20 @@ import { StatCard } from "@/components/dashboard/stat-card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireUser } from "@/lib/auth/session";
-import { formatCredits, formatPlanAllowance } from "@/lib/config/credits";
-import { getPlan } from "@/lib/config/plans";
+import { planAllowance, planName } from "@/lib/billing/display";
 import { getBillingState } from "@/lib/db/billing";
 import { CREDIT_ERROR_MESSAGES } from "@/lib/credits/errors";
 import { getCreditSummary, listCreditTransactions } from "@/lib/db/credits";
+import { formatNumber, t } from "@/lib/i18n/format";
+import { getAppI18n } from "@/lib/i18n/messages";
+import { getRequestLocale } from "@/lib/i18n/request";
+import { rich } from "@/lib/i18n/rich";
 import { logger } from "@/lib/logger";
 
-export const metadata: Metadata = {
-  title: "Credits",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { m } = getAppI18n(await getRequestLocale());
+  return { title: m.credits.page.title };
+}
 
 async function loadFirstPage() {
   try {
@@ -29,8 +33,13 @@ async function loadFirstPage() {
   }
 }
 
+const LINK = "font-medium text-foreground underline-offset-4 hover:underline";
+
 export default async function CreditsPage() {
   await requireUser();
+  const locale = await getRequestLocale();
+  const i18n = getAppI18n(locale);
+  const m = i18n.m.credits.page;
   // Summary first: it initializes credits for brand-new users, so the history
   // below already includes the welcome grant.
   const summary = await getCreditSummary();
@@ -39,42 +48,48 @@ export default async function CreditsPage() {
     getBillingState(),
   ]);
   const planAvailable = available && !unknownPlan;
-  const plan = getPlan(effectivePlanId);
+  const viewPlans = (text: string) => (
+    <Link href="/dashboard/billing" className={LINK}>
+      {text}
+    </Link>
+  );
 
   return (
     <div className="space-y-8">
-      <PageHeader title="Credits" description="Your balance and every change to it." />
+      <PageHeader title={m.title} description={m.description} />
 
       {summary.status === "unavailable" ? (
         <Alert variant="destructive">
           <TriangleAlert />
-          <AlertTitle>Credits unavailable</AlertTitle>
+          <AlertTitle>{m.unavailableTitle}</AlertTitle>
+          {/* The server's message (lib/credits/errors.ts) — translated with the other server messages. */}
           <AlertDescription>{CREDIT_ERROR_MESSAGES.CREDITS_UNAVAILABLE}</AlertDescription>
         </Alert>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2">
           <StatCard
-            label="Current balance"
+            label={m.balance}
             value={
               <>
-                {formatCredits(summary.balance)}{" "}
-                <span className="text-sm font-normal text-muted-foreground">available</span>
+                {formatNumber(summary.balance, locale)}{" "}
+                <span className="text-sm font-normal text-muted-foreground">{m.available}</span>
               </>
             }
             icon={Coins}
-            footer={`${creditCostsSentence()} Failed runs are refunded automatically.`}
+            footer={t(m.balanceFooter, { costs: creditCostsSentence(i18n) })}
           />
           <StatCard
-            label="Total received"
-            value={formatCredits(summary.lifetimeCredits)}
+            label={m.received}
+            value={formatNumber(summary.lifetimeCredits, locale)}
             icon={Gift}
             footer={
-              <>
-                {planAvailable ? <>{plan.name} plan: {formatPlanAllowance(effectivePlanId)}. </> : null}
-                <Link href="/dashboard/billing" className="font-medium text-foreground underline-offset-4 hover:underline">
-                  View plans
-                </Link>
-              </>
+              planAvailable
+                ? rich(
+                    m.planAllowance,
+                    { link: viewPlans },
+                    { plan: planName(effectivePlanId, i18n), allowance: planAllowance(effectivePlanId, i18n) },
+                  )
+                : viewPlans(m.viewPlans)
             }
           />
         </div>
@@ -83,16 +98,16 @@ export default async function CreditsPage() {
       <Card className="shadow-xs">
         <CardHeader>
           <CardTitle>
-            <h2>History</h2>
+            <h2>{m.historyTitle}</h2>
           </CardTitle>
-          <CardDescription>Every credit added or used, newest first.</CardDescription>
+          <CardDescription>{m.historyDescription}</CardDescription>
         </CardHeader>
         <CardContent>
           {firstPage ? (
             <CreditHistory initialPage={firstPage} />
           ) : (
             <p className="text-sm text-muted-foreground" role="alert">
-              We couldn&apos;t load your credit history. Please refresh to try again.
+              {m.historyFailed}
             </p>
           )}
         </CardContent>

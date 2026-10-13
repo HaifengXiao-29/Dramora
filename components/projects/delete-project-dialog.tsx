@@ -17,6 +17,8 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { t } from "@/lib/i18n/format";
 import type { ProjectFormState } from "@/lib/projects/actions";
 
 type DeleteProjectDialogProps = {
@@ -30,9 +32,12 @@ type DeleteProjectDialogProps = {
 const initialState: ProjectFormState = { status: "idle" };
 
 export function DeleteProjectDialog({ action, projectName, variant = "button" }: DeleteProjectDialogProps) {
+  const i18n = useAppI18n();
+  const m = i18n.m.projects.deleteDialog;
+
   async function submit() {
     const result = await action();
-    if (result.status === "error") toast.error(result.message ?? "Could not delete the project.");
+    if (result.status === "error") toast.error(result.message ?? m.failed);
     return result;
   }
 
@@ -46,34 +51,34 @@ export function DeleteProjectDialog({ action, projectName, variant = "button" }:
             variant="ghost"
             size="icon-sm"
             className="text-muted-foreground hover:text-destructive"
-            aria-label={`Delete ${projectName}`}
+            aria-label={t(m.triggerLabel, { name: projectName })}
           >
             <Trash2 />
           </Button>
         ) : (
           <Button variant="destructive">
             <Trash2 aria-hidden="true" />
-            Delete
+            {m.trigger}
           </Button>
         )}
       </AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Delete this project?</AlertDialogTitle>
-          <AlertDialogDescription>{deleteProjectDescription(projectName)}</AlertDialogDescription>
+          <AlertDialogTitle>{m.title}</AlertDialogTitle>
+          <AlertDialogDescription>{deleteProjectDescription(projectName, i18n)}</AlertDialogDescription>
         </AlertDialogHeader>
         <FormMessage state={state} />
         {/* A plain submit button (not AlertDialogAction) keeps the dialog
             mounted until the action finishes, so errors can be shown. */}
         <form action={formAction}>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={pending}>{m.cancel}</AlertDialogCancel>
             <SubmitButton
               pending={pending}
-              pendingLabel="Deleting…"
+              pendingLabel={m.pending}
               className="bg-destructive text-white hover:bg-destructive/90"
             >
-              Delete project
+              {m.submit}
             </SubmitButton>
           </AlertDialogFooter>
         </form>

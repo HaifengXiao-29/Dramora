@@ -6,6 +6,8 @@ import { useEffect, useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { t } from "@/lib/i18n/format";
 
 /**
  * Shown while a script change of this episode is still running (e.g. the user
@@ -22,8 +24,10 @@ const FAST_ATTEMPTS = 36; // ~3 minutes
 const SLOW_INTERVAL_MS = 15_000;
 const MAX_ATTEMPTS = 52; // ~7 minutes in total, past the point where a stuck change is settled
 
+/** `label`: what is happening, in the page's language (episodeWorkingLabel). */
 export function EpisodeProcessing({ label }: { label: string }) {
   const router = useRouter();
+  const copy = useAppI18n().m.episodes.processing;
   const [exhausted, setExhausted] = useState(false);
   const [checking, startTransition] = useTransition();
 
@@ -68,13 +72,9 @@ export function EpisodeProcessing({ label }: { label: string }) {
           )}
         </div>
         <CardTitle>
-          <h2 className="text-lg font-semibold">{exhausted ? "This is taking longer than usual" : `${label}…`}</h2>
+          <h2 className="text-lg font-semibold">{exhausted ? copy.slowHeading : t(copy.heading, { label })}</h2>
         </CardTitle>
-        <CardDescription>
-          {exhausted
-            ? "If the change doesn't finish, it's marked as failed and your credits are refunded automatically. You won't be charged twice."
-            : "This usually takes a minute or two. This page updates on its own — you can also leave and come back. Other changes to this episode's script are paused until it finishes."}
-        </CardDescription>
+        <CardDescription>{exhausted ? copy.slowDescription : copy.description}</CardDescription>
       </CardHeader>
       {exhausted ? (
         <CardContent>
@@ -84,7 +84,7 @@ export function EpisodeProcessing({ label }: { label: string }) {
             ) : (
               <RefreshCw aria-hidden="true" />
             )}
-            {checking ? "Checking…" : "Check again"}
+            {checking ? copy.checking : copy.checkAgain}
           </Button>
         </CardContent>
       ) : null}

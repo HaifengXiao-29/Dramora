@@ -25,6 +25,14 @@ type TransactionRow = Pick<
   "id" | "seq" | "amount" | "balance_after" | "type" | "description" | "created_at"
 >;
 
+/**
+ * A ledger row as its owner sees it. The stored `description` stays as it is
+ * (data). `label` and `createdAtLabel` are the English copy; the history
+ * (components/credits/credit-history.tsx) shows them in English and, in other
+ * languages, formats `createdAt` (ISO, UTC) and labels the entry from `type`
+ * and `description` itself (components/credits/entry-labels.ts) — the
+ * ledger's metadata never leaves the server.
+ */
 export function toCreditTransaction(row: TransactionRow): CreditTransaction {
   const type = isCreditTransactionType(row.type) ? row.type : "adjustment";
   return {

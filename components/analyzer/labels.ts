@@ -1,47 +1,42 @@
 import type { COMMERCIAL_ELEMENTS, EMOTIONS } from "@/lib/ai/schemas/drama-analysis";
-import { formatCredits } from "@/lib/config/credits";
 import type { AnalysisStatus, AnalysisSummary } from "@/lib/db/analyses";
+import { EN_APP, creditsLabel, type AppI18n } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
 
 /**
  * Display labels for the Drama Analyzer (client-safe). The values themselves
- * come from the analysis schema; this file only names them for people.
+ * come from the analysis schema; this file only names them for people, in the
+ * page's language (lib/i18n/messages/<locale>/app/analyzer.ts). The exported
+ * constants are the English names (tests and older imports read them); the
+ * screen uses the getters.
  */
 
-export const STATUS_LABELS: Record<AnalysisStatus, string> = {
-  processing: "Analyzing",
-  completed: "Completed",
-  failed: "Failed",
-};
+type CommercialElement = (typeof COMMERCIAL_ELEMENTS)[number];
+type Emotion = (typeof EMOTIONS)[number];
 
-export const COMMERCIAL_ELEMENT_LABELS: Record<(typeof COMMERCIAL_ELEMENTS)[number], string> = {
-  high_concept: "High-concept premise",
-  emotional_trigger: "Emotional trigger",
-  wish_fulfillment: "Wish fulfillment",
-  revenge: "Revenge / payback",
-  romance_tension: "Romance tension",
-  status_reversal: "Status reversal",
-  secret: "Secrets",
-  misunderstanding: "Misunderstanding",
-  family_conflict: "Family conflict",
-  cliffhanger_potential: "Cliffhanger potential",
-};
+/** An analysis's status, e.g. "Analyzing". */
+export function statusLabels(i18n: AppI18n = EN_APP): Record<AnalysisStatus, string> {
+  return i18n.m.analyzer.statuses;
+}
 
-export const EMOTION_LABELS: Record<(typeof EMOTIONS)[number], string> = {
-  curiosity: "Curiosity",
-  surprise: "Surprise",
-  anger: "Anger",
-  sympathy: "Sympathy",
-  anticipation: "Anticipation",
-  satisfaction: "Satisfaction",
-  tension: "Tension",
-  fear: "Fear",
-  joy: "Joy",
-  sadness: "Sadness",
-  relief: "Relief",
-};
+/** The commercial elements an analysis can name. */
+export function commercialElementLabels(i18n: AppI18n = EN_APP): Record<CommercialElement, string> {
+  return i18n.m.analyzer.commercialElements;
+}
+
+/** The emotions an analysis can name. */
+export function emotionLabels(i18n: AppI18n = EN_APP): Record<Emotion, string> {
+  return i18n.m.analyzer.emotions;
+}
+
+export const STATUS_LABELS: Record<AnalysisStatus, string> = { ...statusLabels(EN_APP) };
+
+export const COMMERCIAL_ELEMENT_LABELS: Record<CommercialElement, string> = { ...commercialElementLabels(EN_APP) };
+
+export const EMOTION_LABELS: Record<Emotion, string> = { ...emotionLabels(EN_APP) };
 
 /** Decorative dot color per emotion (the label always carries the meaning). */
-export const EMOTION_DOT_CLASSES: Record<(typeof EMOTIONS)[number], string> = {
+export const EMOTION_DOT_CLASSES: Record<Emotion, string> = {
   curiosity: "bg-sky-500",
   surprise: "bg-violet-500",
   anger: "bg-red-500",
@@ -55,9 +50,11 @@ export const EMOTION_DOT_CLASSES: Record<(typeof EMOTIONS)[number], string> = {
   relief: "bg-teal-500",
 };
 
-export function creditsLabel(amount: number): string {
-  return `${formatCredits(amount)} ${amount === 1 ? "credit" : "credits"}`;
-}
+/**
+ * "1 credit", "10 credits" — lib/i18n/app.ts's, re-exported for the modules
+ * that still import it from here (stories, episodes, media).
+ */
+export { creditsLabel };
 
 export type CreditOutcome = {
   /** Short visible text, e.g. "10 credits" or "Not charged". */
@@ -73,27 +70,17 @@ export type CreditOutcome = {
  */
 export function creditOutcome(
   analysis: Pick<AnalysisSummary, "status" | "creditsCharged" | "creditsRefunded">,
+  i18n: AppI18n = EN_APP,
 ): CreditOutcome {
-  const amount = creditsLabel(analysis.creditsCharged);
+  const m = i18n.m.analyzer.creditOutcome;
+  const amount = creditsLabel(analysis.creditsCharged, i18n);
   if (analysis.status === "failed") {
     return analysis.creditsRefunded
-      ? {
-          label: "Not charged",
-          description: "You weren't charged for this analysis — any credits taken were refunded.",
-          tone: "muted",
-        }
-      : {
-          label: "Refund pending",
-          description: `A refund of ${amount} for this analysis is pending and is retried automatically.`,
-          tone: "warning",
-        };
+      ? { label: m.notChargedLabel, description: m.notChargedDescription, tone: "muted" }
+      : { label: m.refundPendingLabel, description: t(m.refundPendingDescription, { amount }), tone: "warning" };
   }
   if (analysis.status === "processing") {
-    return {
-      label: amount,
-      description: `${amount} charged. They're refunded automatically if the analysis doesn't finish.`,
-      tone: "default",
-    };
+    return { label: amount, description: t(m.processingDescription, { amount }), tone: "default" };
   }
-  return { label: amount, description: `${amount} charged.`, tone: "default" };
+  return { label: amount, description: t(m.chargedDescription, { amount }), tone: "default" };
 }

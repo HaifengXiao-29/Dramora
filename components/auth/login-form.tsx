@@ -12,12 +12,15 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { login, type AuthFormState } from "@/lib/auth/actions";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { rich } from "@/lib/i18n/rich";
 
 const initialState: AuthFormState = { status: "idle" };
 
 export function LoginForm({ next }: { next?: string }) {
   const [state, formAction, pending] = useActionState(login, initialState);
   const errors = state.fieldErrors ?? {};
+  const { account: m } = useAppI18n().m;
 
   return (
     <form action={formAction} className="space-y-4" noValidate>
@@ -25,7 +28,7 @@ export function LoginForm({ next }: { next?: string }) {
       <FormMessage state={state} />
 
       <div className="space-y-2">
-        <Label htmlFor="email">Email</Label>
+        <Label htmlFor="email">{m.fields.email}</Label>
         <Input
           id="email"
           name="email"
@@ -40,7 +43,7 @@ export function LoginForm({ next }: { next?: string }) {
       </div>
 
       <div className="space-y-2">
-        <Label htmlFor="password">Password</Label>
+        <Label htmlFor="password">{m.fields.password}</Label>
         <Input
           id="password"
           name="password"
@@ -55,25 +58,29 @@ export function LoginForm({ next }: { next?: string }) {
             href="/forgot-password"
             className="rounded-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
           >
-            Forgot password?
+            {m.login.forgotPassword}
           </Link>
         </p>
       </div>
 
-      <SubmitButton pending={pending} pendingLabel="Signing in…" className="w-full">
-        Sign in
+      <SubmitButton pending={pending} pendingLabel={m.login.submitting} className="w-full">
+        {m.signIn}
       </SubmitButton>
     </form>
   );
 }
 
 export function LoginFooter() {
+  const { account: m } = useAppI18n().m;
   return (
     <p>
-      Don&apos;t have an account?{" "}
-      <Link href="/signup" className="font-medium text-foreground underline-offset-4 hover:underline">
-        Sign up
-      </Link>
+      {rich(m.login.footer, {
+        link: (text) => (
+          <Link href="/signup" className="font-medium text-foreground underline-offset-4 hover:underline">
+            {text}
+          </Link>
+        ),
+      })}
     </p>
   );
 }

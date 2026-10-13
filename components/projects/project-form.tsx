@@ -18,6 +18,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { rich } from "@/lib/i18n/rich";
 import type { ProjectFormState } from "@/lib/projects/actions";
 import {
   PROJECT_GENRES,
@@ -45,6 +47,9 @@ type ProjectFormProps = {
 const EMPTY: ProjectFormDefaults = { name: "", description: "", genre: "", status: "draft" };
 const initialState: ProjectFormState = { status: "idle" };
 
+/** "(optional)" after a field's label. */
+const OPTIONAL = { optional: (text: string) => <span className="font-normal text-muted-foreground">{text}</span> };
+
 export function ProjectForm({
   action,
   defaults = EMPTY,
@@ -54,6 +59,8 @@ export function ProjectForm({
   footer,
 }: ProjectFormProps) {
   const [state, formAction, pending] = useActionState(action, initialState);
+  const { m } = useAppI18n();
+  const copy = m.projects.form;
   // Selects are controlled so their values survive React's post-submit reset.
   const [genre, setGenre] = useState(defaults.genre);
   const [status, setStatus] = useState(defaults.status);
@@ -65,13 +72,13 @@ export function ProjectForm({
       <FormMessage state={state} />
 
       <div className="space-y-2">
-        <Label htmlFor="project-name">Name</Label>
+        <Label htmlFor="project-name">{copy.name}</Label>
         <Input
           id="project-name"
           name="name"
           required
           maxLength={PROJECT_LIMITS.nameMax}
-          placeholder="e.g. The Forged Wedding"
+          placeholder={copy.namePlaceholder}
           defaultValue={values.name}
           {...fieldA11y("project-name", errors.name)}
         />
@@ -79,15 +86,13 @@ export function ProjectForm({
       </div>
 
       <div className="space-y-2">
-        <Label htmlFor="project-description">
-          Description <span className="font-normal text-muted-foreground">(optional)</span>
-        </Label>
+        <Label htmlFor="project-description">{rich(copy.description, OPTIONAL)}</Label>
         <Textarea
           id="project-description"
           name="description"
           rows={4}
           maxLength={PROJECT_LIMITS.descriptionMax}
-          placeholder="What is this drama about?"
+          placeholder={copy.descriptionPlaceholder}
           defaultValue={values.description}
           {...fieldA11y("project-description", errors.description)}
         />
@@ -96,9 +101,7 @@ export function ProjectForm({
 
       <div className={showStatus ? "grid gap-5 sm:grid-cols-2" : undefined}>
         <div className="space-y-2">
-          <Label htmlFor="project-genre">
-            Genre <span className="font-normal text-muted-foreground">(optional)</span>
-          </Label>
+          <Label htmlFor="project-genre">{rich(copy.genre, OPTIONAL)}</Label>
           <input type="hidden" name="genre" value={genre} />
           <Select value={genre} onValueChange={setGenre}>
             <SelectTrigger
@@ -106,12 +109,12 @@ export function ProjectForm({
               className="w-full"
               {...fieldA11y("project-genre", errors.genre)}
             >
-              <SelectValue placeholder="Select a genre" />
+              <SelectValue placeholder={copy.genrePlaceholder} />
             </SelectTrigger>
             <SelectContent>
               {PROJECT_GENRES.map((option) => (
                 <SelectItem key={option.value} value={option.value}>
-                  {option.label}
+                  {m.labels.genres[option.value]}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -121,7 +124,7 @@ export function ProjectForm({
 
         {showStatus ? (
           <div className="space-y-2">
-            <Label htmlFor="project-status">Status</Label>
+            <Label htmlFor="project-status">{copy.status}</Label>
             <input type="hidden" name="status" value={status} />
             <Select value={status} onValueChange={setStatus}>
               <SelectTrigger
@@ -134,7 +137,7 @@ export function ProjectForm({
               <SelectContent>
                 {PROJECT_STATUSES.map((option) => (
                   <SelectItem key={option.value} value={option.value}>
-                    {option.label}
+                    {m.labels.projectStatuses[option.value]}
                   </SelectItem>
                 ))}
               </SelectContent>

@@ -8,8 +8,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { Project } from "@/lib/db/projects";
 import { formatRelativeDate } from "@/lib/format";
+import { EN_APP, genreDisplay, type AppI18n } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
+import { rich } from "@/lib/i18n/rich";
 import { deleteProjectAction, updateProjectAction } from "@/lib/projects/actions";
-import { genreLabel } from "@/lib/projects/constants";
 
 export function projectFormDefaults(project: Project) {
   return {
@@ -20,8 +22,10 @@ export function projectFormDefaults(project: Project) {
   };
 }
 
-export function ProjectCard({ project }: { project: Project }) {
-  const genre = genreLabel(project.genre);
+/** A project in the Projects grid; `i18n` is the page's language (English by default). */
+export function ProjectCard({ project, i18n = EN_APP }: { project: Project; i18n?: AppI18n }) {
+  const m = i18n.m.projects.card;
+  const genre = genreDisplay(project.genre, i18n);
   const href = `/dashboard/projects/${project.id}`;
 
   return (
@@ -36,24 +40,27 @@ export function ProjectCard({ project }: { project: Project }) {
               {project.name}
             </Link>
           </h2>
-          <ProjectStatusBadge status={project.status} />
+          <ProjectStatusBadge status={project.status} i18n={i18n} />
         </div>
         <p className="mt-2 line-clamp-2 flex-1 text-sm text-muted-foreground">
-          {project.description || "No description yet."}
+          {project.description || m.noDescription}
         </p>
         <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          {genre ? <Badge variant="outline">{genre}</Badge> : <span>No genre</span>}
+          {genre ? <Badge variant="outline">{genre}</Badge> : <span>{m.noGenre}</span>}
           <span>
-            Updated{" "}
-            <time dateTime={project.updatedAt}>{formatRelativeDate(project.updatedAt)}</time>
+            {rich(
+              m.updated,
+              { time: (date) => <time dateTime={project.updatedAt}>{date}</time> },
+              { date: formatRelativeDate(project.updatedAt, undefined, i18n) },
+            )}
           </span>
         </div>
       </div>
 
       <div className="flex items-center justify-between gap-2 border-t px-3 py-2">
         <Button asChild variant="ghost" size="sm">
-          <Link href={href} aria-label={`Open ${project.name}`}>
-            Open
+          <Link href={href} aria-label={t(m.openLabel, { name: project.name })}>
+            {m.open}
             <ArrowRight aria-hidden="true" />
           </Link>
         </Button>

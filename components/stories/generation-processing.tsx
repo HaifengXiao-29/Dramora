@@ -6,6 +6,8 @@ import { useEffect, useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { t } from "@/lib/i18n/format";
 
 /**
  * Shown while a generation of this story is still running (e.g. the user
@@ -22,6 +24,7 @@ const SLOW_INTERVAL_MS = 15_000;
 const MAX_ATTEMPTS = 52; // ~7.5 minutes in total, past the point where a stuck generation is settled
 
 export function GenerationProcessing({ label }: { label: string }) {
+  const m = useAppI18n().m.stories.processing;
   const router = useRouter();
   const [exhausted, setExhausted] = useState(false);
   const [checking, startTransition] = useTransition();
@@ -67,12 +70,10 @@ export function GenerationProcessing({ label }: { label: string }) {
           )}
         </div>
         <CardTitle>
-          <h2 className="text-lg font-semibold">{exhausted ? "This is taking longer than usual" : `${label}…`}</h2>
+          <h2 className="text-lg font-semibold">{exhausted ? m.slowTitle : t(m.title, { label })}</h2>
         </CardTitle>
         <CardDescription>
-          {exhausted
-            ? "If the generation doesn't finish, it's marked as failed and your credits are refunded automatically. You won't be charged twice."
-            : "This usually takes under a minute. This page updates on its own — you can also leave and come back. Other generations on this story are paused until it finishes."}
+          {exhausted ? m.slowDescription : m.description}
         </CardDescription>
       </CardHeader>
       {exhausted ? (
@@ -83,7 +84,7 @@ export function GenerationProcessing({ label }: { label: string }) {
             ) : (
               <RefreshCw aria-hidden="true" />
             )}
-            {checking ? "Checking…" : "Check again"}
+            {checking ? m.checking : m.checkAgain}
           </Button>
         </CardContent>
       ) : null}

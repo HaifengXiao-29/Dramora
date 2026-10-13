@@ -6,6 +6,7 @@ import { useEffect, useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useAppI18n } from "@/lib/i18n/app-client";
 
 /**
  * Shown while an analysis is still running (e.g. the user reloaded or opened
@@ -22,6 +23,7 @@ const MAX_ATTEMPTS = 52; // ~7.5 minutes in total, past the point where a stuck 
 
 export function ProcessingState() {
   const router = useRouter();
+  const m = useAppI18n().m.analyzer.processing;
   const [exhausted, setExhausted] = useState(false);
   const [checking, startTransition] = useTransition();
 
@@ -66,15 +68,9 @@ export function ProcessingState() {
           )}
         </div>
         <CardTitle>
-          <h2 className="text-lg font-semibold">
-            {exhausted ? "This is taking longer than usual" : "Still analyzing"}
-          </h2>
+          <h2 className="text-lg font-semibold">{exhausted ? m.slowTitle : m.title}</h2>
         </CardTitle>
-        <CardDescription>
-          {exhausted
-            ? "If the analysis doesn't finish, it's marked as failed and your credits are refunded automatically. You won't be charged twice."
-            : "This usually takes under a minute. This page updates on its own — you can also leave and come back from your history."}
-        </CardDescription>
+        <CardDescription>{exhausted ? m.slowDescription : m.description}</CardDescription>
       </CardHeader>
       {exhausted ? (
         <CardContent>
@@ -90,7 +86,7 @@ export function ProcessingState() {
             ) : (
               <RefreshCw aria-hidden="true" />
             )}
-            {checking ? "Checking…" : "Check again"}
+            {checking ? m.checking : m.checkAgain}
           </Button>
         </CardContent>
       ) : null}

@@ -2,6 +2,7 @@ import { ArrowRight, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 
 import { Badge } from "@/components/ui/badge";
+import { EN_APP, type AppI18n } from "@/lib/i18n/app";
 import { cn } from "@/lib/utils";
 
 type ActionCardProps = {
@@ -12,6 +13,8 @@ type ActionCardProps = {
   /** The destination is a placeholder for an unreleased feature. */
   comingSoon?: boolean;
   primary?: boolean;
+  /** The app's strings in the page's language (lib/i18n/app.ts); English by default. */
+  i18n?: AppI18n;
 };
 
 /** A large, clickable quick action. Unreleased features say so up front. */
@@ -22,6 +25,7 @@ export function ActionCard({
   icon: Icon,
   comingSoon = false,
   primary = false,
+  i18n = EN_APP,
 }: ActionCardProps) {
   return (
     <Link
@@ -40,7 +44,7 @@ export function ActionCard({
         >
           <Icon className="size-4" aria-hidden="true" />
         </span>
-        {comingSoon ? <Badge variant="secondary">Coming soon</Badge> : null}
+        {comingSoon ? <Badge variant="secondary">{i18n.m.dashboard.actionCard.comingSoon}</Badge> : null}
       </div>
       <h3 className="mt-4 flex items-center gap-1.5 font-semibold">
         {title}

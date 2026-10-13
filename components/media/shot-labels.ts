@@ -1,16 +1,21 @@
-import { CANCEL_HINT, creditsLabel, isActiveJob, nameKey, profileForName, type JobStatusCopy } from "@/components/media/labels";
+import { cancelHint, creditsLabel, isActiveJob, nameKey, profileForName, quotedName, type JobStatusCopy } from "@/components/media/labels";
 import type { EpisodeScript, Scene } from "@/lib/ai/schemas/episode";
 import { MEDIA_CREDIT_COSTS, mediaJobCost } from "@/lib/config/credits";
-import { timeOfDayLabel } from "@/lib/config/episodes";
 import { MEDIA_LIMITS, type VideoAudioMode } from "@/lib/config/media";
 import type { CharacterMedia, ShotJob, ShotJobKind } from "@/lib/db/media";
+import { EN_APP, timeOfDayDisplay, type AppI18n } from "@/lib/i18n/app";
+import { joinList, t } from "@/lib/i18n/format";
 import { describeMediaFailure } from "@/lib/media/errors";
 
 /**
  * Display rules for the episode page's "Video shots" section (client-safe,
  * pure). The server decides everything that matters (access, cost, limits,
  * balance, what a start uses); these only say it to people, and never fake
- * progress: a status says what state the job is in and nothing more.
+ * progress: a status says what state the job is in and nothing more. Copy
+ * comes from the `media` dictionary in the language `i18n` names (English by
+ * default); failure explanations come from describeMediaFailure() as they
+ * are. The prompt a new shot starts from (shotPromptDraft) is the script's
+ * own text — data, never translated.
  */
 
 export { creditsLabel, isActiveJob };
@@ -34,21 +39,34 @@ export function clipCost(durationSeconds: number, audioMode: VideoAudioMode): nu
 }
 
 /** The per-second clip prices, for the section's summary. */
-export const CLIP_PRICE_SUMMARY = `${creditsLabel(MEDIA_CREDIT_COSTS.VIDEO_PER_SECOND_SILENT)} per second silent, ${creditsLabel(
-  MEDIA_CREDIT_COSTS.VIDEO_PER_SECOND_NATIVE_AUDIO,
-)} per second with sound`;
-
-export function audioLabel(mode: VideoAudioMode): string {
-  return mode === "native" ? "With sound" : "Silent";
+export function clipPriceSummary(i18n: AppI18n = EN_APP): string {
+  return t(i18n.m.media.shots.clipPrices, {
+    silent: creditsLabel(MEDIA_CREDIT_COSTS.VIDEO_PER_SECOND_SILENT, i18n),
+    native: creditsLabel(MEDIA_CREDIT_COSTS.VIDEO_PER_SECOND_NATIVE_AUDIO, i18n),
+  });
 }
 
-export function durationLabel(seconds: number): string {
-  return `${seconds} s`;
+/** The per-second clip prices in English (kept for older imports; the UI uses clipPriceSummary(i18n)). */
+export const CLIP_PRICE_SUMMARY = clipPriceSummary();
+
+export function audioLabel(mode: VideoAudioMode, i18n: AppI18n = EN_APP): string {
+  return i18n.m.media.shared.audio[mode === "native" ? "native" : "off"];
+}
+
+/** The same inside a sentence ("with sound" / "silent"). */
+export function audioInline(mode: VideoAudioMode, i18n: AppI18n = EN_APP): string {
+  return i18n.m.media.shared.audioInline[mode === "native" ? "native" : "off"];
+}
+
+export function durationLabel(seconds: number, i18n: AppI18n = EN_APP): string {
+  return t(i18n.m.media.shared.duration, { seconds });
 }
 
 /** A clip's measured length, e.g. "5.0 s" (unknown: null). */
-export function measuredDuration(durationMs: number | null): string | null {
-  return durationMs === null || !Number.isFinite(durationMs) || durationMs <= 0 ? null : `${(durationMs / 1000).toFixed(1)} s`;
+export function measuredDuration(durationMs: number | null, i18n: AppI18n = EN_APP): string | null {
+  return durationMs === null || !Number.isFinite(durationMs) || durationMs <= 0
+    ? null
+    : t(i18n.m.media.shared.duration, { seconds: (durationMs / 1000).toFixed(1) });
 }
 
 /** Generations left of one kind for a shot before the regeneration limit. */
@@ -93,8 +111,19 @@ export type ShotScene = {
   cast: SceneCastMember[];
 };
 
-export function sceneLabel(scene: Pick<Scene, "number" | "location" | "timeOfDay">): string {
-  return `Scene ${scene.number} · ${scene.location} · ${timeOfDayLabel(scene.timeOfDay)}`;
+/** e.g. "Scene 2 · Town archive · Day": the location is the script's own text; the time of day is shown in the page's language. */
+export function sceneLabel(scene: Pick<Scene, "number" | "location" | "timeOfDay">, i18n: AppI18n = EN_APP): string {
+  return t(i18n.m.media.shared.sceneLabel, { number: scene.number, location: scene.location, time: timeOfDayDisplay(scene.timeOfDay, i18n) });
+}
+
+/** A scene by its number only (its script couldn't be read), e.g. "Scene 2". */
+export function sceneNumberLabel(number: number, i18n: AppI18n = EN_APP): string {
+  return t(i18n.m.media.shared.sceneNumber, { number });
+}
+
+/** A shot's place in its scene, e.g. "Shot 2". */
+export function shotTitle(number: number, i18n: AppI18n = EN_APP): string {
+  return t(i18n.m.media.shots.shotTitle, { number });
 }
 
 /**
@@ -103,7 +132,8 @@ export function sceneLabel(scene: Pick<Scene, "number" | "location" | "timeOfDay
  * only those with an approved reference can be chosen. `media` null (the
  * profiles couldn't be read): none can.
  */
-export function sceneCast(names: readonly string[], media: readonly CharacterMedia[] | null): SceneCastMember[] {
+export function sceneCast(names: readonly string[], media: readonly CharacterMedia[] | null, i18n: AppI18n = EN_APP): SceneCastMember[] {
+  const m = i18n.m.media.shots.cast;
   const seen = new Set<string>();
   const cast: SceneCastMember[] = [];
   for (const name of names) {
@@ -116,26 +146,19 @@ export function sceneCast(names: readonly string[], media: readonly CharacterMed
       name: name.trim(),
       characterId: profile?.id ?? null,
       selectable: approved,
-      reason:
-        media === null
-          ? "Characters couldn't be loaded."
-          : !profile
-            ? "No visual profile yet: describe this character on the story page and approve a reference."
-            : approved
-              ? null
-              : "No approved reference yet: approve one on the story page.",
+      reason: media === null ? m.unreadable : !profile ? m.noProfile : approved ? null : m.notApproved,
     });
   }
   return cast;
 }
 
 /** The pinned version's scenes for the add-shot form. */
-export function shotScenes(script: EpisodeScript, media: readonly CharacterMedia[] | null): ShotScene[] {
+export function shotScenes(script: EpisodeScript, media: readonly CharacterMedia[] | null, i18n: AppI18n = EN_APP): ShotScene[] {
   return script.scenes.map((scene) => ({
     number: scene.number,
-    label: sceneLabel(scene),
+    label: sceneLabel(scene, i18n),
     promptDraft: shotPromptDraft(scene),
-    cast: sceneCast(scene.characters, media),
+    cast: sceneCast(scene.characters, media, i18n),
   }));
 }
 
@@ -163,17 +186,18 @@ export type ShotStatusCopy = JobStatusCopy & {
  * sent once and can't be cancelled, and the page can't tell the two apart —
  * so the hint never promises more than that (P1.2's CANCEL_HINT wording).
  */
-export const SHOT_CANCEL_HINT = CANCEL_HINT;
-
-/** Clips can't be cancelled once submitted: Kling has no cancel. */
-export function noCancelCopy(provider: VideoProviderKind): string {
-  return provider === "kling"
-    ? "Kling can't cancel a clip once it's submitted, so it can't be stopped from here."
-    : "Clips can't be cancelled once they're submitted to the provider.";
+export function shotCancelHint(i18n: AppI18n = EN_APP): string {
+  return cancelHint(i18n);
 }
 
-const UPDATES = "This section updates on its own — you can leave and come back.";
-const REFUNDED_IF_FAILS = "If it fails, your credits are refunded automatically.";
+/** The hint in English (kept for older imports; the UI uses shotCancelHint(i18n)). */
+export const SHOT_CANCEL_HINT = shotCancelHint();
+
+/** Clips can't be cancelled once submitted: Kling has no cancel. */
+export function noCancelCopy(provider: VideoProviderKind, i18n: AppI18n = EN_APP): string {
+  const m = i18n.m.media.status.noCancel;
+  return provider === "kling" ? m.kling : m.other;
+}
 
 /**
  * What a shot's newest keyframe or clip job is doing, or null when there is
@@ -182,16 +206,31 @@ const REFUNDED_IF_FAILS = "If it fails, your credits are refunded automatically.
  * the provider (often several minutes); once it was sent it can't be
  * cancelled. Never a progress figure: there is none to report.
  */
-export function shotJobStatusCopy(job: ShotJob | null, kind: ShotJobKind, provider: VideoProviderKind): ShotStatusCopy | null {
+export function shotJobStatusCopy(
+  job: ShotJob | null,
+  kind: ShotJobKind,
+  provider: VideoProviderKind,
+  i18n: AppI18n = EN_APP,
+): ShotStatusCopy | null {
   if (!job) return null;
+  const m = i18n.m.media.status;
+  const sentences = { updates: m.updates, refund: m.refundedIfFails };
   const sent = job.submittedAt !== null;
-  const noCancel = noCancelCopy(provider);
+  const noCancel = noCancelCopy(provider, i18n);
+  // A keyframe's running states all read the same ("Generating…").
+  const keyframeRunning: ShotStatusCopy = {
+    tone: "progress",
+    title: m.generating,
+    description: t(m.keyframeRunning, sentences),
+    cancellable: false,
+    noCancel: null,
+  };
   switch (job.status) {
     case "claimed":
       return {
         tone: "progress",
-        title: "Starting…",
-        description: `The generation is being started. ${UPDATES}`,
+        title: m.starting,
+        description: t(m.claimedDetail, sentences),
         cancellable: false,
         noCancel: null,
       };
@@ -200,8 +239,8 @@ export function shotJobStatusCopy(job: ShotJob | null, kind: ShotJobKind, provid
         // A job goes back to the queue after a provider hiccup too (the page can't tell): never promise it hasn't run.
         return {
           tone: "progress",
-          title: "Queued",
-          description: `Waiting for its turn, or for another try after a provider hiccup. ${UPDATES} ${REFUNDED_IF_FAILS}`,
+          title: m.queued,
+          description: t(m.queuedDetail, sentences),
           cancellable: true,
           noCancel: null,
         };
@@ -209,70 +248,53 @@ export function shotJobStatusCopy(job: ShotJob | null, kind: ShotJobKind, provid
       return sent
         ? {
             tone: "progress",
-            title: "Checking with the provider",
-            description: `The clip was sent, but the provider's answer didn't arrive, so it's being checked on first — you won't be charged twice. ${UPDATES} ${REFUNDED_IF_FAILS}`,
+            title: m.checkingProvider,
+            description: t(m.clipSentQueued, sentences),
             cancellable: false,
             noCancel,
           }
         : {
             tone: "progress",
-            title: "Waiting for a free generation slot",
-            description: `The clip hasn't been sent to the provider yet: it goes as soon as a slot is free (or after another try, following a provider hiccup). ${UPDATES} ${REFUNDED_IF_FAILS}`,
+            title: m.waitingSlot,
+            description: t(m.clipWaiting, sentences),
             cancellable: true,
             noCancel: null,
           };
     case "running":
       return kind === "keyframe"
-        ? {
-            tone: "progress",
-            title: "Generating…",
-            description: `The keyframe is being generated. ${UPDATES} ${REFUNDED_IF_FAILS}`,
-            cancellable: false,
-            noCancel: null,
-          }
+        ? keyframeRunning
         : {
             tone: "progress",
-            title: "Sending to the provider…",
-            description: `The clip is being submitted. ${UPDATES} ${REFUNDED_IF_FAILS}`,
+            title: m.sending,
+            description: t(m.clipSending, sentences),
             cancellable: false,
             noCancel,
           };
     case "provider_processing":
       return kind === "keyframe"
-        ? {
-            tone: "progress",
-            title: "Generating…",
-            description: `The keyframe is being generated. ${UPDATES} ${REFUNDED_IF_FAILS}`,
-            cancellable: false,
-            noCancel: null,
-          }
+        ? keyframeRunning
         : {
             tone: "progress",
-            title: "Rendering at the provider (can take several minutes)",
-            description: `Video generation usually takes a few minutes and sometimes much longer. ${UPDATES} ${REFUNDED_IF_FAILS}`,
+            title: m.rendering,
+            description: t(m.clipRendering, sentences),
             cancellable: false,
             noCancel,
           };
     case "reconciling":
       return kind === "keyframe"
-        ? {
-            tone: "progress",
-            title: "Generating…",
-            description: `The keyframe is being generated. ${UPDATES} ${REFUNDED_IF_FAILS}`,
-            cancellable: false,
-            noCancel: null,
-          }
+        ? keyframeRunning
         : {
             tone: "progress",
-            title: "Checking with the provider",
-            description: `The provider's answer didn't arrive, so the clip is being checked on before anything else happens — you won't be charged twice. If it can't be confirmed, it fails and your credits are refunded automatically. ${UPDATES}`,
+            title: m.checkingProvider,
+            description: t(m.clipReconciling, sentences),
             cancellable: false,
             noCancel,
           };
     case "failed":
       return {
         tone: "failed",
-        title: kind === "keyframe" ? "The last keyframe failed" : "The last clip failed",
+        title: kind === "keyframe" ? m.failedKeyframe : m.failedClip,
+        // The server's explanation (lib/media/errors.ts; its translation is phase 3's).
         description: describeMediaFailure(job.errorCode, { refunded: job.creditsRefunded }),
         cancellable: false,
         noCancel: null,
@@ -280,7 +302,7 @@ export function shotJobStatusCopy(job: ShotJob | null, kind: ShotJobKind, provid
     case "cancelled":
       return {
         tone: "cancelled",
-        title: "Cancelled",
+        title: m.cancelled,
         description: describeMediaFailure("CANCELLED", { refunded: job.creditsRefunded }),
         cancellable: false,
         noCancel: null,
@@ -311,15 +333,16 @@ export function keyframeGenerateState(input: {
   /** Null when the balance couldn't be read (the server still checks). */
   balance: number | null;
   cost: number;
-}): ShotGenerateState {
+}, i18n: AppI18n = EN_APP): ShotGenerateState {
+  const m = i18n.m.media.shots.keyframeGate;
   const reason = input.dirty
-    ? "Save your changes first: the keyframe is made from the saved direction."
+    ? m.dirty
     : input.missingReferences.length > 0
-      ? `Approve a reference image for ${listNames(input.missingReferences)} on the story page first: keyframes use the approved references.`
+      ? t(m.missing, { names: listNames(input.missingReferences.map((name) => quotedName(name, i18n)), i18n) })
       : isActiveJob(input.job)
-        ? "A keyframe is being generated. Wait for it to finish."
+        ? m.active
         : shotGenerationsLeft(input.used) === 0
-          ? `You've generated ${MEDIA_LIMITS.regenerationsPerSubject} keyframes for this shot, the most allowed.`
+          ? t(m.limit, { limit: MEDIA_LIMITS.regenerationsPerSubject })
           : null;
   return { reason, insufficient: reason === null && input.balance !== null && input.balance < input.cost };
 }
@@ -336,17 +359,18 @@ export function clipGenerateState(input: {
   used: number;
   balance: number | null;
   cost: number | null;
-}): ShotGenerateState {
+}, i18n: AppI18n = EN_APP): ShotGenerateState {
+  const m = i18n.m.media.shots.clipGate;
   const reason = input.dirty
-    ? "Save your changes first: the clip is made from the saved direction."
+    ? m.dirty
     : !input.keyframeApproved
-      ? "Approve a keyframe first: the clip starts from it."
+      ? m.noKeyframe
       : isActiveJob(input.job)
-        ? "A clip is being generated. Wait for it to finish."
+        ? m.active
         : shotGenerationsLeft(input.used) === 0
-          ? `You've generated ${MEDIA_LIMITS.regenerationsPerSubject} clips for this shot, the most allowed.`
+          ? t(m.limit, { limit: MEDIA_LIMITS.regenerationsPerSubject })
           : input.cost === null
-            ? "This clip length and sound can't be generated. Choose another and save."
+            ? m.unpriced
             : null;
   return {
     reason,
@@ -354,10 +378,9 @@ export function clipGenerateState(input: {
   };
 }
 
-/** "Mara", "Mara and Jonah", "Mara, Jonah and Wynn". */
-export function listNames(names: readonly string[]): string {
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+/** "Mara", "Mara and Jonah", "Mara, Jonah and Wynn" (Chinese: "Mara、Jonah和Wynn"). */
+export function listNames(names: readonly string[], i18n: AppI18n = EN_APP): string {
+  return joinList(names, "and", i18n.locale);
 }
 
 /** A card element that keyboard focus moves to after an action (data-shot-focus). */

@@ -2066,10 +2066,22 @@ terms in `docs/i18n-glossary.md`).
   renders `app/global-not-found.tsx` (`experimental.globalNotFound`), and
   moving between the public site and the app is a full page load.
 - **Copy.** Server-side dictionaries in `lib/i18n/messages/{en,zh-CN}/*`
-  (`getMessages(locale)`). Client components get only the `client` slice
-  (`MessagesProvider` / `useClientMessages`).
+  (`getMessages(locale)`). On the public site, client components get only
+  the `client` slice (`MessagesProvider` / `useClientMessages`).
+  - **The app** (phase 2) has its own slice, `app`
+    (`lib/i18n/messages/{en,zh-CN}/app/<area>.ts`): pages pass
+    `getAppI18n(locale)` down as `i18n`, client components read it with
+    `useAppI18n()`, and label helpers take it as their last argument
+    (English by default). It reaches the browser only in the app.
+  - Dates stay UTC and say so in both languages ("Oct 2, 2026, 9:30 PM UTC" /
+    "2026年10月2日 21:30 UTC"); prices stay US dollars (`US$19 / 月`).
+  - The credit history shows the stored English descriptions in English; in
+    Chinese, the entries the app writes get a label from their type.
+  - Server messages (errors, notices, toasts that repeat an action's answer,
+    validation) are still English until phase 3.
   - English output is byte-identical to before: `tests/i18n-english-golden.test.ts`
-    compares each render with its sha256 in `tests/golden/fingerprints.json`;
+    (public site) and `tests/i18n-english-golden-<area>.test.ts` (the app)
+    compare each render with its sha256 in `tests/golden/fingerprints.json`;
     `scripts/golden-renders.sh <commit>` regenerates the renders for a diff.
   - Text that is data never changes language: AI prompts and the labels they
     use, stored screenplays and ledger descriptions, error codes, logs. AI

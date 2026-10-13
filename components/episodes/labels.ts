@@ -1,22 +1,24 @@
-import { creditsLabel, type CreditOutcome } from "@/components/analyzer/labels";
+import type { CreditOutcome } from "@/components/analyzer/labels";
 import type { SceneOperation } from "@/lib/config/episodes";
 import type { EpisodeVersionSummary } from "@/lib/db/episodes";
+import { creditsLabel, EN_APP, type AppI18n } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
 
 /**
  * Display labels for the Episode Generator (client-safe). Values come from the
- * episode schema and the version rows; this file only names them for people.
+ * episode schema and the version rows; this file only names them for people,
+ * in the page's language (`i18n`, English by default; review item R-14).
  */
 
 export { creditsLabel };
 
 /** What a full script includes (shown before writing or rewriting one). */
-export const EPISODE_INCLUDES = [
-  "An opening hook and the episode's objective",
-  "Short scenes with location, time of day and characters",
-  "Action and concise dialogue with emotional direction",
-  "Visual and audio direction, transitions and scene hooks",
-  "An ending cliffhanger",
-] as const;
+export function episodeIncludes(i18n: AppI18n = EN_APP): readonly string[] {
+  return Object.values(i18n.m.episodes.includes.episode);
+}
+
+/** What a full script includes, in English (tests read it; the UI uses episodeIncludes()). */
+export const EPISODE_INCLUDES = episodeIncludes();
 
 /** The copy of a paid script change's dialog (what it's called, what it does, what it writes). */
 export type ChangeDialogCopy = {
@@ -28,101 +30,93 @@ export type ChangeDialogCopy = {
 };
 
 /** Writing the episode's first script, or rewriting the whole episode. */
-export function episodeDialogCopy(episodeNumber: number, hasScript: boolean): ChangeDialogCopy {
-  return hasScript
-    ? {
-        title: `Rewrite episode ${episodeNumber}?`,
-        description:
-          "Writes a new script for this episode from the story and its current outline. The current version stays in the version history.",
-        includes: EPISODE_INCLUDES,
-        confirmLabel: "Rewrite episode",
-        directionPlaceholder: "e.g. Open on the slap, and give the rival the last word",
-      }
-    : {
-        title: `Write episode ${episodeNumber}'s script`,
-        description: "Writes the screenplay and its production breakdown from the story and this episode's outline.",
-        includes: EPISODE_INCLUDES,
-        confirmLabel: "Write script",
-        directionPlaceholder: "e.g. Open on the wedding toast, and keep the dialogue sharp and short",
-      };
+export function episodeDialogCopy(episodeNumber: number, hasScript: boolean, i18n: AppI18n = EN_APP): ChangeDialogCopy {
+  const copy = hasScript ? i18n.m.episodes.dialogs.rewrite : i18n.m.episodes.dialogs.write;
+  return {
+    title: t(copy.title, { number: episodeNumber }),
+    description: copy.description,
+    includes: episodeIncludes(i18n),
+    confirmLabel: copy.confirmLabel,
+    directionPlaceholder: copy.directionPlaceholder,
+  };
 }
 
 /** Regenerating one scene, or only its dialogue (the scene's own buttons and "Try again" share it). */
-export function sceneDialogCopy(operation: SceneOperation, sceneNumber: number): ChangeDialogCopy {
-  return operation === "scene"
-    ? {
-        title: `Regenerate scene ${sceneNumber}?`,
-        description:
-          "Rewrites this scene to fit the scenes around it. The rest of the script stays the same, and the current version stays in the version history.",
-        includes: [
-          "Location, time of day and characters",
-          "Action and dialogue with emotional direction",
-          "Visual and audio direction, transition and scene hook",
-        ],
-        confirmLabel: "Regenerate scene",
-        directionPlaceholder: "e.g. Make the confrontation quieter and colder",
-      }
-    : {
-        title: `Regenerate the dialogue in scene ${sceneNumber}?`,
-        description:
-          "Rewrites only what the characters say in this scene. Action, staging and directions stay the same, and the current version stays in the version history.",
-        includes: ["New words for each dialogue line, said by the same characters", "Emotional and delivery direction for each line"],
-        confirmLabel: "Regenerate dialogue",
-        directionPlaceholder: "e.g. Make her answers shorter and colder",
-      };
+export function sceneDialogCopy(operation: SceneOperation, sceneNumber: number, i18n: AppI18n = EN_APP): ChangeDialogCopy {
+  const { dialogs, includes } = i18n.m.episodes;
+  const copy = operation === "scene" ? dialogs.scene : dialogs.dialogue;
+  return {
+    title: t(copy.title, { number: sceneNumber }),
+    description: copy.description,
+    includes: Object.values(operation === "scene" ? includes.scene : includes.dialogue),
+    confirmLabel: copy.confirmLabel,
+    directionPlaceholder: copy.directionPlaceholder,
+  };
 }
 
 /** Why a scene's dialogue can't be rewritten (shown next to its disabled button). */
-export const NO_DIALOGUE_REASON = "This scene has no dialogue.";
+export function noDialogueReason(i18n: AppI18n = EN_APP): string {
+  return i18n.m.episodes.noDialogueReason;
+}
+
+/** noDialogueReason() in English (tests read it). */
+export const NO_DIALOGUE_REASON = noDialogueReason();
 
 /**
  * Shown in the rewrite, scene and dialogue dialogs when the current version
  * is a text edit: generated changes start from the production breakdown.
  */
-export const TEXT_EDITS_WARNING =
-  "The current version has text edits. The new version is built from the production breakdown, not your edited text, so it won't include those edits — earlier versions keep them.";
+export function textEditsWarning(i18n: AppI18n = EN_APP): string {
+  return i18n.m.episodes.textEditsWarning;
+}
+
+/** textEditsWarning() in English (tests read it). */
+export const TEXT_EDITS_WARNING = textEditsWarning();
 
 /** Where an episode's script stands, for badges. */
 export type EpisodeState = { kind: "empty" } | { kind: "writing" } | { kind: "ready"; versionNumber: number | null };
 
-export function episodeStateLabel(state: EpisodeState): string {
+export function episodeStateLabel(state: EpisodeState, i18n: AppI18n = EN_APP): string {
+  const labels = i18n.m.episodes.state;
   switch (state.kind) {
     case "empty":
-      return "No script";
+      return labels.empty;
     case "writing":
-      return "Writing…";
+      return labels.writing;
     case "ready":
-      return state.versionNumber ? `Version ${state.versionNumber}` : "Script ready";
+      return state.versionNumber ? t(labels.version, { number: state.versionNumber }) : labels.ready;
   }
 }
 
 type VersionLike = Pick<EpisodeVersionSummary, "kind" | "target" | "baseVersionId">;
 
 /** What a version is, e.g. "Written by AI", "Regenerated scene 4", "Regenerated dialogue in scene 2", "Edited script". */
-export function episodeVersionLabel(version: VersionLike): string {
+export function episodeVersionLabel(version: VersionLike, i18n: AppI18n = EN_APP): string {
+  const labels = i18n.m.episodes.versionLabel;
   switch (version.kind) {
     case "episode":
-      return version.baseVersionId ? "Rewritten by AI" : "Written by AI";
+      return version.baseVersionId ? labels.rewritten : labels.written;
     case "scene":
-      return version.target !== null ? `Regenerated scene ${version.target}` : "Regenerated a scene";
+      return version.target !== null ? t(labels.scene, { number: version.target }) : labels.anyScene;
     case "dialogue":
-      return version.target !== null ? `Regenerated dialogue in scene ${version.target}` : "Regenerated a scene's dialogue";
+      return version.target !== null ? t(labels.dialogue, { number: version.target }) : labels.anyDialogue;
     case "edit":
-      return "Edited script";
+      return labels.edit;
   }
 }
 
 /** What is happening while a script change runs. */
-export function episodeWorkingLabel(version: VersionLike): string {
+export function episodeWorkingLabel(version: VersionLike, i18n: AppI18n = EN_APP): string {
+  const labels = i18n.m.episodes.working;
   switch (version.kind) {
     case "episode":
-      return version.baseVersionId ? "Rewriting the script" : "Writing the script";
+      return version.baseVersionId ? labels.rewrite : labels.write;
     case "scene":
-      return version.target !== null ? `Regenerating scene ${version.target}` : "Regenerating a scene";
+      return version.target !== null ? t(labels.scene, { number: version.target }) : labels.anyScene;
     case "dialogue":
-      return version.target !== null ? `Rewriting the dialogue in scene ${version.target}` : "Rewriting a scene's dialogue";
+      return version.target !== null ? t(labels.dialogue, { number: version.target }) : labels.anyDialogue;
     case "edit":
-      return "Saving your edit";
+      return labels.edit;
   }
 }
 
@@ -132,32 +126,26 @@ export function episodeWorkingLabel(version: VersionLike): string {
  */
 export function episodeCreditOutcome(
   version: Pick<EpisodeVersionSummary, "kind" | "status" | "creditsCharged" | "creditsRefunded">,
+  i18n: AppI18n = EN_APP,
 ): CreditOutcome {
-  const amount = creditsLabel(version.creditsCharged);
+  const copy = i18n.m.episodes.creditOutcome;
+  const amount = creditsLabel(version.creditsCharged, i18n);
   if (version.status === "failed") {
     return version.creditsRefunded || version.creditsCharged === 0
-      ? {
-          label: "Not charged",
-          description: "You weren't charged for this attempt — any credits taken were refunded.",
-          tone: "muted",
-        }
+      ? { label: copy.notCharged.label, description: copy.notCharged.description, tone: "muted" }
       : {
-          label: "Refund pending",
-          description: `A refund of ${amount} for this attempt is pending and is retried automatically.`,
+          label: copy.refundPending.label,
+          description: t(copy.refundPending.description, { amount }),
           tone: "warning",
         };
   }
   if (version.kind === "edit" || version.creditsCharged === 0) {
-    return { label: "Free", description: "Edits are free.", tone: "muted" };
+    return { label: copy.free.label, description: copy.free.description, tone: "muted" };
   }
   if (version.status === "processing") {
-    return {
-      label: amount,
-      description: `${amount} charged. They're refunded automatically if the change doesn't finish.`,
-      tone: "default",
-    };
+    return { label: amount, description: t(copy.processing, { amount }), tone: "default" };
   }
-  return { label: amount, description: `${amount} charged.`, tone: "default" };
+  return { label: amount, description: t(copy.charged, { amount }), tone: "default" };
 }
 
 /** The episode workspace URL (optionally showing an earlier version). */

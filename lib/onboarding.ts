@@ -1,3 +1,5 @@
+import { EN_APP, type AppI18n } from "@/lib/i18n/app";
+
 /**
  * Getting-started guide for the dashboard. There is no onboarding state
  * machine: every step is derived from what the user already has (see
@@ -51,9 +53,11 @@ const outlinePath = (id: string) => `${storyPath(id)}#story-episodes`;
 /**
  * Derives the getting-started steps from the user's data. Later steps imply
  * earlier ones (an episode script needs an outline, which needs a story), so
- * a user who skipped ahead is never told to go back.
+ * a user who skipped ahead is never told to go back. The copy is in the page's
+ * language (`app.dashboard.onboarding`; English by default).
  */
-export function deriveOnboarding(facts: OnboardingFacts): Onboarding {
+export function deriveOnboarding(facts: OnboardingFacts, i18n: AppI18n = EN_APP): Onboarding {
+  const { steps: copy, actions } = i18n.m.dashboard.onboarding;
   const episodeDone = facts.hasEpisodeScript;
   const outlineDone = episodeDone || facts.outlinedStoryId !== null;
   const storyDone = outlineDone || facts.generatedStoryId !== null;
@@ -61,45 +65,40 @@ export function deriveOnboarding(facts: OnboardingFacts): Onboarding {
   const steps: OnboardingStep[] = [
     {
       id: "project",
-      title: "Create a project",
-      description: "A home for one short-drama series and everything you make for it.",
+      ...copy.project,
       done: facts.hasProject,
       optional: false,
       href: facts.hasProject ? "/dashboard/projects" : "/dashboard/projects/new",
-      actionLabel: facts.hasProject ? "View projects" : "Create a project",
+      actionLabel: facts.hasProject ? actions.viewProjects : actions.createProject,
     },
     {
       id: "analyze",
-      title: "Analyze a drama",
-      description: "Optional: break down a drama you admire and use it as inspiration for your story.",
+      ...copy.analyze,
       done: facts.hasAnalysis,
       optional: true,
       href: "/dashboard/analyzer",
-      actionLabel: facts.hasAnalysis ? "View analyses" : "Analyze a drama",
+      actionLabel: facts.hasAnalysis ? actions.viewAnalyses : actions.analyze,
     },
     {
       id: "story",
-      title: "Generate a story",
-      description: "Turn your idea into a story bible: overview, characters, world and season arc.",
+      ...copy.story,
       done: storyDone,
       optional: false,
-      ...storyLink(facts, storyDone),
+      ...storyLink(facts, storyDone, actions),
     },
     {
       id: "outline",
-      title: "Generate the episode outline",
-      description: "Plan the season episode by episode, each with its hook and cliffhanger.",
+      ...copy.outline,
       done: outlineDone,
       optional: false,
-      ...outlineLink(facts, outlineDone),
+      ...outlineLink(facts, outlineDone, actions),
     },
     {
       id: "episode",
-      title: "Write an episode script",
-      description: "Get a full script with scenes, dialogue and a production breakdown.",
+      ...copy.episode,
       done: episodeDone,
       optional: false,
-      ...episodeLink(facts, episodeDone),
+      ...episodeLink(facts, episodeDone, actions),
     },
   ];
 
@@ -117,32 +116,33 @@ export function deriveOnboarding(facts: OnboardingFacts): Onboarding {
 }
 
 type StepLink = Pick<OnboardingStep, "href" | "actionLabel">;
+type ActionLabels = AppI18n["m"]["dashboard"]["onboarding"]["actions"];
 
-function storyLink(facts: OnboardingFacts, done: boolean): StepLink {
+function storyLink(facts: OnboardingFacts, done: boolean, actions: ActionLabels): StepLink {
   if (done) {
     const id = facts.generatedStoryId ?? facts.outlinedStoryId;
-    return id ? { href: storyPath(id), actionLabel: "Open story" } : { href: "/dashboard/stories", actionLabel: "View stories" };
+    return id ? { href: storyPath(id), actionLabel: actions.openStory } : { href: "/dashboard/stories", actionLabel: actions.viewStories };
   }
   // A saved brief is one click from generating; otherwise start a new one.
   return facts.draftStoryId
-    ? { href: storyPath(facts.draftStoryId), actionLabel: "Generate your story" }
-    : { href: "/dashboard/stories/new", actionLabel: "Create a story" };
+    ? { href: storyPath(facts.draftStoryId), actionLabel: actions.generateStory }
+    : { href: "/dashboard/stories/new", actionLabel: actions.createStory };
 }
 
-function outlineLink(facts: OnboardingFacts, done: boolean): StepLink {
+function outlineLink(facts: OnboardingFacts, done: boolean, actions: ActionLabels): StepLink {
   if (done) {
     return facts.outlinedStoryId
-      ? { href: outlinePath(facts.outlinedStoryId), actionLabel: "Open outline" }
-      : { href: "/dashboard/stories", actionLabel: "View stories" };
+      ? { href: outlinePath(facts.outlinedStoryId), actionLabel: actions.openOutline }
+      : { href: "/dashboard/stories", actionLabel: actions.viewStories };
   }
   return facts.generatedStoryId
-    ? { href: outlinePath(facts.generatedStoryId), actionLabel: "Generate the outline" }
-    : { href: "/dashboard/stories/new", actionLabel: "Create a story first" };
+    ? { href: outlinePath(facts.generatedStoryId), actionLabel: actions.generateOutline }
+    : { href: "/dashboard/stories/new", actionLabel: actions.createStoryFirst };
 }
 
-function episodeLink(facts: OnboardingFacts, done: boolean): StepLink {
-  if (done) return { href: "/dashboard/stories", actionLabel: "View stories" };
-  if (facts.outlinedStoryId) return { href: outlinePath(facts.outlinedStoryId), actionLabel: "Write an episode" };
-  if (facts.generatedStoryId) return { href: outlinePath(facts.generatedStoryId), actionLabel: "Outline first" };
-  return { href: "/dashboard/stories/new", actionLabel: "Create a story first" };
+function episodeLink(facts: OnboardingFacts, done: boolean, actions: ActionLabels): StepLink {
+  if (done) return { href: "/dashboard/stories", actionLabel: actions.viewStories };
+  if (facts.outlinedStoryId) return { href: outlinePath(facts.outlinedStoryId), actionLabel: actions.writeEpisode };
+  if (facts.generatedStoryId) return { href: outlinePath(facts.generatedStoryId), actionLabel: actions.outlineFirst };
+  return { href: "/dashboard/stories/new", actionLabel: actions.createStoryFirst };
 }

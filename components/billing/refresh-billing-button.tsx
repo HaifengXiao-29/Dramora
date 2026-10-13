@@ -7,9 +7,11 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { refreshBillingStatus } from "@/lib/billing/actions";
+import { useAppI18n } from "@/lib/i18n/app-client";
 
 /** Re-syncs this user's subscription from Stripe (rate-limited on the server). */
 export function RefreshBillingButton() {
+  const m = useAppI18n().m.billing.refresh;
   const router = useRouter();
   const [pending, startTransition] = useTransition();
 
@@ -18,10 +20,10 @@ export function RefreshBillingButton() {
       try {
         const result = await refreshBillingStatus();
         if (result.status === "error") toast.error(result.message);
-        else toast.success(result.message ?? "Billing status refreshed.");
+        else toast.success(result.message ?? m.done);
         router.refresh();
       } catch {
-        toast.error("Couldn't refresh billing status. Please try again.");
+        toast.error(m.failed);
       }
     });
   }
@@ -29,7 +31,7 @@ export function RefreshBillingButton() {
   return (
     <Button variant="ghost" size="sm" onClick={refresh} disabled={pending} aria-disabled={pending}>
       {pending ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
-      {pending ? "Refreshing…" : "Refresh status"}
+      {pending ? m.pending : m.label}
     </Button>
   );
 }

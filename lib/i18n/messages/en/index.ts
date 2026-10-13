@@ -1,3 +1,4 @@
+import { enApp } from "@/lib/i18n/messages/en/app";
 import { enClient } from "@/lib/i18n/messages/en/client";
 import { marketing } from "@/lib/i18n/messages/en/marketing";
 import { tools } from "@/lib/i18n/messages/en/tools";
@@ -22,6 +23,8 @@ export const en = {
   samples,
   site,
   plans,
+  /** The app's strings (lib/i18n/app.ts); unlike the rest, they reach the browser. */
+  app: enApp,
 };
 
 export type Messages = typeof en;

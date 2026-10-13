@@ -24,6 +24,9 @@ const UI_FILES = [
   "components/i18n/*.tsx",
   "components/settings/language-settings.tsx",
   "components/layout/root-document.tsx",
+  // Phase 2: the app.
+  "app/(app)/**/*.tsx",
+  "components/{dashboard,projects,settings,auth,credits,billing,analyzer,stories,episodes,media}/**/*.tsx",
 ];
 
 /** Copy modules: any phrase in a string literal too. */
@@ -33,10 +36,28 @@ const COPY_FILES = [
   "components/marketing/sample-production.ts",
   "lib/billing/public-pricing.ts",
   "lib/seo.ts",
+  // Phase 2: the app's label and copy modules.
+  "lib/i18n/app.ts",
+  "components/analyzer/labels.ts",
+  "components/stories/labels.ts",
+  "components/stories/brief-values.ts",
+  "components/episodes/labels.ts",
+  "components/media/labels.ts",
+  "components/media/shot-labels.ts",
+  "components/media/project-media-labels.ts",
+  "components/dashboard/credit-costs.ts",
+  "components/projects/delete-copy.ts",
+  "lib/onboarding.ts",
+  "lib/billing/display.ts",
 ];
 
 /** Not migrated yet, with the phase that migrates them. */
-const PENDING: Readonly<Record<string, string>> = {};
+const PENDING: Readonly<Record<string, string>> = {
+  // The error boundaries (Phase 3, with the server's error messages).
+  "app/(app)/error.tsx": "phase 3",
+  "app/(app)/dashboard/error.tsx": "phase 3",
+  "app/(app)/billing/error.tsx": "phase 3",
+};
 
 /**
  * Literals that are not UI copy, by file and exact text, with the reason.

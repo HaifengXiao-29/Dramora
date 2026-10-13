@@ -16,14 +16,16 @@ import {
   type BriefOption,
   type StoryBriefValues,
 } from "@/components/stories/brief-values";
-import { creditsLabel } from "@/components/stories/labels";
 import { newRequestId } from "@/components/stories/request-id";
 import { StoryBriefFields } from "@/components/stories/story-brief-fields";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import type { CreditTopUpPath } from "@/lib/billing/credit-path";
-import { formatCredits } from "@/lib/config/credits";
 import { storyOperationCost } from "@/lib/config/stories";
+import { creditsLabel } from "@/lib/i18n/app";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { formatNumber, t } from "@/lib/i18n/format";
+import { rich } from "@/lib/i18n/rich";
 import { createStoryAction, type StoryFormState } from "@/lib/stories/actions";
 import { cn } from "@/lib/utils";
 
@@ -41,8 +43,7 @@ type NewStoryFormProps = {
 };
 
 const ID_PREFIX = "new-story";
-const CONNECTION_ERROR =
-  "We couldn't confirm your story was saved — the connection may have dropped. Try again: resubmitting the same brief won't create it twice or charge you twice.";
+const AMOUNT = "font-medium text-foreground";
 const initialState: StoryFormState = { status: "idle" };
 
 /** True for Next.js control flow (the success redirect), which must propagate. */
@@ -64,6 +65,8 @@ export function NewStoryForm({
   creditPath,
   cancelHref,
 }: NewStoryFormProps) {
+  const i18n = useAppI18n();
+  const m = i18n.m.stories.newForm;
   const [values, setValues] = useState<StoryBriefValues>(defaults);
   /** Errors found before submitting; replaced by the server's answer on the next submission. */
   const [localErrors, setLocalErrors] = useState<BriefErrors | null>(null);
@@ -94,7 +97,7 @@ export function NewStoryForm({
           throw error;
         }
         // The request may or may not have reached the server: keep the id so a retry replays it.
-        return { status: "error", message: CONNECTION_ERROR };
+        return { status: "error", message: m.connectionError };
       } finally {
         submitting.current = false;
       }
@@ -129,7 +132,7 @@ export function NewStoryForm({
       event.preventDefault();
       return;
     }
-    const found = checkBrief(values);
+    const found = checkBrief(values, i18n);
     const first = BRIEF_FIELD_ORDER.find((name) => found[name]);
     if (first) {
       event.preventDefault();
@@ -148,11 +151,8 @@ export function NewStoryForm({
       {!available ? (
         <Alert>
           <CircleAlert />
-          <AlertTitle>The Story Generator isn&apos;t available here</AlertTitle>
-          <AlertDescription>
-            No AI provider is configured in this environment, so stories can&apos;t be generated. You can still save
-            your brief and generate it later. Nothing will be charged.
-          </AlertDescription>
+          <AlertTitle>{m.unavailableTitle}</AlertTitle>
+          <AlertDescription>{m.unavailableBody}</AlertDescription>
         </Alert>
       ) : null}
 
@@ -179,11 +179,14 @@ export function NewStoryForm({
         {available && insufficient ? (
           <Alert id="new-story-blocked-reason" role="status">
             <TriangleAlert />
-            <AlertTitle>Not enough credits to generate</AlertTitle>
+            <AlertTitle>{m.insufficientTitle}</AlertTitle>
             <AlertDescription>
               <p>
-                Generating the story costs {creditsLabel(cost)} and you have {creditsLabel(balance ?? 0)}. You can save
-                the brief now and generate it from the story page later. <CreditTopUpHint path={creditPath} />
+                {rich(
+                  m.insufficientBody,
+                  { hint: () => <CreditTopUpHint path={creditPath} i18n={i18n} /> },
+                  { cost: creditsLabel(cost, i18n), balance: creditsLabel(balance ?? 0, i18n) },
+                )}
               </p>
             </AlertDescription>
           </Alert>
@@ -193,39 +196,32 @@ export function NewStoryForm({
           <p className="flex items-start gap-2">
             <Coins className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <span>
-              {generates ? (
-                <>
-                  Generating the story costs <span className="font-medium text-foreground">{creditsLabel(cost)}</span>{" "}
-                  — overview, characters, world and season arc.
-                </>
-              ) : (
-                <>
-                  Saving the brief is free. Generating the story costs{" "}
-                  <span className="font-medium text-foreground">{creditsLabel(cost)}</span>.
-                </>
-              )}{" "}
-              {balance === null ? (
-                "Balance unavailable."
-              ) : (
-                <>
-                  You have{" "}
-                  <span className={cn("font-medium text-foreground", insufficient && "text-destructive")}>
-                    {formatCredits(balance)} {balance === 1 ? "credit" : "credits"}
-                  </span>
-                  .
-                </>
-              )}
+              {rich(m.costAndBalance, {
+                cost: () =>
+                  rich(
+                    generates ? m.costGenerates : m.costSaves,
+                    { b: (text) => <span className={AMOUNT}>{text}</span> },
+                    { cost: creditsLabel(cost, i18n) },
+                  ),
+                balance: () =>
+                  balance === null
+                    ? m.balanceUnavailable
+                    : rich(
+                        m.balance,
+                        { b: (text) => <span className={cn(AMOUNT, insufficient && "text-destructive")}>{text}</span> },
+                        { balance: creditsLabel(balance, i18n) },
+                      ),
+              })}
             </span>
           </p>
           <p className="pl-6 text-xs">
-            The episode outline is a separate step from the story page: {creditsLabel(outlineCost)} for {episodeCount}{" "}
-            episodes. If a generation fails, your credits are refunded automatically.
+            {t(m.outlineNote, { cost: creditsLabel(outlineCost, i18n), count: formatNumber(episodeCount, i18n.locale) })}
           </p>
         </div>
 
         <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-end">
           <Button asChild variant="outline" className="h-11 px-4 lg:h-9">
-            <Link href={cancelHref}>Cancel</Link>
+            <Link href={cancelHref}>{m.cancel}</Link>
           </Button>
           <Button
             type="submit"
@@ -238,24 +234,21 @@ export function NewStoryForm({
             {pending ? (
               <>
                 <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                {generates ? "Writing your story…" : "Saving…"}
+                {generates ? m.writing : m.saving}
               </>
             ) : generates ? (
-              `Create & generate · ${creditsLabel(cost)}`
+              t(m.createAndGenerate, { cost: creditsLabel(cost, i18n) })
             ) : available ? (
-              "Save brief"
+              m.saveBrief
             ) : (
-              "Save brief without generating"
+              m.saveWithoutGenerating
             )}
           </Button>
         </div>
 
         <div role="status" aria-live="polite">
           {pending && generates ? (
-            <p className="text-sm font-medium">
-              Writing your story — this usually takes under a minute. If you leave, it keeps going and appears in
-              Stories when it&apos;s ready.
-            </p>
+            <p className="text-sm font-medium">{m.writingStatus}</p>
           ) : null}
         </div>
       </div>

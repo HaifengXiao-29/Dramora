@@ -15,6 +15,10 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { EPISODE_LENGTHS, STORY_LIMITS, STORY_PLATFORMS } from "@/lib/config/stories";
+import { episodeLengthDisplay, type AppI18n } from "@/lib/i18n/app";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { formatNumber, t } from "@/lib/i18n/format";
+import { rich } from "@/lib/i18n/rich";
 import { PROJECT_GENRES } from "@/lib/projects/constants";
 import { cn } from "@/lib/utils";
 
@@ -28,12 +32,12 @@ import { cn } from "@/lib/utils";
 
 /** Radix Select can't hold an empty value; this stands for "none" and is sent as "". */
 const NONE = "__none__";
-const numberFormat = new Intl.NumberFormat("en-US");
 const EPISODE_COUNTS = Array.from(
   { length: STORY_LIMITS.episodesMax - STORY_LIMITS.episodesMin + 1 },
   (_, index) => STORY_LIMITS.episodesMin + index,
 );
 const SELECT_CLASS = "w-full data-[size=default]:h-11 lg:data-[size=default]:h-9";
+const HINT_LINK = "font-medium text-foreground underline underline-offset-4";
 
 type StoryBriefFieldsProps = {
   /** Prefix for element ids, unique per form on the page. */
@@ -48,6 +52,11 @@ type StoryBriefFieldsProps = {
 };
 
 export function StoryBriefFields({ idPrefix, values, onChange, errors, disabled, projects, analyses }: StoryBriefFieldsProps) {
+  const i18n = useAppI18n();
+  const m = i18n.m.stories.fields;
+  /** A field's label with "(optional)" after it. */
+  const optional = (label: string) =>
+    rich(m.withOptional, { o: (text) => <span className="font-normal text-muted-foreground">{text}</span> }, { label });
   const id = (field: BriefField) => briefFieldId(idPrefix, field);
   /** Connects a field to its error and (optional) hint for screen readers. */
   const describe = (field: BriefField, hint?: string) => {
@@ -59,17 +68,17 @@ export function StoryBriefFields({ idPrefix, values, onChange, errors, disabled,
   return (
     <div className="space-y-8">
       <fieldset disabled={disabled} className="min-w-0 space-y-5">
-        <legend className="text-sm font-semibold">The idea</legend>
+        <legend className="text-sm font-semibold">{m.idea}</legend>
 
         <div className="space-y-2">
-          <Label htmlFor={id("title")}>Working title</Label>
+          <Label htmlFor={id("title")}>{m.titleLabel}</Label>
           <Input
             id={id("title")}
             name="title"
             required
             maxLength={STORY_LIMITS.titleMax}
             autoComplete="off"
-            placeholder="e.g. The Contract Bride"
+            placeholder={m.titlePlaceholder}
             value={values.title}
             onChange={(event) => onChange("title", event.target.value)}
             className="h-11 lg:h-9"
@@ -79,38 +88,37 @@ export function StoryBriefFields({ idPrefix, values, onChange, errors, disabled,
         </div>
 
         <div className="space-y-2">
-          <Label htmlFor={id("premise")}>Premise</Label>
+          <Label htmlFor={id("premise")}>{m.premiseLabel}</Label>
           <p id={`${id("premise")}-hint`} className="text-xs text-muted-foreground">
-            The concept in your own words: who it&apos;s about, what they want, what stands in the way. At least{" "}
-            {STORY_LIMITS.premiseMin} characters.
+            {t(m.premiseHint, { min: STORY_LIMITS.premiseMin })}
           </p>
           <Textarea
             id={id("premise")}
             name="premise"
             required
-            placeholder="e.g. A broke violinist agrees to a one-year fake marriage with a cold heir — then discovers his family ruined hers…"
+            placeholder={m.premisePlaceholder}
             value={values.premise}
             onChange={(event) => onChange("premise", event.target.value)}
             className="max-h-[28rem] min-h-36 resize-y leading-relaxed"
             {...describe("premise", `${id("premise")}-hint ${id("premise")}-counter`)}
           />
           <FieldError id={`${id("premise")}-error`} errors={errors.premise} />
-          <PremiseCounter id={`${id("premise")}-counter`} length={values.premise.trim().length} />
+          <PremiseCounter id={`${id("premise")}-counter`} length={values.premise.trim().length} i18n={i18n} />
         </div>
       </fieldset>
 
       <fieldset disabled={disabled} className="min-w-0 space-y-5">
-        <legend className="text-sm font-semibold">Style</legend>
+        <legend className="text-sm font-semibold">{m.style}</legend>
 
         <div className="grid gap-5 sm:grid-cols-2">
           <OptionalSelect
             id={id("genre")}
             name="genre"
-            label="Genre"
+            label={optional(m.genre)}
             value={values.genre}
             onChange={(value) => onChange("genre", value)}
-            noneLabel="Not specified"
-            options={PROJECT_GENRES.map((genre) => ({ id: genre.value, label: genre.label }))}
+            noneLabel={m.notSpecified}
+            options={PROJECT_GENRES.map((genre) => ({ id: genre.value, label: i18n.m.labels.genres[genre.value] }))}
             errors={errors.genre}
             disabled={disabled}
             describe={describe("genre")}
@@ -118,11 +126,14 @@ export function StoryBriefFields({ idPrefix, values, onChange, errors, disabled,
           <OptionalSelect
             id={id("platform")}
             name="platform"
-            label="Platform"
+            label={optional(m.platform)}
             value={values.platform}
             onChange={(value) => onChange("platform", value)}
-            noneLabel="Not specified"
-            options={STORY_PLATFORMS.map((platform) => ({ id: platform.value, label: platform.label }))}
+            noneLabel={m.notSpecified}
+            options={STORY_PLATFORMS.map((platform) => ({
+              id: platform.value,
+              label: i18n.m.labels.storyPlatforms[platform.value],
+            }))}
             errors={errors.platform}
             disabled={disabled}
             describe={describe("platform")}
@@ -132,14 +143,14 @@ export function StoryBriefFields({ idPrefix, values, onChange, errors, disabled,
         <div className="grid gap-5 sm:grid-cols-2">
           <div className="space-y-2">
             <Label htmlFor={id("tone")}>
-              Tone <span className="font-normal text-muted-foreground">(optional)</span>
+              {optional(m.tone)}
             </Label>
             <Input
               id={id("tone")}
               name="tone"
               maxLength={STORY_LIMITS.toneMax}
               autoComplete="off"
-              placeholder="e.g. Tense, bittersweet"
+              placeholder={m.tonePlaceholder}
               value={values.tone}
               onChange={(event) => onChange("tone", event.target.value)}
               className="h-11 lg:h-9"
@@ -149,14 +160,14 @@ export function StoryBriefFields({ idPrefix, values, onChange, errors, disabled,
           </div>
           <div className="space-y-2">
             <Label htmlFor={id("targetAudience")}>
-              Target audience <span className="font-normal text-muted-foreground">(optional)</span>
+              {optional(m.audience)}
             </Label>
             <Input
               id={id("targetAudience")}
               name="targetAudience"
               maxLength={STORY_LIMITS.audienceMax}
               autoComplete="off"
-              placeholder="e.g. Women 25–40 who love romance reversals"
+              placeholder={m.audiencePlaceholder}
               value={values.targetAudience}
               onChange={(event) => onChange("targetAudience", event.target.value)}
               className="h-11 lg:h-9"
@@ -168,11 +179,11 @@ export function StoryBriefFields({ idPrefix, values, onChange, errors, disabled,
       </fieldset>
 
       <fieldset disabled={disabled} className="min-w-0 space-y-5">
-        <legend className="text-sm font-semibold">Format</legend>
+        <legend className="text-sm font-semibold">{m.format}</legend>
 
         <div className="grid gap-5 sm:grid-cols-2">
           <div className="space-y-2">
-            <Label htmlFor={id("episodeCount")}>Episodes</Label>
+            <Label htmlFor={id("episodeCount")}>{m.episodes}</Label>
             <input type="hidden" name="episodeCount" value={values.episodeCount} />
             <Select value={values.episodeCount} onValueChange={(value) => onChange("episodeCount", value)} disabled={disabled}>
               <SelectTrigger id={id("episodeCount")} className={SELECT_CLASS} {...describe("episodeCount")}>
@@ -181,7 +192,7 @@ export function StoryBriefFields({ idPrefix, values, onChange, errors, disabled,
               <SelectContent>
                 {EPISODE_COUNTS.map((count) => (
                   <SelectItem key={count} value={String(count)}>
-                    {count} episodes
+                    {t(m.episodeCountOption, { count: formatNumber(count, i18n.locale) })}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -189,7 +200,7 @@ export function StoryBriefFields({ idPrefix, values, onChange, errors, disabled,
             <FieldError id={`${id("episodeCount")}-error`} errors={errors.episodeCount} />
           </div>
           <div className="space-y-2">
-            <Label htmlFor={id("episodeLengthSeconds")}>Episode length</Label>
+            <Label htmlFor={id("episodeLengthSeconds")}>{m.episodeLength}</Label>
             <input type="hidden" name="episodeLengthSeconds" value={values.episodeLengthSeconds} />
             <Select
               value={values.episodeLengthSeconds}
@@ -202,7 +213,7 @@ export function StoryBriefFields({ idPrefix, values, onChange, errors, disabled,
               <SelectContent>
                 {EPISODE_LENGTHS.map((length) => (
                   <SelectItem key={length.value} value={String(length.value)}>
-                    {length.label}
+                    {episodeLengthDisplay(length.value, i18n)}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -213,32 +224,30 @@ export function StoryBriefFields({ idPrefix, values, onChange, errors, disabled,
       </fieldset>
 
       <fieldset disabled={disabled} className="min-w-0 space-y-5">
-        <legend className="text-sm font-semibold">Connections</legend>
+        <legend className="text-sm font-semibold">{m.connections}</legend>
 
         <OptionalSelect
           id={id("projectId")}
           name="projectId"
-          label="Project"
+          label={optional(m.project)}
           value={values.projectId}
           onChange={(value) => onChange("projectId", value)}
-          noneLabel="No project"
+          noneLabel={m.noProject}
           options={projects}
           errors={errors.projectId}
           disabled={disabled}
           describe={describe("projectId", `${id("projectId")}-hint`)}
           hint={
             <p id={`${id("projectId")}-hint`} className="text-xs text-muted-foreground">
-              {projects.length > 0 ? (
-                "Keep this story with one of your projects."
-              ) : (
-                <>
-                  You don&apos;t have any projects yet.{" "}
-                  <Link href="/dashboard/projects/new" className="font-medium text-foreground underline underline-offset-4">
-                    Create a project
-                  </Link>{" "}
-                  to keep your work together, or continue without one.
-                </>
-              )}
+              {projects.length > 0
+                ? m.projectHint
+                : rich(m.noProjectsHint, {
+                    link: (text) => (
+                      <Link href="/dashboard/projects/new" className={HINT_LINK}>
+                        {text}
+                      </Link>
+                    ),
+                  })}
             </p>
           }
         />
@@ -246,27 +255,25 @@ export function StoryBriefFields({ idPrefix, values, onChange, errors, disabled,
         <OptionalSelect
           id={id("sourceAnalysisId")}
           name="sourceAnalysisId"
-          label="Inspiration"
+          label={optional(m.inspiration)}
           value={values.sourceAnalysisId}
           onChange={(value) => onChange("sourceAnalysisId", value)}
-          noneLabel="No inspiration"
+          noneLabel={m.noInspiration}
           options={analyses}
           errors={errors.sourceAnalysisId}
           disabled={disabled}
           describe={describe("sourceAnalysisId", `${id("sourceAnalysisId")}-hint`)}
           hint={
             <p id={`${id("sourceAnalysisId")}-hint`} className="text-xs text-muted-foreground">
-              {analyses.length > 0 ? (
-                "Borrow the hooks, pacing and structure of one of your completed analyses — never its characters or plot."
-              ) : (
-                <>
-                  No completed analyses yet.{" "}
-                  <Link href="/dashboard/analyzer" className="font-medium text-foreground underline underline-offset-4">
-                    Analyze a drama
-                  </Link>{" "}
-                  to borrow its structure, or continue without one.
-                </>
-              )}
+              {analyses.length > 0
+                ? m.inspirationHint
+                : rich(m.noAnalysesHint, {
+                    link: (text) => (
+                      <Link href="/dashboard/analyzer" className={HINT_LINK}>
+                        {text}
+                      </Link>
+                    ),
+                  })}
             </p>
           }
         />
@@ -290,7 +297,8 @@ function OptionalSelect({
 }: {
   id: string;
   name: BriefField;
-  label: string;
+  /** The label, with "(optional)" after it. */
+  label: React.ReactNode;
   value: string;
   onChange: (value: string) => void;
   noneLabel: string;
@@ -303,7 +311,7 @@ function OptionalSelect({
   return (
     <div className="min-w-0 space-y-2">
       <Label htmlFor={id}>
-        {label} <span className="font-normal text-muted-foreground">(optional)</span>
+        {label}
       </Label>
       <input type="hidden" name={name} value={value} />
       <Select value={value || NONE} onValueChange={(next) => onChange(next === NONE ? "" : next)} disabled={disabled}>
@@ -325,7 +333,9 @@ function OptionalSelect({
   );
 }
 
-function PremiseCounter({ id, length }: { id: string; length: number }) {
+function PremiseCounter({ id, length, i18n }: { id: string; length: number; i18n: AppI18n }) {
+  const m = i18n.m.stories.fields;
+  const format = (value: number) => formatNumber(value, i18n.locale);
   const { premiseMin, premiseMax } = STORY_LIMITS;
   const over = length > premiseMax;
   const short = length < premiseMin;
@@ -335,15 +345,14 @@ function PremiseCounter({ id, length }: { id: string; length: number }) {
   return (
     <div className="text-xs">
       <p id={id} className={cn("tabular-nums", over ? "font-medium text-destructive" : "text-muted-foreground")}>
-        {numberFormat.format(length)} / {numberFormat.format(premiseMax)} characters
         {over
-          ? ` · ${numberFormat.format(length - premiseMax)} over the limit`
+          ? t(m.premiseCounterOver, { length: format(length), max: format(premiseMax), count: format(length - premiseMax) })
           : short && length > 0
-            ? ` · ${numberFormat.format(premiseMin - length)} more needed`
-            : null}
+            ? t(m.premiseCounterShort, { length: format(length), max: format(premiseMax), count: format(premiseMin - length) })
+            : t(m.premiseCounter, { length: format(length), max: format(premiseMax) })}
       </p>
       <p className="sr-only" aria-live="polite">
-        {bucket === "over" ? "The premise is over the character limit." : bucket === "ok" ? "The premise is long enough." : ""}
+        {bucket === "over" ? m.premiseOverAnnouncement : bucket === "ok" ? m.premiseOkAnnouncement : ""}
       </p>
     </div>
   );

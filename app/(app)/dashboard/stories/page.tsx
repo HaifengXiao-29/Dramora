@@ -4,22 +4,23 @@ import Link from "next/link";
 
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { PageHeader } from "@/components/dashboard/page-header";
-import { creditsLabel } from "@/components/stories/labels";
 import { StoryList } from "@/components/stories/story-list";
 import { Button } from "@/components/ui/button";
 import { requireUser } from "@/lib/auth/session";
 import { episodeOperationCost } from "@/lib/config/episodes";
 import { getProjects } from "@/lib/db/projects";
 import { listStories } from "@/lib/db/stories";
+import { creditsLabel } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
+import { getAppI18n } from "@/lib/i18n/messages";
+import { getRequestLocale } from "@/lib/i18n/request";
 import { logger } from "@/lib/logger";
 import { getStoryService } from "@/lib/stories/service";
 
-export const metadata: Metadata = {
-  title: "Stories",
-};
-
-/** Where episode scripts are written (the Episode Generator starts from a story's outline). */
-const SCRIPT_COST = creditsLabel(episodeOperationCost("episode"));
+export async function generateMetadata(): Promise<Metadata> {
+  const { m } = getAppI18n(await getRequestLocale());
+  return { title: m.stories.listPage.title };
+}
 
 async function settleInterrupted(userId: string) {
   // Fails and refunds generations that were interrupted mid-run, so balances
@@ -42,6 +43,10 @@ async function loadFirstPage() {
 
 export default async function StoriesPage() {
   const { user } = await requireUser();
+  const i18n = getAppI18n(await getRequestLocale());
+  const m = i18n.m.stories.listPage;
+  // Where episode scripts are written (the Episode Generator starts from a story's outline).
+  const scriptCost = creditsLabel(episodeOperationCost("episode"), i18n);
   await settleInterrupted(user.id);
 
   const [firstPage, projects] = await Promise.all([loadFirstPage(), getProjects()]);
@@ -52,7 +57,7 @@ export default async function StoriesPage() {
     <Button asChild className="h-11 px-4 lg:h-8 lg:px-2.5">
       <Link href="/dashboard/stories/new">
         <Plus aria-hidden="true" />
-        New story
+        {m.newStory}
       </Link>
     </Button>
   );
@@ -60,27 +65,27 @@ export default async function StoriesPage() {
   return (
     <div className="space-y-8">
       <PageHeader
-        title="Stories"
-        description={`Turn an idea into a structured short-drama series: overview, characters, world, season arc and episode outline. Episode scripts are written from a story's outline — open a story and pick an episode (${SCRIPT_COST} each).`}
+        title={m.title}
+        description={t(m.description, { scriptCost })}
         actions={hasStories ? newStoryButton : null}
       />
 
       {!firstPage ? (
         <p className="text-sm text-muted-foreground" role="alert">
-          We couldn&apos;t load your stories. Please refresh to try again.
+          {m.loadFailed}
         </p>
       ) : !hasStories ? (
         <EmptyState
           icon={BookOpen}
-          title="No stories yet"
-          description={`Start from a premise — or one of your analyses — and generate a story you can refine part by part. Then outline its episodes and write each episode's script from the outline (${SCRIPT_COST} each).`}
+          title={m.emptyTitle}
+          description={t(m.emptyDescription, { scriptCost })}
           action={newStoryButton}
           className="py-20"
         />
       ) : (
         <section aria-labelledby="stories-list-heading">
           <h2 id="stories-list-heading" className="sr-only">
-            Your stories
+            {m.listHeading}
           </h2>
           <StoryList initialPage={firstPage} projectNames={projectNames} />
         </section>

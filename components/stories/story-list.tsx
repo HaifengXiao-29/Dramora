@@ -7,10 +7,12 @@ import { toast } from "sonner";
 
 import { StoryStatusBadge } from "@/components/stories/story-status-badge";
 import { Button } from "@/components/ui/button";
-import { platformLabel } from "@/lib/config/stories";
 import type { StoryPage, StorySummary } from "@/lib/db/stories";
 import { formatDateTime } from "@/lib/format";
-import { genreLabel } from "@/lib/projects/constants";
+import { genreDisplay, platformDisplay, type AppI18n } from "@/lib/i18n/app";
+import { useAppI18n } from "@/lib/i18n/app-client";
+import { formatNumber, plural } from "@/lib/i18n/format";
+import { rich } from "@/lib/i18n/rich";
 import { loadMoreStories } from "@/lib/stories/actions";
 
 type StoryListProps = {
@@ -23,6 +25,8 @@ type StoryListProps = {
 
 /** The user's stories, newest first, with cursor-based "Load more". The first page is server-rendered. */
 export function StoryList({ initialPage, projectNames, projectId }: StoryListProps) {
+  const i18n = useAppI18n();
+  const m = i18n.m.stories.list;
   const [items, setItems] = useState<StorySummary[]>(initialPage.items);
   const [cursor, setCursor] = useState(initialPage.nextCursor);
   const [announcement, setAnnouncement] = useState("");
@@ -44,7 +48,7 @@ export function StoryList({ initialPage, projectNames, projectId }: StoryListPro
         result = await loadMoreStories(cursor, projectId);
       } catch {
         // Network failure: keep what's shown, let the user retry.
-        toast.error("Couldn't load more stories. Please try again.");
+        toast.error(m.loadMoreFailed);
         return;
       }
       if (result.status === "error") {
@@ -56,7 +60,9 @@ export function StoryList({ initialPage, projectNames, projectId }: StoryListPro
       setItems((current) => [...current, ...fresh]);
       setCursor(result.page.nextCursor);
       setAnnouncement(
-        fresh.length === 0 ? "No more stories." : `Loaded ${fresh.length} more ${fresh.length === 1 ? "story" : "stories"}.`,
+        fresh.length === 0
+          ? m.noMore
+          : plural(m.loadedMore, fresh.length, i18n.locale, { count: formatNumber(fresh.length, i18n.locale) }),
       );
       setFocusId(fresh[0]?.id ?? null);
     });
@@ -64,9 +70,14 @@ export function StoryList({ initialPage, projectNames, projectId }: StoryListPro
 
   return (
     <div className="space-y-4">
-      <ul ref={listRef} className="-mx-2 divide-y" aria-label="Stories, newest first">
+      <ul ref={listRef} className="-mx-2 divide-y" aria-label={m.label}>
         {items.map((item) => (
-          <StoryRow key={item.id} item={item} projectName={item.projectId ? projectNames[item.projectId] : undefined} />
+          <StoryRow
+            key={item.id}
+            item={item}
+            projectName={item.projectId ? projectNames[item.projectId] : undefined}
+            i18n={i18n}
+          />
         ))}
       </ul>
 
@@ -78,24 +89,25 @@ export function StoryList({ initialPage, projectNames, projectId }: StoryListPro
         <div className="flex justify-center">
           <Button variant="outline" className="h-11 px-4" onClick={loadMore} disabled={pending} aria-disabled={pending}>
             {pending ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
-            {pending ? "Loading…" : "Load more"}
+            {pending ? m.loading : m.loadMore}
           </Button>
         </div>
       ) : items.length > initialPage.items.length || initialPage.nextCursor ? (
-        <p className="text-center text-xs text-muted-foreground">That&apos;s everything.</p>
+        <p className="text-center text-xs text-muted-foreground">{m.everything}</p>
       ) : null}
     </div>
   );
 }
 
-function StoryRow({ item, projectName }: { item: StorySummary; projectName?: string }) {
-  const genre = genreLabel(item.genre);
-  const platform = platformLabel(item.platform);
+function StoryRow({ item, projectName, i18n }: { item: StorySummary; projectName?: string; i18n: AppI18n }) {
+  const m = i18n.m.stories.list;
+  const genre = genreDisplay(item.genre, i18n);
+  const platform = platformDisplay(item.platform, i18n);
   const details = [
-    projectName ?? "No project",
+    projectName ?? m.noProject,
     genre,
     platform,
-    `${item.episodeCount} ${item.episodeCount === 1 ? "episode" : "episodes"}`,
+    plural(m.episodes, item.episodeCount, i18n.locale, { count: formatNumber(item.episodeCount, i18n.locale) }),
   ].filter((value): value is string => Boolean(value));
 
   return (
@@ -109,7 +121,10 @@ function StoryRow({ item, projectName }: { item: StorySummary; projectName?: str
           >
             {item.title}
           </Link>
-          <StoryStatusBadge state={item.hasVersion ? { kind: "generated", versionNumber: null } : { kind: "draft" }} />
+          <StoryStatusBadge
+            state={item.hasVersion ? { kind: "generated", versionNumber: null } : { kind: "draft" }}
+            i18n={i18n}
+          />
         </div>
         <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
           {details.map((detail, index) => (
@@ -122,7 +137,11 @@ function StoryRow({ item, projectName }: { item: StorySummary; projectName?: str
           <span className="flex items-center gap-x-2">
             <span aria-hidden="true">·</span>
             <span>
-              Updated <time dateTime={item.updatedAt}>{formatDateTime(item.updatedAt)}</time>
+              {rich(
+                m.updated,
+                { time: (date) => <time dateTime={item.updatedAt}>{date}</time> },
+                { date: formatDateTime(item.updatedAt, i18n.locale) },
+              )}
             </span>
           </span>
         </p>

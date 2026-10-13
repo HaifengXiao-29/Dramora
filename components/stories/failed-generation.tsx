@@ -4,6 +4,8 @@ import { GenerateDialog } from "@/components/stories/generate-dialog";
 import { generatingLabel, generationCreditOutcome, retryCopy } from "@/components/stories/labels";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import type { StoryVersionSummary } from "@/lib/db/stories";
+import { EN_APP, type AppI18n } from "@/lib/i18n/app";
+import { t } from "@/lib/i18n/format";
 import { describeStoryFailure } from "@/lib/stories/errors";
 
 /**
@@ -19,6 +21,7 @@ export function FailedGeneration({
   hasOutline,
   episodeCount,
   retryCost = null,
+  i18n = EN_APP,
 }: {
   version: StoryVersionSummary;
   characterNames: readonly string[];
@@ -28,20 +31,21 @@ export function FailedGeneration({
   episodeCount: number;
   /** Server-decided cost of trying again, or null when it can't be retried from here. */
   retryCost?: number | null;
+  i18n?: AppI18n;
 }) {
-  const credits = generationCreditOutcome(version);
-  const attempted = generatingLabel(version, characterNames);
-  const copy = retryCopy(version, characterNames, { hasOutline, episodeCount });
+  const m = i18n.m.stories.failed;
+  const credits = generationCreditOutcome(version, i18n);
+  const attempted = generatingLabel(version, characterNames, i18n);
+  const copy = retryCopy(version, characterNames, { hasOutline, episodeCount }, i18n);
   return (
     // Not role="alert": it describes the page as loaded; the page's status line announces it.
     <Alert role="note" className="border-destructive/30">
       <CircleAlert className="text-destructive" />
-      <AlertTitle>The last generation didn&apos;t complete</AlertTitle>
+      <AlertTitle>{m.title}</AlertTitle>
       <AlertDescription>
         <p>
           {/* What was attempted ("Rewriting Victor Shen"), not a completed-version label. */}
-          {attempted}: {describeStoryFailure(version.errorCode)} {credits.description} Your story is unchanged — you
-          can try again.
+          {t(m.body, { attempted, failure: describeStoryFailure(version.errorCode), outcome: credits.description })}
         </p>
         {retryCost !== null ? (
           <div className="mt-3">
@@ -55,7 +59,7 @@ export function FailedGeneration({
               title={copy.title}
               description={copy.description}
               // The only "Try again" on the page, inside the alert that names the attempt.
-              triggerLabel="Try again"
+              triggerLabel={i18n.m.stories.actions.tryAgain}
               confirmLabel={copy.confirmLabel}
               directionPlaceholder={copy.directionPlaceholder}
               initialDirection={version.direction}

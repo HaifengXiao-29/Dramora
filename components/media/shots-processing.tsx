@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
+import { useAppI18n } from "@/lib/i18n/app-client";
 import { refreshMediaAction } from "@/lib/media/actions";
 
 /**
@@ -104,6 +105,7 @@ export function startShotsPolling(options: ShotsPollingOptions): () => void {
 }
 
 export function ShotsProcessing({ clip }: { /** A clip is among the running jobs (they take much longer). */ clip: boolean }) {
+  const m = useAppI18n().m.media.processing;
   const router = useRouter();
   const [exhausted, setExhausted] = useState(false);
   const [checking, startTransition] = useTransition();
@@ -144,15 +146,9 @@ export function ShotsProcessing({ clip }: { /** A clip is among the running jobs
         <Loader2 className="mt-0.5 size-4 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden="true" />
       )}
       <div className="min-w-0 space-y-2">
-        <p className="font-medium">{exhausted ? "This is taking longer than usual" : "Checking on your shots"}</p>
+        <p className="font-medium">{exhausted ? m.exhausted.title : m.shots.title}</p>
         <p className="text-muted-foreground">
-          {exhausted
-            ? clip
-              ? "Clips can take a long time at the provider. If one doesn't finish, it's marked as failed and your credits are refunded automatically. You won't be charged twice."
-              : "If a generation doesn't finish, it's marked as failed and your credits are refunded automatically. You won't be charged twice."
-            : clip
-              ? "A clip is being made. Clips usually take a few minutes at the provider and sometimes much longer — this section keeps checking on its own, and you can leave and come back."
-              : "A keyframe is queued or generating. This section updates on its own — you can also leave and come back."}
+          {exhausted ? (clip ? m.exhausted.clip : m.exhausted.body) : clip ? m.shots.clip : m.shots.keyframe}
         </p>
         {exhausted ? (
           <Button variant="outline" className="h-11 px-4 lg:h-8 lg:px-2.5" onClick={checkAgain} disabled={checking} aria-disabled={checking}>
@@ -161,7 +157,7 @@ export function ShotsProcessing({ clip }: { /** A clip is among the running jobs
             ) : (
               <RefreshCw aria-hidden="true" />
             )}
-            {checking ? "Checking…" : "Check again"}
+            {checking ? m.checking : m.checkAgain}
           </Button>
         ) : null}
       </div>
