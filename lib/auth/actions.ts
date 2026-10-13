@@ -17,6 +17,7 @@ import {
   validationErrorState,
   type FormState,
 } from "@/lib/forms";
+import { syncLocaleAfterSignIn } from "@/lib/i18n/sync";
 import { logger } from "@/lib/logger";
 import { createClient } from "@/lib/supabase/server";
 import { loginSchema, signupSchema } from "@/lib/validation/auth";
@@ -70,13 +71,15 @@ export async function login(
   }
 
   const supabase = await createClient();
-  const { error } = await supabase.auth.signInWithPassword(parsed.data);
+  const { data, error } = await supabase.auth.signInWithPassword(parsed.data);
 
   if (error) {
     logger.warn("auth.login_failed", { code: error.code, status: error.status });
     return { status: "error", message: loginErrorMessage(error), values: { email } };
   }
 
+  // The account's language wins on this device too (never fails the sign-in).
+  if (data.user) await syncLocaleAfterSignIn(supabase, data.user.id);
   revalidatePath("/", "layout");
   redirect(safeRedirectPath(getFormString(formData, "next")));
 }
@@ -147,6 +150,8 @@ export async function signup(
   // Email confirmation disabled: the user is signed in immediately.
   if (data.session) {
     logger.info("auth.signup_completed", { userId: data.user?.id });
+    // The new account keeps the language this device is using.
+    if (data.user) await syncLocaleAfterSignIn(supabase, data.user.id);
     revalidatePath("/", "layout");
     redirect(ROUTES.dashboard);
   }

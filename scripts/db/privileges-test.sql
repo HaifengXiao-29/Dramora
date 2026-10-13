@@ -188,7 +188,7 @@ select pg_temp.expect_none('authenticated can read exactly the intended columns'
   intended (tbl, col) as (
     select t.tbl, unnest(t.cols)
       from (values
-        ('profiles', array['id', 'email', 'display_name', 'avatar_url', 'created_at', 'updated_at']),
+        ('profiles', array['id', 'email', 'display_name', 'avatar_url', 'locale', 'created_at', 'updated_at']),
         ('projects', array['id', 'user_id', 'name', 'description', 'genre', 'status', 'created_at', 'updated_at']),
         ('credit_balances', array['id', 'user_id', 'balance', 'lifetime_credits', 'created_at', 'updated_at']),
         ('credit_transactions', array['id', 'seq', 'user_id', 'amount', 'balance_after', 'type', 'description',
@@ -296,7 +296,7 @@ select pg_temp.expect_none('authenticated can write exactly the intended columns
        and has_table_privilege('authenticated', c.oid, p.priv)
   ),
   intended (tbl, col, priv) as (values
-    ('profiles', 'display_name', 'UPDATE'), ('profiles', 'avatar_url', 'UPDATE'),
+    ('profiles', 'display_name', 'UPDATE'), ('profiles', 'avatar_url', 'UPDATE'), ('profiles', 'locale', 'UPDATE'),
 
     ('projects', 'user_id', 'INSERT'), ('projects', 'name', 'INSERT'), ('projects', 'description', 'INSERT'),
     ('projects', 'genre', 'INSERT'), ('projects', 'status', 'INSERT'),

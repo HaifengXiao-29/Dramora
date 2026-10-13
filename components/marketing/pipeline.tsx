@@ -1,8 +1,10 @@
 import { Container } from "@/components/layout/container";
-import { PIPELINE_STAGES, RailNode, segmentClass } from "@/components/marketing/kit/stage-rail";
+import { RailNode, getPipelineStages, segmentClass } from "@/components/marketing/kit/stage-rail";
 import { SlugRow } from "@/components/marketing/kit/slug-row";
 import { StatusChip } from "@/components/marketing/kit/status-chip";
 import { formatStageCost, type StageStatus } from "@/lib/config/release";
+import { DEFAULT_LOCALE, type Locale } from "@/lib/i18n/config";
+import { getMessages } from "@/lib/i18n/messages";
 import { cn } from "@/lib/utils";
 
 /** Hollow nodes take the band's color; their ring brightens while the stage is hovered. */
@@ -36,9 +38,11 @@ const SEGMENT_X = "top-[6px] -right-[53px]";
  * in six columns on a horizontal rail whose live lead-in starts at the viewport
  * edge; below xl they are ledger rows on a vertical rail.
  */
-export function Pipeline() {
-  const first = PIPELINE_STAGES[0];
-  const lastIndex = PIPELINE_STAGES.length - 1;
+export function Pipeline({ locale = DEFAULT_LOCALE }: { locale?: Locale } = {}) {
+  const copy = getMessages(locale).home.pipeline;
+  const stages = getPipelineStages(locale);
+  const first = stages[0];
+  const lastIndex = stages.length - 1;
 
   return (
     <section
@@ -47,15 +51,13 @@ export function Pipeline() {
       className="scroll-mt-20 overflow-x-clip border-y bg-bar"
     >
       <Container className="py-16 md:py-20 lg:py-24">
-        <SlugRow name="How it works" />
+        <SlugRow name={copy.slug} />
         <div className="mt-6 grid gap-y-5 lg:grid-cols-12 lg:gap-x-8">
           <h2 id="how-it-works-heading" className="type-display-l lg:col-span-6 xl:col-span-7">
-            Every stage feeds the next.
+            {copy.heading}
           </h2>
           <p className="type-lead lg:col-span-6 lg:col-start-7 lg:self-end xl:col-span-5 xl:col-start-8">
-            Most AI tools jump from a prompt to a clip. Here the structure carries forward: an analysis informs your
-            story, the story&apos;s outline drives each episode script, and each script breaks down into scenes for
-            production.
+            {copy.lead}
           </p>
         </div>
 
@@ -71,8 +73,8 @@ export function Pipeline() {
             )}
           />
           <ol className="xl:grid xl:grid-cols-6 xl:gap-x-8">
-            {PIPELINE_STAGES.map((stage, index) => {
-              const next = PIPELINE_STAGES[index + 1];
+            {stages.map((stage, index) => {
+              const next = stages[index + 1];
               const isFirst = index === 0;
               return (
                 <li
@@ -147,20 +149,20 @@ export function Pipeline() {
                     </h3>
                     <dl className="col-span-full row-3 mt-2 grid gap-y-2.5 md:col-[2/-1] md:row-[1/-1] md:mt-0 md:grid-cols-2 md:gap-x-6 md:pt-1 xl:mt-5 xl:grid-cols-1 xl:gap-y-4 xl:pt-0">
                       <div className="hidden md:block">
-                        <dt className="text-faint type-chip">You bring</dt>
+                        <dt className="text-faint type-chip">{copy.youBring}</dt>
                         {/* Fixed heights at xl keep labels, chips and costs on shared baselines across the six columns. */}
                         <dd className="text-sm text-muted-foreground md:mt-1.5 xl:min-h-[4lh]">{stage.bring}</dd>
                       </div>
                       <div className="md:block">
-                        <dt className="sr-only text-faint type-chip md:not-sr-only">You get</dt>
+                        <dt className="sr-only text-faint type-chip md:not-sr-only">{copy.youGet}</dt>
                         <dd className="text-sm text-muted-foreground md:mt-1.5">{stage.get}</dd>
                       </div>
                     </dl>
                     <div className="col-2 row-1 md:col-1 md:row-3 md:mt-4 xl:mt-auto xl:pt-6">
-                      <StatusChip status={stage.status} />
+                      <StatusChip status={stage.status} locale={locale} />
                     </div>
                     <p className="col-span-full row-4 mt-2 text-muted-foreground type-meta md:col-1 md:mt-2 xl:min-h-[3lh]">
-                      {formatStageCost(stage.id)}
+                      {formatStageCost(stage.id, locale)}
                     </p>
                   </div>
                 </li>
@@ -169,10 +171,7 @@ export function Pipeline() {
           </ol>
         </div>
 
-        <p className="mt-10 max-w-[64ch] pl-8 text-sm text-faint md:mt-12 xl:pl-0">
-          The structure is the asset. The models behind each stage can change; the hooks, arcs and episodes you build
-          are what carry forward.
-        </p>
+        <p className="mt-10 max-w-[64ch] pl-8 text-sm text-faint md:mt-12 xl:pl-0">{copy.footnote}</p>
       </Container>
     </section>
   );

@@ -19,6 +19,10 @@ const PAGE_VIEW_PATTERNS: readonly RegExp[] = [
   // Free SEO tools: the index and one page per tool slug (lowercase, hyphenated).
   /^\/tools$/,
   /^\/tools\/[a-z0-9]+(?:-[a-z0-9]+){0,9}$/,
+  // The same pages in Chinese under /zh (review item R-14).
+  /^\/zh$/,
+  /^\/zh\/tools$/,
+  /^\/zh\/tools\/[a-z0-9]+(?:-[a-z0-9]+){0,9}$/,
 ];
 
 /**

@@ -207,8 +207,9 @@ npx supabase migration list                      # every local migration now has
 - [ ] Never run `supabase db reset --linked` or
       `supabase migration down --linked` against production: they reset or
       roll back the linked remote database.
-- [ ] History shows 24 migrations, `20261002213000` … `20261011182658`. In the
-      SQL editor:
+- [ ] History shows 25 migrations, `20261002213000` … `20261012030306`
+      (`20261012030306_profile_locale`: the interface-language column, R-14;
+      additive, deploy it before the i18n code). In the SQL editor:
       `select version from supabase_migrations.schema_migrations order by version;`
 - [ ] No CHECK constraint was left `NOT VALID`. `20261009120000_hardening`
       validates its new checks and, instead of failing, leaves one `NOT VALID`

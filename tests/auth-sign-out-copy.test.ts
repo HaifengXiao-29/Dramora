@@ -33,7 +33,7 @@ vi.mock("@/components/ui/dropdown-menu", () => {
   };
 });
 
-import SettingsPage from "@/app/dashboard/settings/page";
+import SettingsPage from "@/app/(app)/dashboard/settings/page";
 import { LogoutButton } from "@/components/auth/logout-button";
 import { UserMenu } from "@/components/dashboard/user-menu";
 

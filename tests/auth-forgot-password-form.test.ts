@@ -22,7 +22,7 @@ vi.mock("react", async (importOriginal) => {
 });
 vi.mock("@/lib/auth/password-actions", () => ({ requestPasswordReset: vi.fn() }));
 
-import { ForgotPasswordForm } from "@/app/(auth)/forgot-password/forgot-password-form";
+import { ForgotPasswordForm } from "@/app/(app)/(auth)/forgot-password/forgot-password-form";
 import { resetEmailSentMessage } from "@/lib/auth/password-errors";
 
 const EXPIRED = "That password reset link is invalid or has expired";

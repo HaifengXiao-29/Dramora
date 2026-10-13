@@ -1332,7 +1332,7 @@ describe("logging", () => {
 
 describe("time budget", () => {
   it("ends every run before the analyzer page's maxDuration, which ends before runs count as stale", () => {
-    const page = readFileSync("app/dashboard/analyzer/page.tsx", "utf8");
+    const page = readFileSync("app/(app)/dashboard/analyzer/page.tsx", "utf8");
     const maxDurationMs = Number(/export const maxDuration = (\d+);/.exec(page)?.[1]) * 1000;
     const { deadlineMs, timeoutMs } = AI_OPERATIONS.analyzeDrama;
 

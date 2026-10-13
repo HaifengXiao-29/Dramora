@@ -8,6 +8,7 @@ import { endLocalSession } from "@/lib/auth/session-cookies";
 import { unverifiedSession } from "@/lib/auth/stored-session";
 import { allowCallbackAttempt } from "@/lib/auth/throttle";
 import { isSupabaseConfigured } from "@/lib/env";
+import { syncLocaleAfterSignIn } from "@/lib/i18n/sync";
 import { logger } from "@/lib/logger";
 import { withNotice } from "@/lib/notices";
 import { createClient } from "@/lib/supabase/server";
@@ -131,6 +132,8 @@ export async function GET(request: NextRequest) {
         // this browser, on its way to the reset page.
         if (isRecovery && isRecoveryExchange(data) && data.user) {
           await markRecovery(data.user.id);
+          // The reset page follows the account's language.
+          await syncLocaleAfterSignIn(supabase, data.user.id);
           return NextResponse.redirect(nextUrl);
         }
         await endConfirmationSession(supabase);

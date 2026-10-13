@@ -257,8 +257,9 @@ describe("signing in after the proxy held back a refresh", () => {
     expect(await redirectOf(login({ status: "idle" }, form))).toBe("/dashboard");
     await settle();
 
-    // The old session was never refreshed, not even by creating the client.
-    expect(calls).toEqual(["POST /auth/v1/token?grant_type=password"]);
+    // The old session was never refreshed, not even by creating the client. The
+    // one other call reads the account's language with the new session (R-14).
+    expect(calls).toEqual(["POST /auth/v1/token?grant_type=password", "GET /rest/v1/profiles"]);
     const written = store.writes.filter(({ name, value }) => name.startsWith(SESSION_COOKIE) && value).map(({ name }) => name);
     expect(written).toEqual([`${SESSION_COOKIE}.0`, `${SESSION_COOKIE}.1`]);
     const after = apply(browser, store.writes);
@@ -304,7 +305,8 @@ describe("a password reset link behind a held-back refresh", () => {
     expect(answer.headers.get("location")).toBe(`${SITE}/reset-password`);
     await settle();
     // The code was exchanged; the old session was never refreshed.
-    expect(calls).toEqual(["POST /auth/v1/token?grant_type=pkce"]);
+    // Plus the account's language, read with the recovery session (R-14).
+    expect(calls).toEqual(["POST /auth/v1/token?grant_type=pkce", "GET /rest/v1/profiles"]);
 
     const after = apply(browser, store.writes);
     expect(sessionCookies(after)).toEqual([`${SESSION_COOKIE}.0`, `${SESSION_COOKIE}.1`]);

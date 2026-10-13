@@ -104,7 +104,7 @@ vi.mock("@/components/media/video-shots", async (importOriginal) => {
   };
 });
 
-const { default: EpisodePage } = await import("@/app/dashboard/stories/[id]/episodes/[number]/page");
+const { default: EpisodePage } = await import("@/app/(app)/dashboard/stories/[id]/episodes/[number]/page");
 
 const AVAILABLE = { available: true, imageProvider: "gemini", video: { available: true, provider: "kling" } } as const;
 

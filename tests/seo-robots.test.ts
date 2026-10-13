@@ -78,10 +78,18 @@ describe("robots.txt", () => {
 });
 
 describe("sitemap.xml", () => {
-  it("lists exactly the home page, the tools index and each published tool page", () => {
+  it("lists exactly the home page, the tools index and each published tool page, in English and Chinese", () => {
     const xml = resolveRouteData(sitemap(), "sitemap");
     const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]);
-    expect(locs).toEqual([SITE, `${SITE}/tools`, ...PUBLISHED_TOOLS.map((tool) => `${SITE}${toolPath(tool.slug)}`)]);
+    expect(locs).toEqual([
+      SITE,
+      `${SITE}/tools`,
+      ...PUBLISHED_TOOLS.map((tool) => `${SITE}${toolPath(tool.slug)}`),
+      // The same pages under /zh (R-14).
+      `${SITE}/zh`,
+      `${SITE}/zh/tools`,
+      ...PUBLISHED_TOOLS.map((tool) => `${SITE}/zh${toolPath(tool.slug)}`),
+    ]);
   });
 
   it("lists no duplicate, private or uncrawlable URL", () => {

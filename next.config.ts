@@ -103,6 +103,10 @@ function securityHeaders(): { key: string; value: string }[] {
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // One root layout per shell (public English, public Chinese, app) keeps each
+  // page's <html lang> right without making the static public pages dynamic;
+  // unmatched URLs then render app/global-not-found.tsx (review item R-14).
+  experimental: { globalNotFound: true },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders() }];
   },

@@ -3,22 +3,25 @@ import { LiveFrame } from "@/components/marketing/kit/live-frame";
 import { SlugRow } from "@/components/marketing/kit/slug-row";
 import { ToolPageLink } from "@/components/marketing/kit/tool-page-link";
 import { StatusChip } from "@/components/marketing/kit/status-chip";
-import { SAMPLE_SERIES } from "@/components/marketing/sample-production";
+import { getSampleProduction } from "@/components/marketing/sample-production";
 import { CREDIT_COSTS, EPISODES_PER_OUTLINE_CHARGE, episodeOutlineCost, formatCredits } from "@/lib/config/credits";
-import { STAGES, formatStageCost, statusVerb } from "@/lib/config/release";
-import { STORY_LIMITS, episodeLengthLabel } from "@/lib/config/stories";
-import { genreLabel } from "@/lib/projects/constants";
+import { STAGES, formatStageCost, getStages } from "@/lib/config/release";
+import { STORY_LIMITS } from "@/lib/config/stories";
 import { cn } from "@/lib/utils";
+import { DEFAULT_LOCALE, type Locale } from "@/lib/i18n/config";
+import { plural, t } from "@/lib/i18n/format";
+import { getMessages, type Messages } from "@/lib/i18n/messages";
+import { rich } from "@/lib/i18n/rich";
 
-const STORY = STAGES.story;
+type StoryMessages = Messages["samples"]["story"];
 
 /**
  * This section draws the real Story Generator (story bible and episode
  * outline) in a LiveFrame, so it may only render while both stages are live:
  * if either status ever changes, typecheck fails here until the showcase goes
- * back to a ConceptFrame.
+ * back to a ConceptFrame. The copy is keyed by this status too.
  */
-const STAGE_STATUSES = [STORY.status, STAGES.episodes.status] satisfies "live"[];
+const STAGE_STATUSES = [STAGES.story.status, STAGES.episodes.status] satisfies "live"[];
 const STATUS = STAGE_STATUSES[0];
 
 const pad = (value: number) => String(value).padStart(2, "0");
@@ -27,37 +30,37 @@ const pad = (value: number) => String(value).padStart(2, "0");
  * e.g. "20 per outline of up to 10 episodes, 40 for 11–20": outlines are
  * charged per started block of episodes (lib/config/credits.ts).
  */
-function outlineCost(): string {
+function outlineCost(m: StoryMessages): string {
   const block = EPISODES_PER_OUTLINE_CHARGE;
   const max = STORY_LIMITS.episodesMax;
-  const base = formatCredits(episodeOutlineCost(block));
-  if (max <= block) return `${base} per outline`;
+  const cost = formatCredits(episodeOutlineCost(block));
+  if (max <= block) return t(m.outlineCost.single, { cost });
   if (Math.ceil(max / block) === 2) {
-    return `${base} per outline of up to ${block} episodes, ${formatCredits(episodeOutlineCost(max))} for ${block + 1}–${max}`;
+    return t(m.outlineCost.twoBlocks, {
+      cost,
+      block,
+      maxCost: formatCredits(episodeOutlineCost(max)),
+      next: block + 1,
+      max,
+    });
   }
-  return `${base} per started block of ${block} outlined episodes`;
+  return t(m.outlineCost.blocks, { cost, block });
 }
 
 /** e.g. "5 to regenerate one character or episode". */
-function regenerationCost(): string {
+function regenerationCost(m: StoryMessages): string {
   const character = CREDIT_COSTS.REGENERATE_STORY_CHARACTER;
   const episode = CREDIT_COSTS.REGENERATE_OUTLINE_EPISODE;
   return character === episode
-    ? `${formatCredits(character)} to regenerate one character or episode`
-    : `${formatCredits(character)} to regenerate one character, ${formatCredits(episode)} one episode`;
+    ? t(m.regenerationCost.same, { cost: formatCredits(character) })
+    : t(m.regenerationCost.different, { character: formatCredits(character), episode: formatCredits(episode) });
 }
 
-const SPEC = [
-  {
-    term: "Input",
-    detail: `Your premise, genre, tone, audience, platform and ${STORY_LIMITS.episodesMin}–${STORY_LIMITS.episodesMax} episodes — optionally one of your analyses as inspiration.`,
-  },
-  { term: "Output", detail: "Logline · Premise · Characters · World · Season arc · Episode outline" },
-  {
-    term: "Cost",
-    detail: `${formatStageCost("story")} · ${outlineCost()} · ${regenerationCost()}. Shown before you run it; refunded if a generation fails.`,
-  },
-];
+/** "The bride — wants the truth", or "A stranger — wants: not yet revealed". English capitalizes the role. */
+function castLine(m: StoryMessages, role: string, want: string | null, locale: Locale): string {
+  const subject = locale === "en" ? `${role.charAt(0).toUpperCase()}${role.slice(1)}` : role;
+  return want === null ? t(m.castLine.unknown, { role: subject }) : t(m.castLine.known, { role: subject, want });
+}
 
 /*
  * Inside the light "app" island, secondary text is the app foreground at 70%
@@ -67,50 +70,64 @@ const ISLAND_LABEL = "text-[11px] leading-4 font-medium tracking-[0.06em] text-a
 const ISLAND_SECONDARY = "text-app-foreground/70";
 const ISLAND_PILL = "inline-flex h-6 items-center rounded-full bg-app-muted px-2.5 text-xs font-medium whitespace-nowrap";
 
-/** "The bride — wants the truth", or "A stranger — wants: not yet revealed". */
-function castLine(role: string, want: string | null): string {
-  const motive = want === null ? "wants: not yet revealed" : `wants ${want}`;
-  return `${role.charAt(0).toUpperCase()}${role.slice(1)} — ${motive}`;
-}
-
 /**
  * SC. 05 — the Story Generator, live: a premise becomes a story bible and an
  * episode outline. The frame (first from lg, so the layout mirrors SC. 04) is
  * a simplified rendering of the story workspace for the fictional sample
- * series. Status, tool name, verb and costs come from config.
+ * series. Status, tool name and costs come from config.
  */
-export function StoryShowcase() {
+export function StoryShowcase({ locale = DEFAULT_LOCALE }: { locale?: Locale } = {}) {
+  const stages = getStages(locale);
+  const m = getMessages(locale).samples;
+  const spec = [
+    {
+      id: "input",
+      term: m.common.spec.input,
+      detail: t(m.story.spec.input, { min: STORY_LIMITS.episodesMin, max: STORY_LIMITS.episodesMax }),
+    },
+    { id: "output", term: m.common.spec.output, detail: m.story.spec.output },
+    {
+      id: "cost",
+      term: m.common.spec.cost,
+      detail: t(m.story.spec.cost, {
+        story: formatStageCost("story", locale),
+        outline: outlineCost(m.story),
+        regeneration: regenerationCost(m.story),
+      }),
+    },
+  ];
+
   return (
     <section id="story" aria-labelledby="story-heading" className="scroll-mt-20 border-t py-16 md:py-24 lg:py-28">
       <Container className="grid gap-y-10 md:gap-y-12 lg:grid-cols-12 lg:items-center lg:gap-x-8">
         <div className="min-w-0 lg:col-span-4 lg:col-start-9">
-          <SlugRow name={`${STORY.name} & ${STAGES.episodes.name}`} aside={<StatusChip status={STATUS} />} />
+          <SlugRow
+            name={t(m.story.slug, { story: stages.story.name, episodes: stages.episodes.name })}
+            aside={<StatusChip status={STATUS} locale={locale} />}
+          />
           <h2 id="story-heading" className="mt-6 type-display-l">
-            Turn a premise into a season.
+            {m.story.heading}
           </h2>
           <p className="mt-6 max-w-[56ch] text-base leading-[1.6] text-muted-foreground">
-            {`Write a short brief — or start from one of your analyses, which lends its storytelling patterns, not its plot. The ${STORY.tool} ${statusVerb(STATUS)} draft a story bible — logline, premise, characters and relationships, world and season arc — then an episode-by-episode outline, each episode with a hook, a conflict, major events and a cliffhanger.`}
+            {t(m.story.intro[STATUS], { tool: stages.story.tool })}
           </p>
-          <p className="mt-4 max-w-[56ch] text-base leading-[1.6] text-muted-foreground">
-            Regenerate the whole story, one character, the outline or a single episode, with a short direction if you
-            like. Every completed generation is saved as a version; restore any recent one from the version history.
-          </p>
+          <p className="mt-4 max-w-[56ch] text-base leading-[1.6] text-muted-foreground">{m.story.body}</p>
           <dl className="mt-6 border-b sm:mt-8">
-            {SPEC.map((row) => (
+            {spec.map((row) => (
               <div
-                key={row.term}
-                className={cn("grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 border-t py-3 sm:grid-cols-[7rem_minmax(0,1fr)] sm:gap-x-6 sm:py-4 lg:grid-cols-1 lg:gap-1.5", row.term === "Output" && "max-sm:hidden")}
+                key={row.id}
+                className={cn("grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 border-t py-3 sm:grid-cols-[7rem_minmax(0,1fr)] sm:gap-x-6 sm:py-4 lg:grid-cols-1 lg:gap-1.5", row.id === "output" && "max-sm:hidden")}
               >
                 <dt className="text-faint type-label sm:pt-0.5 lg:pt-0">{row.term}</dt>
                 <dd className="text-sm leading-[1.5] text-muted-foreground">{row.detail}</dd>
               </div>
             ))}
           </dl>
-          <ToolPageLink slug="story-generator" className="mt-4" />
+          <ToolPageLink slug="story-generator" className="mt-4" locale={locale} />
         </div>
 
         <div className="min-w-0 lg:order-first lg:col-span-8 lg:col-start-1">
-          <StoryPreview />
+          <StoryPreview locale={locale} />
         </div>
       </Container>
     </section>
@@ -118,14 +135,16 @@ export function StoryShowcase() {
 }
 
 /** The story workspace for the fictional sample series, in a LiveFrame (also used on its tool page). */
-export function StoryPreview({ className }: { className?: string }) {
+export function StoryPreview({ className, locale = DEFAULT_LOCALE }: { className?: string; locale?: Locale }) {
+  const m = getMessages(locale).samples;
   return (
     <LiveFrame
-      label="Simplified view"
-      caption={`Simplified rendering of the live ${STORY.tool} workspace. The sample story is fictional.`}
+      label={m.common.simplifiedView}
+      caption={t(m.story.caption, { tool: getStages(locale).story.tool })}
       className={className}
+      locale={locale}
     >
-      <Workspace />
+      <Workspace locale={locale} />
     </LiveFrame>
   );
 }
@@ -136,8 +155,13 @@ export function StoryPreview({ className }: { className?: string }) {
  * episodes of the outline. The sections it leaves out are named in the last
  * line.
  */
-function Workspace() {
+function Workspace({ locale }: { locale: Locale }) {
+  const messages = getMessages(locale);
+  const m = messages.samples;
+  const { SAMPLE_SERIES } = getSampleProduction(locale);
   const remaining = SAMPLE_SERIES.episodeCount - SAMPLE_SERIES.episodes.length;
+  /** English pads episode numbers ("Ep. 01"); Chinese reads "第 1 集". */
+  const episodeNumber = (value: number) => (locale === "en" ? pad(value) : String(value));
 
   return (
     <div className="min-w-0">
@@ -145,33 +169,33 @@ function Workspace() {
         <div className="min-w-0">
           <p className="text-sm font-semibold">{SAMPLE_SERIES.title}</p>
           <p className={cn("mt-0.5 text-xs leading-[1.5]", ISLAND_SECONDARY)}>
-            {genreLabel(SAMPLE_SERIES.genre)} · {SAMPLE_SERIES.episodeCount} episodes ·{" "}
-            {episodeLengthLabel(SAMPLE_SERIES.episodeLengthSeconds)}
+            {m.genres[SAMPLE_SERIES.genre]} · {plural(m.common.episodeCount, SAMPLE_SERIES.episodeCount, locale)} ·{" "}
+            {messages.labels.episodeLengths[SAMPLE_SERIES.episodeLengthSeconds]}
           </p>
         </div>
-        <span className={ISLAND_PILL}>Version {SAMPLE_SERIES.currentVersion} · Current</span>
+        <span className={ISLAND_PILL}>{t(m.common.currentVersion, { version: SAMPLE_SERIES.currentVersion })}</span>
       </div>
 
       <dl className="grid md:grid-cols-2">
-        <WorkspaceItem label="Logline" className="border-t-0 md:col-span-2">
+        <WorkspaceItem label={m.story.labels.logline} className="border-t-0 md:col-span-2">
           {SAMPLE_SERIES.logline}
         </WorkspaceItem>
 
-        <WorkspaceItem label="Characters">
+        <WorkspaceItem label={m.common.characters}>
           <ul className="space-y-1.5">
-            {SAMPLE_SERIES.cast.map((member) => (
-              <li key={member.name}>
+            {SAMPLE_SERIES.cast.map((member, index) => (
+              <li key={index}>
                 <span className="font-medium">{member.name}</span>{" "}
-                <span className={ISLAND_SECONDARY}>— {castLine(member.role, member.want)}</span>
+                <span className={ISLAND_SECONDARY}>— {castLine(m.story, member.role, member.want, locale)}</span>
               </li>
             ))}
           </ul>
         </WorkspaceItem>
 
-        <WorkspaceItem label="Season arc" className="max-sm:hidden md:border-l">
+        <WorkspaceItem label={m.story.labels.seasonArc} className="max-sm:hidden md:border-l">
           <ol className="space-y-1.5">
-            {SAMPLE_SERIES.arc.map((point) => (
-              <li key={point.label} className="flex items-baseline gap-2">
+            {SAMPLE_SERIES.arc.map((point, index) => (
+              <li key={index} className="flex items-baseline gap-2">
                 <span className={cn("w-16 shrink-0 text-xs", ISLAND_SECONDARY)}>{point.label}</span>
                 <span>{point.beat}</span>
               </li>
@@ -179,7 +203,7 @@ function Workspace() {
           </ol>
         </WorkspaceItem>
 
-        <WorkspaceItem label="Episode outline" className="md:col-span-2">
+        <WorkspaceItem label={m.story.labels.outline} className="md:col-span-2">
           <ol className="grid gap-3 md:grid-cols-3 md:gap-4">
             {SAMPLE_SERIES.episodes.map((episode, index) => (
               <li
@@ -191,12 +215,14 @@ function Workspace() {
                 )}
               >
                 <p className="flex items-baseline gap-2">
-                  <span className={cn("shrink-0 text-xs tabular-nums", ISLAND_SECONDARY)}>Ep. {pad(episode.number)}</span>{" "}
+                  <span className={cn("shrink-0 text-xs tabular-nums", ISLAND_SECONDARY)}>
+                    {t(m.common.episodeShort, { number: episodeNumber(episode.number) })}
+                  </span>{" "}
                   <span className="font-medium">{episode.title}</span>
                 </p>
-                <p className={cn("mt-2", ISLAND_LABEL)}>Hook</p>
+                <p className={cn("mt-2", ISLAND_LABEL)}>{m.common.hook}</p>
                 <p className="mt-0.5 text-[13px] leading-[1.45]">{episode.hook}</p>
-                <p className={cn("mt-2", ISLAND_LABEL)}>Cliffhanger</p>
+                <p className={cn("mt-2", ISLAND_LABEL)}>{m.common.cliffhanger}</p>
                 <p className="mt-0.5 text-[13px] leading-[1.45]">{episode.cliffhanger}</p>
               </li>
             ))}
@@ -205,9 +231,17 @@ function Workspace() {
       </dl>
 
       <p className={cn("border-t border-app-border px-3 py-2.5 text-xs leading-[1.5] sm:px-4", ISLAND_SECONDARY)}>
-        + <span className="sm:hidden">Season arc · {remaining + 1} more episodes · </span>
-        <span className="max-sm:hidden">{remaining} more episodes · </span>
-        Premise · Core conflict · World · Version history
+        {rich(
+          m.story.more,
+          {
+            phone: (chunk) => <span className="sm:hidden">{chunk}</span>,
+            wide: (chunk) => <span className="max-sm:hidden">{chunk}</span>,
+          },
+          {
+            phoneMore: plural(m.story.moreEpisodes, remaining + 1, locale),
+            wideMore: plural(m.story.moreEpisodes, remaining, locale),
+          },
+        )}
       </p>
     </div>
   );

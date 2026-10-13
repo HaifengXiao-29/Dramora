@@ -2,11 +2,13 @@ import "server-only";
 
 import { normalizePageViewPath } from "@/lib/analytics/paths";
 import { PUBLISHED_TOOLS, TOOLS_INDEX_PATH, toolPath } from "@/lib/content/tools";
+import { LOCALES, localizedPath } from "@/lib/i18n/config";
 
 /**
  * The server's exact page-view allow-list: the public pages that exist — the
  * home page, the tools index and one page per published tool
- * (lib/content/tools.ts, the same routes the sitemap lists).
+ * (lib/content/tools.ts, the same routes the sitemap lists), in English and
+ * under /zh in Chinese.
  *
  * The browser pre-filters by path shape (lib/analytics/paths.ts, client-safe),
  * but anyone can POST a made-up path that merely looks right
@@ -15,9 +17,9 @@ import { PUBLISHED_TOOLS, TOOLS_INDEX_PATH, toolPath } from "@/lib/content/tools
  * real pages being counted. A path must pass both checks.
  */
 const COUNTED_PAGE_PATHS: ReadonlySet<string> = new Set(
-  ["/", TOOLS_INDEX_PATH, ...PUBLISHED_TOOLS.map((tool) => toolPath(tool.slug))].filter(
-    (path) => normalizePageViewPath(path) === path,
-  ),
+  LOCALES.flatMap((locale) =>
+    ["/", TOOLS_INDEX_PATH, ...PUBLISHED_TOOLS.map((tool) => toolPath(tool.slug))].map((path) => localizedPath(locale, path)),
+  ).filter((path) => normalizePageViewPath(path) === path),
 );
 
 /** The normalized path if it is a public page whose visits are counted, else null. */

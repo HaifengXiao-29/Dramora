@@ -49,3 +49,7 @@ supabase/.env
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# golden English renders for diffing (scripts/golden-renders.sh); the repo
+# keeps only their fingerprints, tests/golden/fingerprints.json
+/tests/golden/renders/

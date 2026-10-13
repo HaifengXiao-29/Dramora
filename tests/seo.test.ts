@@ -38,6 +38,12 @@ describe("robots and sitemap", () => {
       "https://example.com/tools/drama-analyzer",
       "https://example.com/tools/story-generator",
       "https://example.com/tools/episode-generator",
+      // The same pages in Chinese (R-14).
+      "https://example.com/zh",
+      "https://example.com/zh/tools",
+      "https://example.com/zh/tools/drama-analyzer",
+      "https://example.com/zh/tools/story-generator",
+      "https://example.com/zh/tools/episode-generator",
     ]);
     for (const url of urls) {
       for (const prefix of [...PRIVATE_PATH_PREFIXES, "/login", "/signup"]) expect(url).not.toContain(prefix);

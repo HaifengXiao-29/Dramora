@@ -2,32 +2,37 @@ import { Container } from "@/components/layout/container";
 import { CtaLink } from "@/components/marketing/kit/cta-link";
 import { SlugRow } from "@/components/marketing/kit/slug-row";
 import type { PublicPlan, PublicPricing } from "@/lib/billing/public-pricing";
-import { BILLING_POLICY_COPY } from "@/lib/billing/display";
-import { CREDIT_COSTS, FREE_SIGNUP_CREDITS, formatCredits } from "@/lib/config/credits";
-import { MARKETING_AUTH } from "@/lib/config/navigation";
+import { CREDIT_COSTS, EPISODES_PER_OUTLINE_CHARGE, FREE_SIGNUP_CREDITS } from "@/lib/config/credits";
+import { getMarketingNav } from "@/lib/config/navigation";
 import { BILLING_CURRENCY, isPaidPlanId } from "@/lib/config/plans";
 import {
   SEASON_EXAMPLE_CREDITS,
   STAGES,
-  STAGE_STATUS_LABEL,
+  getStageStatusLabels,
   isAnyCreditToolLive,
   toolsByStatus,
   type Stage,
   type StageId,
 } from "@/lib/config/release";
 import { cn } from "@/lib/utils";
+import { DEFAULT_LOCALE, type Locale } from "@/lib/i18n/config";
+import { formatNumber, t } from "@/lib/i18n/format";
+import { getMessages, type Messages } from "@/lib/i18n/messages";
+import { rich } from "@/lib/i18n/rich";
 
-/** What each credit-spending operation costs, in pipeline order. Amounts come from CREDIT_COSTS. */
+type RateId = keyof Messages["site"]["pricing"]["rates"];
+
+/** What each credit-spending operation costs, in pipeline order. Amounts come from CREDIT_COSTS; labels from the dictionaries by id. */
 const RATES = [
-  { stage: "analyze", label: "Analyze a drama", cost: CREDIT_COSTS.ANALYZE_DRAMA },
-  { stage: "story", label: "Generate a story", cost: CREDIT_COSTS.GENERATE_STORY },
-  { stage: "episodes", label: "Generate a 10-episode outline", cost: CREDIT_COSTS.GENERATE_EPISODE_OUTLINE },
-  { stage: "story", label: "Regenerate one character", cost: CREDIT_COSTS.REGENERATE_STORY_CHARACTER },
-  { stage: "episodes", label: "Regenerate one outline episode", cost: CREDIT_COSTS.REGENERATE_OUTLINE_EPISODE },
-  { stage: "scenes", label: "Generate an episode script", cost: CREDIT_COSTS.GENERATE_EPISODE_SCRIPT },
-  { stage: "scenes", label: "Regenerate one scene", cost: CREDIT_COSTS.REGENERATE_EPISODE_SCENE },
-  { stage: "scenes", label: "Rewrite one scene's dialogue", cost: CREDIT_COSTS.REGENERATE_EPISODE_SCENE },
-] as const satisfies readonly { stage: StageId; label: string; cost: number }[];
+  { id: "analyze", stage: "analyze", cost: CREDIT_COSTS.ANALYZE_DRAMA },
+  { id: "story", stage: "story", cost: CREDIT_COSTS.GENERATE_STORY },
+  { id: "outline", stage: "episodes", cost: CREDIT_COSTS.GENERATE_EPISODE_OUTLINE },
+  { id: "character", stage: "story", cost: CREDIT_COSTS.REGENERATE_STORY_CHARACTER },
+  { id: "outlineEpisode", stage: "episodes", cost: CREDIT_COSTS.REGENERATE_OUTLINE_EPISODE },
+  { id: "script", stage: "scenes", cost: CREDIT_COSTS.GENERATE_EPISODE_SCRIPT },
+  { id: "scene", stage: "scenes", cost: CREDIT_COSTS.REGENERATE_EPISODE_SCENE },
+  { id: "dialogue", stage: "scenes", cost: CREDIT_COSTS.REGENERATE_EPISODE_SCENE },
+] as const satisfies readonly { id: RateId; stage: StageId; cost: number }[];
 
 function stageStatus(id: StageId) {
   return (STAGES[id] as Stage).status;
@@ -37,10 +42,10 @@ const CURRENCY = BILLING_CURRENCY.toUpperCase();
 
 type Availability = { label: string; className: string };
 
-function availability(plan: PublicPlan): Availability {
-  if (!isPaidPlanId(plan.id)) return { label: "Available", className: "text-foreground" };
-  if (plan.purchasable) return { label: "Upgrade from Billing", className: "text-muted-foreground" };
-  return { label: "Not open yet", className: "text-faint" };
+function availability(plan: PublicPlan, labels: Messages["site"]["pricing"]["availability"]): Availability {
+  if (!isPaidPlanId(plan.id)) return { label: labels.available, className: "text-foreground" };
+  if (plan.purchasable) return { label: labels.upgrade, className: "text-muted-foreground" };
+  return { label: labels.closed, className: "text-faint" };
 }
 
 /**
@@ -48,47 +53,41 @@ function availability(plan: PublicPlan): Availability {
  * release status), then every plan in one semantic table. No plan is
  * highlighted and rows have no buttons; one "Get started" CTA below.
  */
-export function Pricing({ pricing }: { pricing: PublicPricing }) {
+export function Pricing({ pricing, locale = DEFAULT_LOCALE }: { pricing: PublicPricing; locale?: Locale }) {
+  const messages = getMessages(locale);
+  const m = messages.site.pricing;
+  const statusLabels = getStageStatusLabels(locale);
+  const { signup } = getMarketingNav(locale).auth;
   const { billingLive, plans } = pricing;
+  const credits = (amount: number) => formatNumber(amount, locale);
 
   const liveRates = RATES.filter((rate) => stageStatus(rate.stage) === "live").length;
   const allRatesLive = liveRates === RATES.length;
-  const ratesHeading =
-    liveRates === 0
-      ? "What credits will buy · Expected costs"
-      : allRatesLive
-        ? "What credits buy"
-        : "What credits buy · Costs";
+  const ratesHeading = liveRates === 0 ? m.ratesHeading.expected : allRatesLive ? m.ratesHeading.live : m.ratesHeading.mixed;
 
-  const firstCreditTool = toolsByStatus("in_development")[0] ?? toolsByStatus("planned")[0];
+  const firstCreditTool = toolsByStatus("in_development", locale)[0] ?? toolsByStatus("planned", locale)[0];
   const noCreditToolNote = isAnyCreditToolLive()
     ? null
     : firstCreditTool
-      ? `No tool spends credits yet — the ${firstCreditTool} will be the first.`
-      : "No tool spends credits yet.";
+      ? t(m.noCreditTool.first, { tool: firstCreditTool })
+      : m.noCreditTool.none;
 
   const footnote = billingLive
-    ? `Prices in ${CURRENCY}, billed monthly. ${BILLING_POLICY_COPY} Payments are processed by Stripe.`
-    : `Prices in ${CURRENCY}. Planned monthly prices; subject to change before paid plans open.`;
+    ? t(m.footnote.open, { currency: CURRENCY, policy: messages.plans.policy })
+    : t(m.footnote.closed, { currency: CURRENCY });
 
   return (
     <section id="pricing" aria-labelledby="pricing-heading" className="scroll-mt-20 py-16 md:py-20 lg:py-24">
       <Container className="grid gap-y-12 lg:grid-cols-12 lg:gap-x-8">
         <div className="min-w-0 lg:col-span-5">
-          <SlugRow name="Credits & plans" />
+          <SlugRow name={m.slug} />
           <h2 id="pricing-heading" className="mt-6 type-display-l">
-            <span className="block">Every tool on every plan.</span> <span className="block">Plans differ in credits.</span>
+            <span className="block">{m.headline.first}</span>{" "}
+            <span className="block">{m.headline.second}</span>
           </h2>
           <div className="mt-6 space-y-3">
-            <p className="text-pretty type-lead">
-              Credits pay for the AI tools; creating and managing projects, and editing your scripts, doesn&apos;t use
-              them. Every account starts with {formatCredits(FREE_SIGNUP_CREDITS)} credits on signup.
-            </p>
-            <p className="text-pretty type-lead">
-              {billingLive
-                ? "Paid plans add a monthly credit allowance. Start free, then upgrade from Billing whenever you need more."
-                : "Paid plans aren't open yet — the prices below are planned."}
-            </p>
+            <p className="text-pretty type-lead">{t(m.intro, { credits: credits(FREE_SIGNUP_CREDITS) })}</p>
+            <p className="text-pretty type-lead">{billingLive ? m.paidOpen : m.paidClosed}</p>
           </div>
 
           <div className="mt-10 max-w-[28rem]">
@@ -97,33 +96,35 @@ export function Pricing({ pricing }: { pricing: PublicPricing }) {
               {RATES.map((rate) => {
                 const status = stageStatus(rate.stage);
                 return (
-                  <div key={rate.label} className="flex items-baseline gap-3 py-1.5 text-sm">
+                  <div key={rate.id} className="flex items-baseline gap-3 py-1.5 text-sm">
                     <dt className="flex min-w-0 flex-1 items-baseline gap-3 text-foreground after:min-w-6 after:flex-1 after:border-b after:border-dotted after:border-line-planned after:content-['']">
                       <span>
-                        {rate.label}
+                        {t(m.rates[rate.id], { count: credits(EPISODES_PER_OUTLINE_CHARGE) })}
                         {liveRates > 0 && status !== "live" ? (
-                          <span className="ml-2 text-faint type-chip">{STAGE_STATUS_LABEL[status]}</span>
+                          <span className="ml-2 text-faint type-chip">{statusLabels[status]}</span>
                         ) : null}
                       </span>
                     </dt>
                     <dd className="font-medium text-foreground tabular-nums">
-                      {formatCredits(rate.cost)}
-                      <span className="sr-only"> credits</span>
+                      {credits(rate.cost)}
+                      <span className="sr-only">{` ${m.creditsUnit}`}</span>
                     </dd>
                   </div>
                 );
               })}
             </dl>
             <p className="mt-4 border-t pt-4 text-sm text-muted-foreground">
-              Example season: 1 story + 1 ten-episode outline + 10 episode scripts ={" "}
-              <span className="font-medium whitespace-nowrap text-foreground tabular-nums">
-                {formatCredits(SEASON_EXAMPLE_CREDITS)} credits
-              </span>
-              .
+              {rich(
+                m.exampleSeason,
+                {
+                  total: (text) => (
+                    <span className="font-medium whitespace-nowrap text-foreground tabular-nums">{text}</span>
+                  ),
+                },
+                { credits: credits(SEASON_EXAMPLE_CREDITS) },
+              )}
             </p>
-            {allRatesLive ? null : (
-              <p className="mt-2 text-faint type-meta">Expected costs may change before each tool launches.</p>
-            )}
+            {allRatesLive ? null : <p className="mt-2 text-faint type-meta">{m.expectedMayChange}</p>}
           </div>
         </div>
 
@@ -131,26 +132,26 @@ export function Pricing({ pricing }: { pricing: PublicPricing }) {
           {noCreditToolNote ? <p className="mb-4 text-sm text-muted-foreground">{noCreditToolNote}</p> : null}
 
           <table className="w-full border-collapse text-left">
-            <caption className="sr-only">Plans and credits</caption>
+            <caption className="sr-only">{m.table.caption}</caption>
             <thead>
               <tr className="border-b">
                 <th scope="col" className="pr-4 pb-3 text-left align-bottom text-faint type-label">
-                  Plan
+                  {m.table.plan}
                 </th>
                 <th scope="col" className="pr-4 pb-3 text-left align-bottom text-faint type-label">
-                  Price
+                  {m.table.price}
                 </th>
                 <th scope="col" className="pb-3 text-left align-bottom text-faint type-label sm:pr-4">
-                  Credits
+                  {m.table.credits}
                 </th>
                 <th scope="col" className="hidden pb-3 text-left align-bottom text-faint type-label sm:table-cell">
-                  Availability
+                  {m.table.availability}
                 </th>
               </tr>
             </thead>
             <tbody>
               {plans.map((plan) => {
-                const status = availability(plan);
+                const status = availability(plan, m.availability);
                 return (
                   <tr key={plan.id} className="border-b">
                     <th scope="row" className="py-4 pr-4 text-left align-baseline font-normal">
@@ -164,7 +165,7 @@ export function Pricing({ pricing }: { pricing: PublicPricing }) {
                       <span className="text-2xl leading-tight font-semibold text-foreground tabular-nums lg:text-[2rem]">
                         {plan.priceLabel}
                       </span>
-                      <span className="block text-faint type-meta"> / month</span>
+                      <span className="block text-faint type-meta">{` ${messages.plans.perMonth}`}</span>
                     </td>
                     <td className="py-4 align-baseline text-sm text-foreground tabular-nums sm:pr-4">
                       {plan.allowanceLabel}
@@ -178,14 +179,8 @@ export function Pricing({ pricing }: { pricing: PublicPricing }) {
             </tbody>
           </table>
 
-          <CtaLink
-            href={MARKETING_AUTH.signup.href}
-            variant="primary"
-            size="lg"
-            icon="right"
-            className="mt-8 w-full sm:w-auto"
-          >
-            {MARKETING_AUTH.signup.label}
+          <CtaLink href={signup.href} variant="primary" size="lg" icon="right" className="mt-8 w-full sm:w-auto">
+            {signup.label}
           </CtaLink>
           <p className="mt-4 max-w-[64ch] text-sm text-pretty text-faint">{footnote}</p>
         </div>

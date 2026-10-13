@@ -2897,7 +2897,7 @@ describe("costs", () => {
 
 describe("time budget", () => {
   it("the episode page (whose actions run script changes) allows a whole run, and ends before runs count as stale", () => {
-    const page = readFileSync("app/dashboard/stories/[id]/episodes/[number]/page.tsx", "utf8");
+    const page = readFileSync("app/(app)/dashboard/stories/[id]/episodes/[number]/page.tsx", "utf8");
     const maxDurationMs = Number(/export const maxDuration = (\d+);/.exec(page)?.[1]) * 1000;
     expect(maxDurationMs).toBeGreaterThan(0);
     for (const name of ["generateEpisodeScript", "regenerateEpisodeScene", "regenerateEpisodeDialogue"] as const) {

@@ -1,4 +1,5 @@
-import { STAGE_STATUS_LABEL, type StageStatus } from "@/lib/config/release";
+import { getStageStatusLabels, type StageStatus } from "@/lib/config/release";
+import { DEFAULT_LOCALE, type Locale } from "@/lib/i18n/config";
 import { cn } from "@/lib/utils";
 
 const CHIP: Record<StageStatus, { chip: string; dot: string }> = {
@@ -8,7 +9,7 @@ const CHIP: Record<StageStatus, { chip: string; dot: string }> = {
 };
 
 /** Release status, always spelled out; the dot is decorative. */
-export function StatusChip({ status, className }: { status: StageStatus; className?: string }) {
+export function StatusChip({ status, className, locale = DEFAULT_LOCALE }: { status: StageStatus; className?: string; locale?: Locale }) {
   const style = CHIP[status];
   return (
     <span
@@ -19,7 +20,7 @@ export function StatusChip({ status, className }: { status: StageStatus; classNa
       )}
     >
       <span aria-hidden="true" className={cn("size-1.5 rounded-full", style.dot)} />
-      {STAGE_STATUS_LABEL[status]}
+      {getStageStatusLabels(locale)[status]}
     </span>
   );
 }

@@ -17,6 +17,7 @@ import { checkResetRequest } from "@/lib/auth/throttle";
 import { getAppUrl, isSupabaseConfigured } from "@/lib/env";
 import { ERROR_MESSAGES } from "@/lib/errors";
 import { getFormString, validationErrorState, type FormState } from "@/lib/forms";
+import { syncLocaleAfterSignIn } from "@/lib/i18n/sync";
 import { logger } from "@/lib/logger";
 import { withNotice } from "@/lib/notices";
 import { createClient } from "@/lib/supabase/server";
@@ -108,6 +109,7 @@ export async function resetPassword(
 
   await clearRecovery();
   logger.info("auth.password_reset_completed", { userId: context.user.id });
+  await syncLocaleAfterSignIn(context.supabase, context.user.id);
   revalidatePath("/", "layout");
   redirect(withNotice(ROUTES.dashboard, "password-updated"));
 }

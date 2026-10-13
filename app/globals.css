@@ -343,3 +343,53 @@ html:has(.theme-studio) body {
     }
   }
 }
+/*
+ * Chinese pages (review item R-14; lib/cjk-fonts.ts). Unlayered on purpose:
+ * these must win over the utilities layer. Only `html:lang(zh-CN)` pages are
+ * affected, so English renders exactly as before. Geist, Geist Mono and
+ * Instrument Serif have no Chinese glyphs: each stack falls back per
+ * character to Noto Sans SC / Noto Serif SC — the web fonts on the Chinese
+ * public site (their variables), the system's copy or the system's Chinese
+ * fonts elsewhere (the var() fallbacks keep each stack valid where the
+ * variable is unset). Chinese has no letter case and is set without tracking, and needs
+ * no synthesized italics; `ch`-based measures are widened (one Chinese
+ * character is about two `ch`).
+ */
+html:lang(zh-CN) {
+  font-family:
+    var(--font-sans), var(--font-cjk-sans, "Noto Sans SC"), "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+    "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+}
+/* The Chinese public pages' wrapper (app/(site-zh)/zh/layout.tsx) defines the web fonts' variables. */
+.font-cjk {
+  font-family:
+    var(--font-sans), var(--font-cjk-sans, "Noto Sans SC"), "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+    "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+}
+html:lang(zh-CN) :is(.type-display-xl, .type-display-l, .type-display-m) {
+  /*
+   * "Instrument Serif" by name, not var(--font-instrument-serif): the variable
+   * ends in its own fallbacks (Georgia, serif), and the generic `serif` would
+   * catch every Chinese character before Noto Serif SC.
+   */
+  font-family:
+    "Instrument Serif", var(--font-cjk-serif, "Noto Serif SC"), "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC",
+    Georgia, serif;
+  letter-spacing: 0;
+}
+html:lang(zh-CN) :is(.type-label, .type-meta, .type-chip, .type-script, .font-mono) {
+  font-family:
+    var(--font-geist-mono), var(--font-cjk-sans, "Noto Sans SC"), "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", ui-monospace, monospace;
+}
+/* Not `.uppercase` in general: the screenplay format's own words stay uppercase in every language. */
+html:lang(zh-CN) :is(.type-label, .type-chip) {
+  text-transform: none;
+  letter-spacing: 0.02em;
+}
+html:lang(zh-CN) .type-display-l {
+  max-inline-size: 28ch;
+}
+html:lang(zh-CN) .italic {
+  font-style: normal;
+}

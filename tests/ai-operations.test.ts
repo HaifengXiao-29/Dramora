@@ -14,13 +14,13 @@ import { STORY_GENERATION_STALE_AFTER_MS } from "@/lib/config/stories";
  */
 
 const ROUTES: Record<string, { operations: AIOperationName[]; staleAfterMs: number }> = {
-  "app/dashboard/analyzer/page.tsx": { operations: ["analyzeDrama"], staleAfterMs: ANALYSIS_STALE_AFTER_MS },
-  "app/dashboard/stories/new/page.tsx": { operations: ["generateStoryBible"], staleAfterMs: STORY_GENERATION_STALE_AFTER_MS },
-  "app/dashboard/stories/[id]/page.tsx": {
+  "app/(app)/dashboard/analyzer/page.tsx": { operations: ["analyzeDrama"], staleAfterMs: ANALYSIS_STALE_AFTER_MS },
+  "app/(app)/dashboard/stories/new/page.tsx": { operations: ["generateStoryBible"], staleAfterMs: STORY_GENERATION_STALE_AFTER_MS },
+  "app/(app)/dashboard/stories/[id]/page.tsx": {
     operations: ["generateStoryBible", "generateEpisodeOutline", "regenerateStoryCharacter", "regenerateOutlineEpisode"],
     staleAfterMs: STORY_GENERATION_STALE_AFTER_MS,
   },
-  "app/dashboard/stories/[id]/episodes/[number]/page.tsx": {
+  "app/(app)/dashboard/stories/[id]/episodes/[number]/page.tsx": {
     operations: ["generateEpisodeScript", "regenerateEpisodeScene", "regenerateEpisodeDialogue"],
     staleAfterMs: EPISODE_GENERATION_STALE_AFTER_MS,
   },

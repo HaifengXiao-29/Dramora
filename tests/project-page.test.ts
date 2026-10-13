@@ -59,7 +59,7 @@ vi.mock("@/lib/media/service", () => ({ getMediaService: mocks.getMediaService }
 vi.mock("@/lib/media/actions", () => ({ cancelMediaJobAction: vi.fn() }));
 vi.mock("@/lib/logger", () => ({ logger: mocks.logger }));
 
-const { default: ProjectPage } = await import("@/app/dashboard/projects/[id]/page");
+const { default: ProjectPage } = await import("@/app/(app)/dashboard/projects/[id]/page");
 
 function story(id: string, hasVersion: boolean): StorySummary {
   return {

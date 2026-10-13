@@ -20,7 +20,7 @@ import { HOME_SEO, PUBLIC_ROUTES, pageTitle } from "@/lib/seo";
 // next/font only works under the Next.js compiler; the layouts just need class names.
 vi.mock("next/font/google", () => {
   const font = () => ({ className: "font", variable: "--font", style: { fontFamily: "font" } });
-  return { Geist: font, Geist_Mono: font, Instrument_Serif: font };
+  return { Geist: font, Geist_Mono: font, Instrument_Serif: font, Noto_Sans_SC: font, Noto_Serif_SC: font };
 });
 
 const require = createRequire(import.meta.url);
@@ -65,7 +65,7 @@ const ROOT_STATIC_FILES: StaticFiles = {
 };
 const SITE = "https://example.com";
 
-/** "/app/(marketing)/tools/[slug]/page.tsx" → "/tools/[slug]". */
+/** "/app/(site)/(shell)/tools/[slug]/page.tsx" → "/tools/[slug]". */
 function routeOf(pageFile: string): string {
   const segments = pageFile
     .replace(/^\/app/, "")
@@ -99,7 +99,7 @@ function toExport(mod: SegmentModule | null, params: Record<string, string>): Me
  * own (its layout, if any), then the page — the same items Next.js builds.
  */
 async function resolveHead(pageFile: string, pathname: string, params: Record<string, string> = {}) {
-  const directories = pageFile.split("/").slice(1, -1); // ["app", "(marketing)", "tools", "[slug]"]
+  const directories = pageFile.split("/").slice(1, -1); // ["app", "(site)", "tools", "[slug]"]
   const items: [MetadataExport, StaticFiles][] = [];
   for (let depth = 1; depth <= directories.length; depth++) {
     const layoutFile = `/${directories.slice(0, depth).join("/")}/layout.tsx`;
@@ -151,12 +151,12 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("public pages", () => {
   it("resolves the home page's title, description, canonical URL and cards", async () => {
-    const head = await resolveHead("/app/(marketing)/page.tsx", "/");
+    const head = await resolveHead("/app/(site)/(shell)/page.tsx", "/");
     expectIndexable(head, { path: "/", title: HOME_SEO.title, description: HOME_SEO.description });
   });
 
   it("resolves the tools index", async () => {
-    const head = await resolveHead("/app/(marketing)/tools/page.tsx", TOOLS_INDEX_PATH);
+    const head = await resolveHead("/app/(site)/(shell)/tools/page.tsx", TOOLS_INDEX_PATH);
     expectIndexable(head, {
       path: TOOLS_INDEX_PATH,
       title: pageTitle(TOOLS_INDEX.seoTitle),
@@ -165,16 +165,16 @@ describe("public pages", () => {
   });
 
   it.each(PUBLISHED_TOOLS.map((tool) => [tool.slug, tool] as const))("resolves the %s page", async (slug, tool) => {
-    const head = await resolveHead("/app/(marketing)/tools/[slug]/page.tsx", toolPath(slug), { slug });
+    const head = await resolveHead("/app/(site)/(shell)/tools/[slug]/page.tsx", toolPath(slug), { slug });
     expectIndexable(head, { path: toolPath(slug), title: pageTitle(tool.seoTitle), description: tool.seoDescription });
   });
 
   it("gives every public page a distinct title and description", async () => {
     const heads = await Promise.all([
-      resolveHead("/app/(marketing)/page.tsx", "/"),
-      resolveHead("/app/(marketing)/tools/page.tsx", TOOLS_INDEX_PATH),
+      resolveHead("/app/(site)/(shell)/page.tsx", "/"),
+      resolveHead("/app/(site)/(shell)/tools/page.tsx", TOOLS_INDEX_PATH),
       ...PUBLISHED_TOOLS.map((tool) =>
-        resolveHead("/app/(marketing)/tools/[slug]/page.tsx", toolPath(tool.slug), { slug: tool.slug }),
+        resolveHead("/app/(site)/(shell)/tools/[slug]/page.tsx", toolPath(tool.slug), { slug: tool.slug }),
       ),
     ]);
     const titles = heads.map((head) => titleText(head.title));
@@ -185,7 +185,7 @@ describe("public pages", () => {
   });
 
   it("builds a tool page for each published tool only, and none for unknown slugs", async () => {
-    const mod = await pageModules["/app/(marketing)/tools/[slug]/page.tsx"]();
+    const mod = await pageModules["/app/(site)/(shell)/tools/[slug]/page.tsx"]();
     const params = await mod.generateStaticParams!();
     expect(params).toEqual(PUBLISHED_TOOLS.map((tool) => ({ slug: tool.slug })));
     expect((mod as { dynamicParams?: boolean }).dynamicParams).toBe(false);
@@ -195,33 +195,41 @@ describe("public pages", () => {
 describe("404 page", () => {
   /**
    * A 404's head from the items Next.js builds: one per segment of the route
-   * tree (its layout, or nothing), then app/not-found.tsx. An unmatched URL
-   * renders the /_not-found route (root layout → "_not-found" → not-found as
-   * its page); notFound() or an ungenerated param renders the matched route's
-   * segments down to its page segment, then the root not-found with the root's
-   * static files.
+   * tree (its layout, or nothing), then the not-found module. An unmatched URL
+   * renders app/global-not-found.tsx on its own (no layout: one root layout
+   * per shell, experimental globalNotFound); notFound() or an ungenerated
+   * param renders the matched route's segments down to its page segment, then
+   * its shell's not-found with the root's static files.
    */
-  async function resolveNotFoundHead(segments: string[], notFoundFiles: StaticFiles, pathname: string) {
+  async function resolveNotFoundHead(
+    segments: string[],
+    notFoundFiles: StaticFiles,
+    pathname: string,
+    notFound: () => Promise<SegmentModule>,
+  ) {
     const items: [MetadataExport, StaticFiles][] = [];
     for (const directory of segments) {
       const layoutFile = `/${directory}/layout.tsx`;
       const layout = layoutModules[layoutFile] ? await layoutModules[layoutFile]() : null;
       items.push([toExport(layout, {}), directory === "app" ? ROOT_STATIC_FILES : null]);
     }
-    items.push([toExport(await import("@/app/not-found"), {}), notFoundFiles]);
+    items.push([toExport(await notFound(), {}), notFoundFiles]);
     return accumulateMetadata("/_not-found", items, Promise.resolve(pathname), {
       trailingSlash: false,
       isStaticMetadataRouteFile: false,
     });
   }
 
-  const TOOL_SEGMENTS = ["app", "app/(marketing)", "app/(marketing)/tools", "app/(marketing)/tools/[slug]", "app/(marketing)/tools/[slug]/__PAGE__"];
+  const TOOL_SEGMENTS = ["app", "app/(site)", "app/(site)/(shell)", "app/(site)/(shell)/tools", "app/(site)/(shell)/tools/[slug]", "app/(site)/(shell)/tools/[slug]/__PAGE__"];
+  const globalNotFound = () => import("@/app/global-not-found") as Promise<SegmentModule>;
+  const siteNotFound = () => import("@/app/(site)/not-found") as Promise<SegmentModule>;
 
   it.each([
-    ["an unmatched URL", ["app", "app/_not-found"], null, "/no-such-page"],
-    ["an unknown tool slug", TOOL_SEGMENTS, ROOT_STATIC_FILES, "/tools/no-such-tool"],
-  ])("gives %s its own title, never the home page's, and keeps it out of the index", async (_, segments, files, pathname) => {
-    const head = await resolveNotFoundHead(segments, files, pathname);
+    // Next.js resolves it with the app/ folder's static files (the root opengraph-image), like any route.
+    ["an unmatched URL", ["app"], null, "/no-such-page", globalNotFound],
+    ["an unknown tool slug", TOOL_SEGMENTS, ROOT_STATIC_FILES, "/tools/no-such-tool", siteNotFound],
+  ])("gives %s its own title, never the home page's, and keeps it out of the index", async (_, segments, files, pathname, notFound) => {
+    const head = await resolveNotFoundHead(segments, files, pathname, notFound);
     expect(titleText(head.title)).toBe(pageTitle("Page not found"));
     expect(titleText(head.title)).not.toBe(HOME_SEO.title);
     expect(head.description).not.toBe(HOME_SEO.description);
@@ -232,10 +240,15 @@ describe("404 page", () => {
     expect(titleText(head.twitter?.title)).toBe("Page not found");
     expect(head.twitter?.card).toBe("summary_large_image");
     expect(head.openGraph?.siteName).toBeTruthy();
+    // An unmatched URL's 404 has no social image, as before the shells were split.
+    if (pathname === "/no-such-page") {
+      expect(imageUrls(head.openGraph?.images)).toEqual([]);
+      expect(imageUrls(head.twitter?.images)).toEqual([]);
+    }
   });
 
   it("sets no tool metadata for an unknown slug, so the 404's title applies", async () => {
-    const mod = await pageModules["/app/(marketing)/tools/[slug]/page.tsx"]();
+    const mod = await pageModules["/app/(site)/(shell)/tools/[slug]/page.tsx"]();
     const props = { params: Promise.resolve({ slug: "no-such-tool" }), searchParams: Promise.resolve({}) };
     const parent = Promise.resolve({}) as unknown as ResolvingMetadata;
     expect(await mod.generateMetadata!(props, parent)).toEqual({});
@@ -249,9 +262,9 @@ describe("indexing boundary", () => {
   async function pathsFor(pageFile: string): Promise<{ pathname: string; params: Record<string, string> }[]> {
     const route = routeOf(pageFile);
     const mod = await pageModules[pageFile]();
-    if (route === "/tools/[slug]") {
+    if (route === "/tools/[slug]" || route === "/zh/tools/[slug]") {
       const params = await mod.generateStaticParams!();
-      return params.map((p) => ({ pathname: `/tools/${p.slug}`, params: p }));
+      return params.map((p) => ({ pathname: route.replace("[slug]", p.slug), params: p }));
     }
     const params: Record<string, string> = {};
     const pathname = route.replace(/\[(\w+)\]/g, (_, name: string) => {
@@ -280,7 +293,7 @@ describe("indexing boundary", () => {
   });
 
   it("keeps sign-in, sign-up and password pages out of the index while letting crawlers follow links", async () => {
-    const authPages = Object.keys(pageModules).filter((file) => file.startsWith("/app/(auth)/"));
+    const authPages = Object.keys(pageModules).filter((file) => file.startsWith("/app/(app)/(auth)/"));
     expect(authPages.length).toBeGreaterThanOrEqual(2);
     for (const pageFile of authPages) {
       const head = await resolveHead(pageFile, routeOf(pageFile));
@@ -291,7 +304,7 @@ describe("indexing boundary", () => {
   });
 
   it("keeps the app and checkout returns out of the index entirely", async () => {
-    for (const pageFile of ["/app/dashboard/page.tsx", "/app/billing/success/page.tsx", "/app/billing/cancel/page.tsx"]) {
+    for (const pageFile of ["/app/(app)/dashboard/page.tsx", "/app/(app)/billing/success/page.tsx", "/app/(app)/billing/cancel/page.tsx"]) {
       const head = await resolveHead(pageFile, routeOf(pageFile));
       expect(head.robots?.basic).toBe("noindex, nofollow");
     }

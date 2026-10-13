@@ -2,10 +2,10 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import HomePage from "@/app/(marketing)/page";
-import ToolPage from "@/app/(marketing)/tools/[slug]/page";
-import ToolsPage from "@/app/(marketing)/tools/page";
-import NotFound, { metadata as notFoundMetadata } from "@/app/not-found";
+import HomePage from "@/app/(site)/(shell)/page";
+import ToolPage from "@/app/(site)/(shell)/tools/[slug]/page";
+import ToolsPage from "@/app/(site)/(shell)/tools/page";
+import NotFound, { metadata as notFoundMetadata } from "@/app/(site)/not-found";
 import { getPublicPricing } from "@/lib/billing/public-pricing";
 import { PUBLISHED_TOOLS, TOOLS_INDEX_PATH, toolPath, type ToolContent } from "@/lib/content/tools";
 import { buildPlanOffers, buildToolJsonLd, buildToolsIndexJsonLd } from "@/lib/seo";

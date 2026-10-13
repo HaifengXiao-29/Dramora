@@ -1,32 +1,29 @@
 import { ANALYZER_LIMITS, SOURCE_KINDS } from "@/lib/config/analyzer";
-import {
-  CREDIT_COSTS,
-  EPISODES_PER_OUTLINE_CHARGE,
-  FREE_SIGNUP_CREDITS,
-  episodeOutlineCost,
-  formatCredits,
-} from "@/lib/config/credits";
+import { CREDIT_COSTS, EPISODES_PER_OUTLINE_CHARGE, FREE_SIGNUP_CREDITS, episodeOutlineCost } from "@/lib/config/credits";
 import { EPISODE_LIMITS, EPISODE_VERSION_HISTORY_LIMIT } from "@/lib/config/episodes";
-import { SEASON_EXAMPLE_CREDITS, STAGES, formatStageCost, isLive, type Stage, type StageId } from "@/lib/config/release";
-import {
-  EPISODE_LENGTHS,
-  STORY_LIMITS,
-  STORY_PLATFORMS,
-  STORY_VERSION_HISTORY_LIMIT,
-} from "@/lib/config/stories";
+import { SEASON_EXAMPLE_CREDITS, formatStageCost, getStages, isLive, type Stage, type StageId } from "@/lib/config/release";
+import { EPISODE_LENGTHS, STORY_LIMITS, STORY_PLATFORMS, STORY_VERSION_HISTORY_LIMIT } from "@/lib/config/stories";
+import { DEFAULT_LOCALE, type Locale } from "@/lib/i18n/config";
+import { formatNumber, joinList, plural, t } from "@/lib/i18n/format";
+import { getMessages, type Messages } from "@/lib/i18n/messages";
 
 /**
- * Public product pages for the AI tools (/tools and /tools/<slug>) — the one
- * content config behind their copy, metadata, sitemap entries, structured data
- * and cross-links. Names, costs and limits are read from lib/config/* so the
- * pages can't drift from what the product charges and allows; a tool's page
- * exists only while every stage it delivers is live (PUBLISHED_TOOLS).
+ * Public product pages for the AI tools (/tools and /tools/<slug>, and their
+ * /zh copies) — the one content config behind their copy, metadata, sitemap
+ * entries, structured data and cross-links. Names, costs and limits are read
+ * from lib/config/* so the pages can't drift from what the product charges
+ * and allows; a tool's page exists only while every stage it delivers is live
+ * (PUBLISHED_TOOLS).
  *
  * Keep it honest: what the tool takes, what it returns, what it costs and
  * where it stops. No ratings, testimonials, usage numbers or promises of
  * results, and nothing about video, voice or image generation (there is none).
  *
- * Client-safe data only (no server imports, no React).
+ * Per interface language (review item R-14): the copy lives in the `tools`
+ * and `labels` dictionaries (lib/i18n/messages); each language's catalog is
+ * built once, on first use. The English exports (TOOLS, PUBLISHED_TOOLS,
+ * TOOLS_INDEX, getTool) are the English catalog. Server-side (it reads the
+ * dictionaries); no React.
  */
 
 export const TOOL_SLUGS = ["drama-analyzer", "story-generator", "episode-generator"] as const;
@@ -66,293 +63,359 @@ export type ToolContent = {
   related: ToolSlug[];
 };
 
-const credits = (amount: number) => `${formatCredits(amount)} credits`;
-const range = (min: number, max: number) => `${formatCredits(min)}–${formatCredits(max)}`;
+/** The tools index page's own copy. */
+export type ToolsIndexContent = { seoTitle: string; seoDescription: string; headline: string; lead: string };
 
-/** Lowercases plain-word labels ("Other", "Short-drama app") but keeps names like "TikTok" or "YouTube Shorts". */
-const inSentence = (label: string) => (/^[A-Z][a-z-]+( [a-z-]+)*$/.test(label) ? label.toLowerCase() : label);
+// ------------------------------------------------------------ building one language's copy
 
-/** "A, B or C". */
-function joinWithOr(items: string[]): string {
-  return items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} or ${items[items.length - 1]}`;
+/**
+ * Sentence rules that differ per language. English lowercases plain-word
+ * labels inside a sentence ("Other", "Short-drama app", but not "TikTok" or
+ * "YouTube Shorts") and words the episode lengths "from about 1 minute to 3
+ * minutes"; Chinese keeps the labels and says "约 1 分钟到 3 分钟".
+ */
+type Grammar = {
+  inSentence: (label: string) => string;
+  shortestLength: (label: string) => string;
+  longestLength: (label: string) => string;
+};
+
+const GRAMMAR: Readonly<Record<Locale, Grammar>> = {
+  en: {
+    inSentence: (label) => (/^[A-Z][a-z-]+( [a-z-]+)*$/.test(label) ? label.toLowerCase() : label),
+    shortestLength: (label) => label.replace(/^About /, "about "),
+    longestLength: (label) => label.replace(/^About /, ""),
+  },
+  "zh-CN": {
+    inSentence: (label) => label,
+    shortestLength: (label) => label,
+    longestLength: (label) => label.replace(/^约\s*/, ""),
+  },
+};
+
+/** What every tool's copy is built from, in one language. */
+type Context = {
+  locale: Locale;
+  m: Messages;
+  stages: Readonly<Record<StageId, Stage>>;
+  /** "10 credits". */
+  credits: (amount: number) => string;
+  /** "200–30,000". */
+  range: (min: number, max: number) => string;
+  /** A count with grouping ("4,000"). */
+  count: (value: number) => string;
+  refundRule: string;
+};
+
+function context(locale: Locale): Context {
+  const m = getMessages(locale);
+  const count = (value: number) => formatNumber(value, locale);
+  return {
+    locale,
+    m,
+    stages: getStages(locale),
+    credits: (amount) => t(m.tools.common.creditsAmount, { amount: count(amount) }),
+    range: (min, max) => t(m.tools.common.range, { min: count(min), max: count(max) }),
+    count,
+    refundRule: m.tools.common.refundRule,
+  };
 }
 
-/** "script, transcript, synopsis or other". */
-const SOURCE_KIND_LIST = joinWithOr(SOURCE_KINDS.map((kind) => inSentence(kind.label)));
-/** "TikTok, YouTube Shorts, Instagram Reels, short-drama app or other". */
-const PLATFORM_LIST = joinWithOr(STORY_PLATFORMS.map((platform) => inSentence(platform.label)));
-const SHORTEST_EPISODE = EPISODE_LENGTHS[0].label.replace(/^About /, "about ");
-const LONGEST_EPISODE = EPISODE_LENGTHS[EPISODE_LENGTHS.length - 1].label.replace(/^About /, "");
-
 /** Outline prices per band of episodes, e.g. "Outline 3–10 episodes" = 20, "Outline 11–20 episodes" = 40. */
-function outlineCosts(): ToolCost[] {
+function outlineCosts(c: Context): ToolCost[] {
   const rows: ToolCost[] = [];
   for (let start = 1; start <= STORY_LIMITS.episodesMax; start += EPISODES_PER_OUTLINE_CHARGE) {
     const from = Math.max(start, STORY_LIMITS.episodesMin);
     const to = Math.min(start + EPISODES_PER_OUTLINE_CHARGE - 1, STORY_LIMITS.episodesMax);
     if (from > to) continue;
-    rows.push({ operation: `Outline ${from}–${to} episodes`, credits: episodeOutlineCost(to) });
+    rows.push({ operation: t(c.m.tools.common.outlineBand, { from, to }), credits: episodeOutlineCost(to) });
   }
   return rows;
 }
 
-const ANALYZER = STAGES.analyze;
-const STORY = STAGES.story;
-const EPISODES = STAGES.scenes;
+function analyzerContent(c: Context): ToolContent {
+  const copy = c.m.tools.analyzer;
+  const grammar = GRAMMAR[c.locale];
+  const tool = c.stages.analyze.tool;
+  const storyTool = c.stages.story.tool;
+  const analysisCost = CREDIT_COSTS.ANALYZE_DRAMA;
+  const cost = c.credits(analysisCost);
+  const sourceRange = c.range(ANALYZER_LIMITS.sourceMin, ANALYZER_LIMITS.sourceMax);
+  /** "script, transcript, synopsis or other". */
+  const kinds = joinList(
+    SOURCE_KINDS.map((kind) => grammar.inSentence(c.m.labels.sourceKinds[kind.value])),
+    "or",
+    c.locale,
+  );
 
-const ANALYSIS_COST = CREDIT_COSTS.ANALYZE_DRAMA;
-const STORY_COST = CREDIT_COSTS.GENERATE_STORY;
-const OUTLINE_COST = CREDIT_COSTS.GENERATE_EPISODE_OUTLINE;
-const SCRIPT_COST = CREDIT_COSTS.GENERATE_EPISODE_SCRIPT;
-const SCENE_COST = CREDIT_COSTS.REGENERATE_EPISODE_SCENE;
+  return {
+    slug: "drama-analyzer",
+    name: tool,
+    stages: ["analyze"],
+    seoTitle: t(copy.seoTitle, { tool }),
+    seoDescription: t(copy.seoDescription, { cost }),
+    headline: copy.headline,
+    lead: copy.lead,
+    summary: c.stages.analyze.get,
+    appHref: "/dashboard/analyzer",
+    bring: [
+      t(copy.bring.text, { range: sourceRange }),
+      t(copy.bring.titleAndKind, { titleMax: ANALYZER_LIMITS.titleMax, kinds }),
+      copy.bring.optional,
+    ],
+    get: [
+      copy.get.overview,
+      copy.get.structure,
+      copy.get.characters,
+      copy.get.retention,
+      copy.get.pacing,
+      copy.get.elements,
+      copy.get.patterns,
+    ],
+    steps: [
+      { title: copy.steps.paste.title, detail: copy.steps.paste.detail },
+      { title: copy.steps.cost.title, detail: t(copy.steps.cost.detail, { cost }) },
+      { title: copy.steps.read.title, detail: copy.steps.read.detail },
+      { title: copy.steps.build.title, detail: t(copy.steps.build.detail, { storyTool }) },
+    ],
+    costs: [{ operation: copy.costs.analyze, credits: analysisCost }],
+    costNote: plural(copy.costNote, Math.floor(FREE_SIGNUP_CREDITS / analysisCost), c.locale, {
+      refundRule: c.refundRule,
+      signupCredits: c.credits(FREE_SIGNUP_CREDITS),
+    }),
+    limits: [
+      t(copy.limits.source, { range: sourceRange }),
+      copy.limits.textOnly,
+      copy.limits.interpretation,
+      copy.limits.fixed,
+      copy.limits.private,
+    ],
+    faqs: [
+      { question: t(copy.faqs.input.question, { tool }), answer: t(copy.faqs.input.answer, { range: sourceRange }) },
+      { question: copy.faqs.viral.question, answer: copy.faqs.viral.answer },
+      { question: copy.faqs.credits.question, answer: t(copy.faqs.credits.answer, { cost, refundRule: c.refundRule }) },
+      { question: copy.faqs.inspiration.question, answer: t(copy.faqs.inspiration.answer, { storyTool }) },
+    ],
+    related: ["story-generator", "episode-generator"],
+  };
+}
 
-/** Shared wording for how a failed run is settled (the paid-operation flow in every AI service). */
-const REFUND_RULE =
-  "If a run fails for any reason — a timeout, a provider error or output that doesn't pass validation — its credits are refunded automatically, and both the charge and the refund appear in your credit history. Without enough credits, nothing is charged. A double click or a retried request is recognized and never charged twice.";
+function storyContent(c: Context): ToolContent {
+  const copy = c.m.tools.story;
+  const grammar = GRAMMAR[c.locale];
+  const tool = c.stages.story.tool;
+  const episodeTool = c.stages.scenes.tool;
+  const storyCost = CREDIT_COSTS.GENERATE_STORY;
+  const outlineCost = CREDIT_COSTS.GENERATE_EPISODE_OUTLINE;
+  const characterCost = CREDIT_COSTS.REGENERATE_STORY_CHARACTER;
+  const outlineEpisodeCost = CREDIT_COSTS.REGENERATE_OUTLINE_EPISODE;
+  const episodeRange = c.range(STORY_LIMITS.episodesMin, STORY_LIMITS.episodesMax);
+  const premiseRange = c.range(STORY_LIMITS.premiseMin, STORY_LIMITS.premiseMax);
+  const bibleAndTenEpisodes = c.credits(storyCost + episodeOutlineCost(10));
+  const season = c.credits(SEASON_EXAMPLE_CREDITS);
+  /** "TikTok, YouTube Shorts, Instagram Reels, short-drama app or other". */
+  const platforms = joinList(
+    STORY_PLATFORMS.map((platform) => grammar.inSentence(c.m.labels.storyPlatforms[platform.value])),
+    "or",
+    c.locale,
+  );
+  const lengths = c.m.labels.episodeLengths;
 
-const analyzer: ToolContent = {
-  slug: "drama-analyzer",
-  name: ANALYZER.tool,
-  stages: ["analyze"],
-  seoTitle: `AI ${ANALYZER.tool} for short-drama scripts`,
-  seoDescription: `Paste a short-drama script, transcript or synopsis and get notes on its hook, structure, characters, pacing and likely retention mechanisms. ${credits(ANALYSIS_COST)} per analysis.`,
-  headline: "See why a short drama holds attention.",
-  lead: "Paste the script, transcript or synopsis of a short drama you're studying — or your own draft — and get a structured report on its hook, structure, characters, conflict, twists, cliffhangers, emotional beats, pacing and likely retention mechanisms. It reports interpretation, never a score or a virality prediction.",
-  summary: ANALYZER.get,
-  appHref: "/dashboard/analyzer",
-  bring: [
-    `A script, transcript or synopsis, pasted as text: ${range(ANALYZER_LIMITS.sourceMin, ANALYZER_LIMITS.sourceMax)} characters.`,
-    `A title (up to ${ANALYZER_LIMITS.titleMax} characters) and the kind of text — ${SOURCE_KIND_LIST}.`,
-    "Optionally a genre, and a project to keep the analysis with.",
-  ],
-  get: [
-    "Overview — genre, premise, likely target audience and a summary.",
-    "Story structure — opening hook, setup, inciting incident, central conflict and escalation, plus the midpoint, reversal, climax, ending and cliffhanger where the text reaches them.",
-    "Characters — role, goal, motivation, conflict, relationships and arc for each main character.",
-    "Retention — the opening mechanism, curiosity gaps, emotional peaks, reveals, reversals, cliffhangers and episode-ending hooks.",
-    "Pacing — scene and information density, conflict frequency, emotional progression, and slow or weak sections.",
-    "Short-drama elements and emotional beats — e.g. a status reversal or a secret, and the emotion each key moment aims for.",
-    "Reusable patterns, weak spots, and the limits of the analysis itself (for example, an excerpt that ends before the climax).",
-  ],
-  steps: [
-    {
-      title: "Paste the text",
-      detail: `Paste a script, transcript or synopsis, give it a title and, if you like, a genre and a project. Links, video and audio aren't accepted — only text.`,
-    },
-    {
-      title: "Check the cost",
-      detail: `The ${credits(ANALYSIS_COST)} are shown before you run it and charged when the analysis starts.`,
-    },
-    {
-      title: "Read the report",
-      detail: "The report opens when the analysis completes. It's saved to your analysis history, and to the project if you chose one.",
-    },
-    {
-      title: "Build on it",
-      detail: `Start a story in the ${STORY.tool} with the analysis as inspiration. Only its patterns are passed on, and the generator is told not to reuse its characters, plot or dialogue.`,
-    },
-  ],
-  costs: [{ operation: "Analyze a drama", credits: ANALYSIS_COST }],
-  costNote: `${REFUND_RULE} The ${formatCredits(FREE_SIGNUP_CREDITS)} credits every account gets on signup cover ${Math.floor(FREE_SIGNUP_CREDITS / ANALYSIS_COST)} analyses.`,
-  limits: [
-    `Source text: ${range(ANALYZER_LIMITS.sourceMin, ANALYZER_LIMITS.sourceMax)} characters per analysis.`,
-    "Text only — it doesn't open links, scrape pages or watch videos, and there's no TikTok, YouTube or Instagram integration.",
-    "Interpretation, not prediction — no scores, rankings or view forecasts.",
-    "Each analysis is a fixed report; to analyze a revised draft, run a new analysis.",
-    "Analyses are private to your account.",
-  ],
-  faqs: [
-    {
-      question: `What can I paste into the ${ANALYZER.tool}?`,
-      answer: `Text: a script, transcript or synopsis of a short drama, or your own draft — of ${range(ANALYZER_LIMITS.sourceMin, ANALYZER_LIMITS.sourceMax)} characters. It won't open a link, download or watch a video, or connect to TikTok, YouTube Shorts or Instagram Reels.`,
-    },
-    {
-      question: "Does it predict whether a drama will go viral?",
-      answer:
-        "No. It reports interpretation — \"a likely retention mechanism is…\" — not scores, rankings or view forecasts. No tool can promise results; the analysis helps you see the structure so you can apply it to your own ideas.",
-    },
-    {
-      question: "What happens to my credits if an analysis fails?",
-      answer: `An analysis costs ${credits(ANALYSIS_COST)}, charged when it starts. ${REFUND_RULE}`,
-    },
-    {
-      question: "Can I use an analysis when I write my own story?",
-      answer: `Yes. When you start a story in the ${STORY.tool} you can pick one of your analyses as inspiration. Only its patterns are passed on — such as its genre, how it opens, its pacing, reusable patterns and weaknesses to avoid — not its title, premise, summary, character list or structure breakdown, and not the text you pasted itself (though the analysis's notes can quote lines from it). The generator is instructed not to reuse its characters, plot or dialogue.`,
-    },
-  ],
-  related: ["story-generator", "episode-generator"],
-};
+  return {
+    slug: "story-generator",
+    name: tool,
+    stages: ["story", "episodes"],
+    seoTitle: t(copy.seoTitle, { tool }),
+    seoDescription: t(copy.seoDescription, { cost: c.credits(storyCost) }),
+    headline: copy.headline,
+    lead: t(copy.lead, { episodes: episodeRange }),
+    summary: t(copy.summary, { storyGet: c.stages.story.get.replace(/[.。]$/, "") }),
+    appHref: "/dashboard/stories",
+    bring: [
+      t(copy.bring.premise, { range: premiseRange }),
+      t(copy.bring.format, {
+        episodes: episodeRange,
+        shortest: grammar.shortestLength(lengths[EPISODE_LENGTHS[0].value]),
+        longest: grammar.longestLength(lengths[EPISODE_LENGTHS[EPISODE_LENGTHS.length - 1].value]),
+      }),
+      t(copy.bring.optional, { platforms }),
+    ],
+    get: [copy.get.overview, copy.get.characters, copy.get.world, copy.get.arc, copy.get.outline],
+    steps: [
+      { title: copy.steps.brief.title, detail: copy.steps.brief.detail },
+      { title: copy.steps.bible.title, detail: t(copy.steps.bible.detail, { cost: c.credits(storyCost) }) },
+      {
+        title: copy.steps.outline.title,
+        detail: t(copy.steps.outline.detail, { cost: c.credits(outlineCost), block: EPISODES_PER_OUTLINE_CHARGE }),
+      },
+      {
+        title: copy.steps.refine.title,
+        detail: t(copy.steps.refine.detail, {
+          directionMax: c.count(STORY_LIMITS.directionMax),
+          historyLimit: STORY_VERSION_HISTORY_LIMIT,
+        }),
+      },
+    ],
+    costs: [
+      { operation: copy.costs.bible, credits: storyCost },
+      ...outlineCosts(c),
+      { operation: copy.costs.character, credits: characterCost },
+      { operation: copy.costs.episode, credits: outlineEpisodeCost },
+      { operation: copy.costs.brief, credits: 0 },
+    ],
+    costNote: t(copy.costNote, { refundRule: c.refundRule, bibleAndOutline: bibleAndTenEpisodes, episodeTool, season }),
+    limits: [
+      t(copy.limits.size, {
+        episodes: episodeRange,
+        premiseMax: c.count(STORY_LIMITS.premiseMax),
+        directionMax: c.count(STORY_LIMITS.directionMax),
+      }),
+      copy.limits.order,
+      copy.limits.copy,
+      copy.limits.inspiration,
+      copy.limits.private,
+    ],
+    faqs: [
+      {
+        question: t(copy.faqs.start.question, { tool }),
+        answer: t(copy.faqs.start.answer, { premise: premiseRange, episodes: episodeRange }),
+      },
+      {
+        question: copy.faqs.cost.question,
+        answer: t(copy.faqs.cost.answer, {
+          bible: c.credits(storyCost),
+          outline: c.credits(outlineCost),
+          block: EPISODES_PER_OUTLINE_CHARGE,
+          tenEpisodes: bibleAndTenEpisodes,
+          maxEpisodes: STORY_LIMITS.episodesMax,
+          maxEpisodesCost: c.credits(storyCost + episodeOutlineCost(STORY_LIMITS.episodesMax)),
+          episodeTool,
+          script: c.credits(CREDIT_COSTS.GENERATE_EPISODE_SCRIPT),
+          season,
+        }),
+      },
+      {
+        question: copy.faqs.character.question,
+        answer:
+          characterCost === outlineEpisodeCost
+            ? t(copy.faqs.character.answerSameCost, { cost: c.credits(characterCost) })
+            : t(copy.faqs.character.answerDifferentCost, {
+                cost: c.credits(characterCost),
+                episodeCost: c.credits(outlineEpisodeCost),
+              }),
+      },
+      {
+        question: copy.faqs.versions.question,
+        answer: t(copy.faqs.versions.answer, { historyLimit: STORY_VERSION_HISTORY_LIMIT }),
+      },
+      { question: t(copy.faqs.scripts.question, { tool }), answer: t(copy.faqs.scripts.answer, { episodeTool }) },
+    ],
+    related: ["episode-generator", "drama-analyzer"],
+  };
+}
 
-const story: ToolContent = {
-  slug: "story-generator",
-  name: STORY.tool,
-  stages: ["story", "episodes"],
-  seoTitle: `AI ${STORY.tool} for short-drama series`,
-  seoDescription: `Turn a premise into a story bible — logline, characters, world and season arc — and an episode-by-episode outline with hooks and cliffhangers. ${credits(STORY_COST)} per story.`,
-  headline: "Turn a premise into a season.",
-  lead: `Write a short brief and get a story bible — logline, premise, characters and relationships, world and season arc — then an outline of ${range(STORY_LIMITS.episodesMin, STORY_LIMITS.episodesMax)} episodes, each with a hook, a conflict, major events and a cliffhanger. Regenerate the whole story bible, the outline, one character or one outline episode, with a direction if you like; every completed generation is kept as a version.`,
-  summary: `${STORY.get.replace(/\.$/, "")}, then an episode-by-episode outline.`,
-  appHref: "/dashboard/stories",
-  bring: [
-    `A title and a premise of ${range(STORY_LIMITS.premiseMin, STORY_LIMITS.premiseMax)} characters.`,
-    `The number of episodes (${range(STORY_LIMITS.episodesMin, STORY_LIMITS.episodesMax)}) and their approximate length, from ${SHORTEST_EPISODE} to ${LONGEST_EPISODE}.`,
-    `Optionally a genre, tone, target audience and platform (${PLATFORM_LIST}), a project, and one of your analyses as inspiration.`,
-  ],
-  get: [
-    "Story overview — logline, premise, core conflict and the central dramatic question.",
-    "Characters — personality, motivation, goal, fear or weakness, relationships and arc for each.",
-    "World — the setting and the rules that matter to the plot.",
-    "Season arc — beginning, turning points, midpoint, reversal, climax, resolution and threads left open.",
-    "Episode outline — for every episode a summary, hook, conflict, major events, turning point, reveal, emotional objective and cliffhanger.",
-  ],
-  steps: [
-    {
-      title: "Write the brief",
-      detail: "Describe the premise and the format. Saving a brief is free, so you can come back to it before generating anything.",
-    },
-    {
-      title: "Generate the story bible",
-      detail: `${credits(STORY_COST)}: the overview, characters, world and season arc, shown before you run it.`,
-    },
-    {
-      title: "Outline the season",
-      detail: `${credits(OUTLINE_COST)} per started block of ${EPISODES_PER_OUTLINE_CHARGE} episodes: every episode with its hook, conflict, events and cliffhanger.`,
-    },
-    {
-      title: "Refine it",
-      detail: `Regenerate the whole story bible, the outline, one character or one outline episode, with a direction of up to ${formatCredits(STORY_LIMITS.directionMax)} characters. A new story bible starts a new outline; the previous outline stays with the earlier version. Each completed generation is saved as a version; restore any completed one from the latest ${STORY_VERSION_HISTORY_LIMIT} listed in the history.`,
-    },
-  ],
-  costs: [
-    { operation: "Generate or regenerate the story bible", credits: STORY_COST },
-    ...outlineCosts(),
-    { operation: "Regenerate one character", credits: CREDIT_COSTS.REGENERATE_STORY_CHARACTER },
-    { operation: "Regenerate one outline episode", credits: CREDIT_COSTS.REGENERATE_OUTLINE_EPISODE },
-    { operation: "Save or edit the brief", credits: 0 },
-  ],
-  costNote: `${REFUND_RULE} A story bible and a ten-episode outline cost ${credits(STORY_COST + episodeOutlineCost(10))}; scripting all ten episodes in the ${EPISODES.tool} brings the season to ${credits(SEASON_EXAMPLE_CREDITS)}.`,
-  limits: [
-    `${range(STORY_LIMITS.episodesMin, STORY_LIMITS.episodesMax)} episodes per story; premise up to ${formatCredits(STORY_LIMITS.premiseMax)} characters; directions up to ${formatCredits(STORY_LIMITS.directionMax)}.`,
-    "An outline needs a story bible first, and one generation runs per story at a time.",
-    "Regenerating the outline, one character or one outline episode copies everything else from the version you started from; a new story bible starts a new outline.",
-    "An analysis used as inspiration lends only its patterns — not its title, premise, character list or structure breakdown — and the generator is told not to reuse its characters, plot or dialogue.",
-    "Stories are private to your account.",
-  ],
-  faqs: [
-    {
-      question: `What do I need to start a story in the ${STORY.tool}?`,
-      answer: `A title and a premise (${range(STORY_LIMITS.premiseMin, STORY_LIMITS.premiseMax)} characters), the number of episodes (${range(STORY_LIMITS.episodesMin, STORY_LIMITS.episodesMax)}) and their approximate length. Genre, tone, audience, platform, a project and an analysis to draw on are optional. Saving the brief is free.`,
-    },
-    {
-      question: "How much do a story bible and season outline cost?",
-      answer: `The story bible costs ${credits(STORY_COST)} and the outline ${credits(OUTLINE_COST)} per started block of ${EPISODES_PER_OUTLINE_CHARGE} episodes, so the bible and outline of a ten-episode story cost ${credits(STORY_COST + episodeOutlineCost(10))}, and of a ${STORY_LIMITS.episodesMax}-episode story ${credits(STORY_COST + episodeOutlineCost(STORY_LIMITS.episodesMax))}. Scripting the episodes in the ${EPISODES.tool} adds ${credits(SCRIPT_COST)} per episode — ${credits(SEASON_EXAMPLE_CREDITS)} for a ten-episode season with every episode scripted. Every cost is shown before you run it.`,
-    },
-    {
-      question: "Can I change one character without regenerating everything?",
-      answer: `Yes. Regenerating one character or one outline episode costs ${credits(CREDIT_COSTS.REGENERATE_STORY_CHARACTER)}${CREDIT_COSTS.REGENERATE_STORY_CHARACTER === CREDIT_COSTS.REGENERATE_OUTLINE_EPISODE ? "" : ` (${credits(CREDIT_COSTS.REGENERATE_OUTLINE_EPISODE)} for an episode)`}, and you can add a short direction such as "make the rival more sympathetic". Everything else is copied from the version you started from.`,
-    },
-    {
-      question: "What happens to earlier versions?",
-      answer: `Every completed generation is saved as a new version of the story, and completed versions never change. The version history lists the latest ${STORY_VERSION_HISTORY_LIMIT} generations, failed attempts included; restore any completed version listed there and it becomes the current version.`,
-    },
-    {
-      question: `Does the ${STORY.tool} write the episode scripts?`,
-      answer: `It outlines them. The ${EPISODES.tool} turns any episode of the outline into a scene-by-scene script with a production breakdown.`,
-    },
-  ],
-  related: ["episode-generator", "drama-analyzer"],
-};
+function episodeContent(c: Context): ToolContent {
+  const copy = c.m.tools.episode;
+  const tool = c.stages.scenes.tool;
+  const storyTool = c.stages.story.tool;
+  const scriptCost = CREDIT_COSTS.GENERATE_EPISODE_SCRIPT;
+  const sceneCost = CREDIT_COSTS.REGENERATE_EPISODE_SCENE;
+  const scenes = c.range(EPISODE_LIMITS.scenesMin, EPISODE_LIMITS.scenesMax);
+  const directionMax = c.count(EPISODE_LIMITS.directionMax);
+  const versionsMax = c.count(EPISODE_LIMITS.versionsMax);
 
-const episode: ToolContent = {
-  slug: "episode-generator",
-  name: EPISODES.tool,
-  stages: ["scenes", "production"],
-  seoTitle: `AI ${EPISODES.tool}: scene-by-scene scripts`,
-  seoDescription: `Script any outlined episode: ${range(EPISODE_LIMITS.scenesMin, EPISODE_LIMITS.scenesMax)} short scenes with dialogue, delivery notes, and visual and audio direction, plus a production breakdown. ${credits(SCRIPT_COST)} per episode.`,
-  headline: "Every episode, broken down to the scene.",
-  lead: "Pick any episode of your story's outline and get a short-drama script — an opening hook, short scenes with action, dialogue and delivery notes, visual and audio direction, and a cliffhanger ending — plus a per-scene production breakdown for your crew. It writes scripts; it doesn't generate video, voices or images.",
-  summary: EPISODES.get,
-  appHref: "/dashboard/stories",
-  bring: [
-    `A story with an episode outline from the ${STORY.tool} — pick any episode in its current outline.`,
-    `Optionally a direction of up to ${formatCredits(EPISODE_LIMITS.directionMax)} characters, such as "make the confrontation colder".`,
-  ],
-  get: [
-    "The episode's objective, opening hook and ending cliffhanger.",
-    `${range(EPISODE_LIMITS.scenesMin, EPISODE_LIMITS.scenesMax)} short scenes, each with location, time of day, characters, a summary, action and dialogue lines with emotional and delivery direction.`,
-    "Visual and audio direction, a transition and a scene hook for every scene.",
-    "The script as a screenplay, and as a per-scene production breakdown.",
-    "Copy the script, or export it with its breakdown as .txt or .json.",
-  ],
-  steps: [
-    {
-      title: "Pick an episode",
-      detail: "Open a story with an outline and choose any episode in it. Opening the episode page never charges anything.",
-    },
-    {
-      title: "Add a direction",
-      detail: `Optional: up to ${formatCredits(EPISODE_LIMITS.directionMax)} characters on tone, pacing or what to emphasize.`,
-    },
-    {
-      title: "Generate the script",
-      detail: `${credits(SCRIPT_COST)}, shown before you run it: the scenes, the screenplay and the production breakdown.`,
-    },
-    {
-      title: "Revise and hand off",
-      detail: `Rewrite the episode, regenerate one scene or just its dialogue (${credits(SCENE_COST)} each), or edit the screenplay yourself for free. Restore any recent completed version — the history lists the latest ${EPISODE_VERSION_HISTORY_LIMIT} changes — then copy or export.`,
-    },
-  ],
-  costs: [
-    { operation: "Write the episode script, with its production breakdown (or rewrite the whole episode)", credits: SCRIPT_COST },
-    { operation: "Regenerate one scene", credits: SCENE_COST },
-    { operation: "Rewrite one scene's dialogue only", credits: SCENE_COST },
-    { operation: "Edit the screenplay yourself", credits: 0 },
-    { operation: "Copy or export .txt / .json", credits: 0 },
-  ],
-  costNote: `${REFUND_RULE} Ten episode scripts cost ${credits(10 * SCRIPT_COST)}.`,
-  limits: [
-    `${range(EPISODE_LIMITS.scenesMin, EPISODE_LIMITS.scenesMax)} scenes per script and up to ${EPISODE_LIMITS.linesPerSceneMax} action and dialogue lines per scene.`,
-    `Screenplay up to ${formatCredits(EPISODE_LIMITS.scriptTextMax)} characters; directions up to ${formatCredits(EPISODE_LIMITS.directionMax)}.`,
-    `Up to ${formatCredits(EPISODE_LIMITS.versionsMax)} versions per episode — every generation and edit counts, failed attempts don't — after which the episode takes no new changes (restoring still works). One change runs per episode at a time.`,
-    `The version history lists the latest ${EPISODE_VERSION_HISTORY_LIMIT} changes, failed attempts included.`,
-    "The episode must be in the story's current outline.",
-    "Scripts only — no video, voice, image or music generation.",
-  ],
-  faqs: [
-    {
-      question: `What does the ${EPISODES.tool} need?`,
-      answer: `A story with an episode outline from the ${STORY.tool}. Pick any episode in its current outline and, if you like, add a direction of up to ${formatCredits(EPISODE_LIMITS.directionMax)} characters.`,
-    },
-    {
-      question: "What's in an episode script?",
-      answer: `The episode's objective, opening hook and ending cliffhanger, and ${range(EPISODE_LIMITS.scenesMin, EPISODE_LIMITS.scenesMax)} short scenes — each with location, time of day, characters, action, dialogue with delivery notes, visual and audio direction, a transition and a scene hook. The production breakdown lists the same scenes for your crew.`,
-    },
-    {
-      question: "Can I edit the script myself?",
-      answer: `Yes, for free. Each edit is saved as a new version, as is every rewrite (${credits(SCRIPT_COST)}) or regenerated scene (${credits(SCENE_COST)}). You can restore any recent completed version — the history lists the latest ${EPISODE_VERSION_HISTORY_LIMIT} changes, failed attempts included. An episode holds up to ${formatCredits(EPISODE_LIMITS.versionsMax)} versions, counting every edit and generation (failed attempts don't count); after that it takes no new changes.`,
-    },
-    {
-      question: "Does it generate video, voices or images?",
-      answer: "No. It writes the script and the production breakdown — locations, characters, dialogue, and visual and audio direction — which you can copy or export as .txt or .json for your crew or other tools. Video, voice, image and music generation aren't part of the product.",
-    },
-    {
-      question: "What if a generation fails?",
-      answer: REFUND_RULE,
-    },
-  ],
-  related: ["story-generator", "drama-analyzer"],
-};
+  return {
+    slug: "episode-generator",
+    name: tool,
+    stages: ["scenes", "production"],
+    seoTitle: t(copy.seoTitle, { tool }),
+    seoDescription: t(copy.seoDescription, { scenes, cost: c.credits(scriptCost) }),
+    headline: copy.headline,
+    lead: copy.lead,
+    summary: c.stages.scenes.get,
+    appHref: "/dashboard/stories",
+    bring: [t(copy.bring.story, { storyTool }), t(copy.bring.direction, { directionMax })],
+    get: [copy.get.frame, t(copy.get.scenes, { scenes }), copy.get.direction, copy.get.formats, copy.get.export],
+    steps: [
+      { title: copy.steps.pick.title, detail: copy.steps.pick.detail },
+      { title: copy.steps.direction.title, detail: t(copy.steps.direction.detail, { directionMax }) },
+      { title: copy.steps.generate.title, detail: t(copy.steps.generate.detail, { cost: c.credits(scriptCost) }) },
+      {
+        title: copy.steps.revise.title,
+        detail: t(copy.steps.revise.detail, {
+          sceneCost: c.credits(sceneCost),
+          historyLimit: EPISODE_VERSION_HISTORY_LIMIT,
+        }),
+      },
+    ],
+    costs: [
+      { operation: copy.costs.script, credits: scriptCost },
+      { operation: copy.costs.scene, credits: sceneCost },
+      { operation: copy.costs.dialogue, credits: sceneCost },
+      { operation: copy.costs.edit, credits: 0 },
+      { operation: copy.costs.export, credits: 0 },
+    ],
+    costNote: t(copy.costNote, { refundRule: c.refundRule, tenScripts: c.credits(10 * scriptCost) }),
+    limits: [
+      t(copy.limits.scenes, { scenes, linesMax: EPISODE_LIMITS.linesPerSceneMax }),
+      t(copy.limits.text, { scriptMax: c.count(EPISODE_LIMITS.scriptTextMax), directionMax }),
+      t(copy.limits.versions, { versionsMax }),
+      t(copy.limits.history, { historyLimit: EPISODE_VERSION_HISTORY_LIMIT }),
+      copy.limits.outline,
+      copy.limits.scriptsOnly,
+    ],
+    faqs: [
+      {
+        question: t(copy.faqs.needs.question, { tool }),
+        answer: t(copy.faqs.needs.answer, { storyTool, directionMax }),
+      },
+      { question: copy.faqs.contents.question, answer: t(copy.faqs.contents.answer, { scenes }) },
+      {
+        question: copy.faqs.edit.question,
+        answer: t(copy.faqs.edit.answer, {
+          scriptCost: c.credits(scriptCost),
+          sceneCost: c.credits(sceneCost),
+          historyLimit: EPISODE_VERSION_HISTORY_LIMIT,
+          versionsMax,
+        }),
+      },
+      { question: copy.faqs.media.question, answer: copy.faqs.media.answer },
+      { question: copy.faqs.failure.question, answer: c.refundRule },
+    ],
+    related: ["story-generator", "drama-analyzer"],
+  };
+}
 
-/** Every tool page, in pipeline order. */
-export const TOOLS: readonly ToolContent[] = [analyzer, story, episode];
+/** One language's tool pages and index copy. */
+type Catalog = { tools: readonly ToolContent[]; published: readonly ToolContent[]; index: ToolsIndexContent };
+
+const CATALOGS = new Map<Locale, Catalog>();
+
+/** A language's catalog, built on first use and kept (the copy is static). */
+function catalog(locale: Locale): Catalog {
+  let entry = CATALOGS.get(locale);
+  if (!entry) {
+    const c = context(locale);
+    const tools: readonly ToolContent[] = [analyzerContent(c), storyContent(c), episodeContent(c)];
+    const { seoTitle, seoDescription, headline, lead } = c.m.tools.index;
+    entry = { tools, published: tools.filter(isToolLive), index: { seoTitle, seoDescription, headline, lead } };
+    CATALOGS.set(locale, entry);
+  }
+  return entry;
+}
+
+// ------------------------------------------------------------ English exports
 
 /** Whether every stage the tool delivers is live (only then does its page exist). */
 export function isToolLive(tool: ToolContent): boolean {
   return tool.stages.every((stage) => isLive(stage));
 }
 
-/** Tools with a public page: live ones only, in pipeline order. */
-export const PUBLISHED_TOOLS: readonly ToolContent[] = TOOLS.filter(isToolLive);
+/** Every tool page, in pipeline order (English). */
+export const TOOLS: readonly ToolContent[] = catalog(DEFAULT_LOCALE).tools;
+
+/** Tools with a public page: live ones only, in pipeline order (English). */
+export const PUBLISHED_TOOLS: readonly ToolContent[] = catalog(DEFAULT_LOCALE).published;
 
 export function getTool(slug: string): ToolContent | undefined {
   return PUBLISHED_TOOLS.find((tool) => tool.slug === slug);
@@ -360,29 +423,44 @@ export function getTool(slug: string): ToolContent | undefined {
 
 export const TOOLS_INDEX_PATH = "/tools";
 
+/** A tool page's English path; the Chinese one is localizedPath("zh-CN", toolPath(slug)). */
 export function toolPath(slug: ToolSlug): string {
   return `${TOOLS_INDEX_PATH}/${slug}`;
 }
 
-/** The tools index page's own copy. */
-export const TOOLS_INDEX = {
-  seoTitle: "AI tools for short-drama production",
-  seoDescription:
-    "Three AI tools for serialized short drama: analyze a drama that works, turn a premise into a story bible and outline, then script each episode scene by scene.",
-  headline: "One idea, carried through three tools.",
-  lead: "Each tool takes what the one before it made: an analysis can inspire a story, the story's outline drives every episode script, and each script breaks down into scenes for production. Projects that hold them together are free.",
-} as const;
+/** The tools index page's own copy (English). */
+export const TOOLS_INDEX: ToolsIndexContent = catalog(DEFAULT_LOCALE).index;
 
 /** e.g. "02 · Analyze" or "03–04 · Story & Episodes". */
-export function toolStageLabel(tool: ToolContent): string {
-  const stages: Stage[] = tool.stages.map((id) => STAGES[id]);
+export function toolStageLabel(tool: ToolContent, locale: Locale = DEFAULT_LOCALE): string {
+  const common = getMessages(locale).tools.common;
+  const all = getStages(locale);
+  const stages: Stage[] = tool.stages.map((id) => all[id]);
   const first = stages[0];
   const last = stages[stages.length - 1];
-  const numbers = first === last ? first.number : `${first.number}–${last.number}`;
-  return `${numbers} · ${stages.map((stage) => stage.name).join(" & ")}`;
+  const numbers = stages.length === 1 ? first.number : t(common.range, { min: first.number, max: last.number });
+  const names = stages.map((stage) => stage.name).reduce((joined, name) => t(common.stagePair, { first: joined, second: name }));
+  return t(common.stageLabel, { numbers, names });
 }
 
 /** e.g. "10 credits per analysis" — the tool's headline cost (its first stage's), from lib/config/release.ts. */
-export function toolHeadlineCost(tool: ToolContent): string {
-  return formatStageCost(tool.stages[0]);
+export function toolHeadlineCost(tool: ToolContent, locale: Locale = DEFAULT_LOCALE): string {
+  return formatStageCost(tool.stages[0], locale);
+}
+
+// ------------------------------------------------------------ per language (R-14)
+
+/** Published tools in an interface language (same slugs and order in every language). */
+export function getPublishedTools(locale: Locale = DEFAULT_LOCALE): readonly ToolContent[] {
+  return catalog(locale).published;
+}
+
+/** A published tool's copy in an interface language. */
+export function getToolContent(slug: string, locale: Locale = DEFAULT_LOCALE): ToolContent | undefined {
+  return catalog(locale).published.find((tool) => tool.slug === slug);
+}
+
+/** The tools index page's copy in an interface language. */
+export function getToolsIndex(locale: Locale = DEFAULT_LOCALE): ToolsIndexContent {
+  return catalog(locale).index;
 }

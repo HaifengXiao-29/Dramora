@@ -168,6 +168,10 @@ begin
   get diagnostics n = row_count;
   assert n = 0, 'an anonymous session updated its profile';
 
+  update public.profiles set locale = 'zh-CN' where id = 'a7a7a7a7-0000-4000-8000-000000000001';
+  get diagnostics n = row_count;
+  assert n = 0, 'an anonymous session set its profile language';
+
   update public.projects set name = 'Anon rename' where id = 'a7000000-0000-4000-8000-0000000000a1';
   get diagnostics n = row_count;
   assert n = 0, 'an anonymous session renamed its project';
@@ -228,6 +232,7 @@ do $$
 begin
   assert pg_temp.ann_counts() = current_setting('test.counts')::jsonb, 'anonymous writes changed nothing';
   assert (select display_name from public.profiles where id = 'a7a7a7a7-0000-4000-8000-000000000001') is distinct from 'Anon';
+  assert (select locale from public.profiles where id = 'a7a7a7a7-0000-4000-8000-000000000001') is null;
   assert (select name from public.projects where id = 'a7000000-0000-4000-8000-0000000000a1') = 'Ann Project';
   assert (select title from public.stories where id = 'a7000000-0000-4000-8000-0000000005a1') = 'Ann Story';
   assert (select current_version_id from public.stories where id = 'a7000000-0000-4000-8000-0000000005a1')

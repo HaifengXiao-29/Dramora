@@ -2,8 +2,11 @@ import "server-only";
 
 import { getExpectBillingLive, getStripeKeyMode, getStripeModeProblem, isBillingConfigured } from "@/lib/billing/config";
 import { purchasablePlanKeys } from "@/lib/billing/plans";
-import { formatPlanAllowance } from "@/lib/config/credits";
-import { PLANS, formatPlanPrice, isPaidPlanId, type PlanId } from "@/lib/config/plans";
+import { PLAN_CREDIT_ALLOWANCES } from "@/lib/config/credits";
+import { PLANS, isPaidPlanId, type PlanId } from "@/lib/config/plans";
+import { DEFAULT_LOCALE, type Locale } from "@/lib/i18n/config";
+import { formatNumber, t } from "@/lib/i18n/format";
+import { getMessages } from "@/lib/i18n/messages";
 
 /**
  * Plans as the public site presents them. Never contains Stripe Price IDs or
@@ -29,7 +32,13 @@ export type PublicPricing = {
   plans: PublicPlan[];
 };
 
-export function getPublicPricing(): PublicPricing {
+/**
+ * `locale`: the language of the display labels (plan names, descriptions,
+ * prices, allowances; the `plans` dictionaries). English equals
+ * lib/config/plans.ts, formatPlanPrice and formatPlanAllowance. Ids, prices
+ * and credit amounts come from configuration in every language.
+ */
+export function getPublicPricing(locale: Locale = DEFAULT_LOCALE): PublicPricing {
   const purchasable = new Set<string>(isBillingConfigured() ? purchasablePlanKeys() : []);
   const billingLive = purchasable.size > 0;
 
@@ -45,22 +54,27 @@ export function getPublicPricing(): PublicPricing {
     const modeProblem = getStripeModeProblem();
     if (modeProblem) throw new Error(`EXPECT_BILLING_LIVE=${expected}: ${modeProblem}.`);
     if (expected !== billingLive) {
-      throw new Error(`EXPECT_BILLING_LIVE=${expected} but paid plans are ${billingLive ? "open" : "not open"}.`);
+      if (billingLive) throw new Error(`EXPECT_BILLING_LIVE=${expected} but paid plans are open.`);
+      throw new Error(`EXPECT_BILLING_LIVE=${expected} but paid plans are not open.`);
     }
     if (expected && getStripeKeyMode() !== "live") {
       throw new Error("EXPECT_BILLING_LIVE=true but STRIPE_SECRET_KEY is not a live-mode key: paid plans would take test payments.");
     }
   }
 
+  const m = getMessages(locale).plans;
   return {
     billingLive,
-    plans: PLANS.map((plan) => ({
-      id: plan.id,
-      name: plan.name,
-      description: plan.description,
-      priceLabel: formatPlanPrice(plan),
-      allowanceLabel: formatPlanAllowance(plan.id),
-      purchasable: billingLive && isPaidPlanId(plan.id) && purchasable.has(plan.id),
-    })),
+    plans: PLANS.map((plan) => {
+      const allowance = PLAN_CREDIT_ALLOWANCES[plan.id];
+      return {
+        id: plan.id,
+        name: m.plan[plan.id].name,
+        description: m.plan[plan.id].description,
+        priceLabel: t(m.price, { amount: formatNumber(plan.monthlyPriceUsd, locale) }),
+        allowanceLabel: t(m.allowance[allowance.period], { count: formatNumber(allowance.credits, locale) }),
+        purchasable: billingLive && isPaidPlanId(plan.id) && purchasable.has(plan.id),
+      };
+    }),
   };
 }

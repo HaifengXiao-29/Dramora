@@ -18,7 +18,7 @@ vi.mock("@/lib/env", async (importOriginal) => ({
   isSupabaseConfigured: () => true,
 }));
 
-import LoginPage from "@/app/(auth)/login/page";
+import LoginPage from "@/app/(app)/(auth)/login/page";
 
 async function hiddenNext(next: string | string[] | undefined): Promise<string | null> {
   const page = await LoginPage({

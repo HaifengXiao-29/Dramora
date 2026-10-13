@@ -2039,6 +2039,42 @@ tool pages (BreadcrumbList, SoftwareApplication, FAQPage matching the visible
 FAQ) — never ratings or reviews. Any new public page must be added to
 `PUBLIC_ROUTES` or be `noindex`, or the tests fail.
 
+## Languages (English and Simplified Chinese)
+
+English is the default at today's URLs; Simplified Chinese (`zh-CN`) is
+added in phases (review item R-14 in `docs/milestones/M11-review-notes.md`;
+terms in `docs/i18n-glossary.md`).
+
+- **Public site.** Chinese lives under `/zh` (`/zh`, `/zh/tools`,
+  `/zh/tools/<slug>`, English slugs).
+  - Both languages are static and indexable: each has its own canonical, and
+    hreflang alternates for `en`, `zh-CN` and `x-default` (English).
+  - `PUBLIC_ROUTES`, the sitemap and the page-view allow-list list both.
+  - The language comes from the URL only, never a cookie.
+- **App, auth pages and checkout returns.** No prefix.
+  - The language is the signed-in user's `profiles.locale`, else the
+    `NEXT_LOCALE` cookie, else English (`lib/i18n/request.ts`).
+  - The switcher (site header, app header, Settings → Language) saves both
+    (`lib/i18n/actions.ts`). A sign-in brings the device's cookie in line with
+    the account (`lib/i18n/sync.ts`).
+  - A first visit to `/zh` without a cookie remembers Chinese.
+  - A browser that prefers Chinese and has made no choice is offered
+    "切换到中文？" on English pages: decided in the browser, never a redirect.
+- **Shells.** One root layout per shell: `app/(site)` (lang en), `app/(site-zh)`
+  (lang zh-CN, Noto Sans SC / Noto Serif SC fallbacks) and `app/(app)` (the
+  request's language). There is no `app/layout.tsx`, so an unmatched URL
+  renders `app/global-not-found.tsx` (`experimental.globalNotFound`), and
+  moving between the public site and the app is a full page load.
+- **Copy.** Server-side dictionaries in `lib/i18n/messages/{en,zh-CN}/*`
+  (`getMessages(locale)`). Client components get only the `client` slice
+  (`MessagesProvider` / `useClientMessages`).
+  - English output is byte-identical to before: `tests/i18n-english-golden.test.ts`
+    compares each render with its sha256 in `tests/golden/fingerprints.json`;
+    `scripts/golden-renders.sh <commit>` regenerates the renders for a diff.
+  - Text that is data never changes language: AI prompts and the labels they
+    use, stored screenplays and ledger descriptions, error codes, logs. AI
+    output keeps the language the user writes in.
+
 ## Rate limits and abuse controls
 
 Actions that cost money, send email or invite password guessing are limited

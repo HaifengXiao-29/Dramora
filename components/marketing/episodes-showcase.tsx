@@ -1,45 +1,33 @@
 import { Container } from "@/components/layout/container";
 import { LiveFrame } from "@/components/marketing/kit/live-frame";
-import { Dialogue, Direction, SceneHeading } from "@/components/marketing/kit/screenplay";
+import {
+  Dialogue,
+  Direction,
+  SceneHeading,
+  sceneCharactersText,
+  sceneHeadingText,
+} from "@/components/marketing/kit/screenplay";
 import { SlugRow } from "@/components/marketing/kit/slug-row";
 import { ToolPageLink } from "@/components/marketing/kit/tool-page-link";
 import { StatusChip } from "@/components/marketing/kit/status-chip";
-import { EPISODE_1_SCRIPT, SAMPLE_SCENES, SAMPLE_SERIES, SCENE_5 } from "@/components/marketing/sample-production";
-import { brand } from "@/lib/config/brand";
+import { getSampleProduction, sampleTimeOfDay } from "@/components/marketing/sample-production";
+import { getBrand } from "@/lib/config/brand";
 import { CREDIT_COSTS, formatCredits } from "@/lib/config/credits";
 import { EPISODE_LIMITS, timeOfDayLabel } from "@/lib/config/episodes";
-import { STAGES, formatStageCost, statusVerb } from "@/lib/config/release";
+import { STAGES, formatStageCost, getStages } from "@/lib/config/release";
 import { cn } from "@/lib/utils";
-
-const SCENES = STAGES.scenes;
-const PRODUCTION = STAGES.production;
+import { DEFAULT_LOCALE, type Locale } from "@/lib/i18n/config";
+import { plural, t } from "@/lib/i18n/format";
+import { getMessages } from "@/lib/i18n/messages";
 
 /**
  * This section draws the real Episode Generator (screenplay and production
  * breakdown) in LiveFrames, so it may only render while both stages are live:
  * if either status ever changes, typecheck fails here until the showcase goes
- * back to a ConceptFrame.
+ * back to a ConceptFrame. The copy is keyed by this status too.
  */
-const STAGE_STATUSES = [SCENES.status, PRODUCTION.status] satisfies "live"[];
+const STAGE_STATUSES = [STAGES.scenes.status, STAGES.production.status] satisfies "live"[];
 const STATUS = STAGE_STATUSES[0];
-
-const EPISODE = SAMPLE_SERIES.episodes[0];
-const SCENE_COUNT = SAMPLE_SCENES.length;
-
-const SPEC = [
-  {
-    term: "Input",
-    detail: `One episode from your story's current outline, with an optional direction of up to ${EPISODE_LIMITS.directionMax} characters.`,
-  },
-  {
-    term: "Output",
-    detail: `Objective · Opening hook · ${EPISODE_LIMITS.scenesMin}–${EPISODE_LIMITS.scenesMax} scenes · Dialogue with delivery · Visual and audio direction · Cliffhanger · Production breakdown`,
-  },
-  {
-    term: "Cost",
-    detail: `${formatStageCost("scenes")} · ${formatCredits(CREDIT_COSTS.REGENERATE_EPISODE_SCENE)} to regenerate one scene · edits are free. Shown before you run it; refunded if a generation fails.`,
-  },
-];
 
 /*
  * Inside the light "app" island, secondary text is the app foreground at 70%
@@ -52,50 +40,66 @@ const ISLAND_PILL = "inline-flex h-6 items-center rounded-full bg-app-muted px-2
 /** A 2px bar marking the active scene inside the island. */
 const ACTIVE_BAR = "shadow-[inset_2px_0_0_var(--app-foreground)]";
 
-/** Scene 5's breakdown, as the episode page lists it; `key` fields also show on phones. */
-const SCENE_FIELDS = [
-  { label: "Location", value: SCENE_5.location, key: true },
-  { label: "Time", value: timeOfDayLabel(SCENE_5.timeOfDay), key: true },
-  { label: "Characters", value: SCENE_5.characters.join(", "), key: true },
-  { label: "Visual direction", value: SCENE_5.visualDirection, key: false },
-  { label: "Audio direction", value: SCENE_5.audioDirection, key: false },
-  { label: "Transition", value: SCENE_5.transition, key: true },
-  { label: "Scene hook", value: SCENE_5.sceneHook, key: false },
-];
+/** Names in a UI list (the breakdown): "Elena, Adrian"; Chinese "林晚、陆沉". The screenplay keeps the product's ", ". */
+function nameList(names: readonly string[], locale: Locale): string {
+  return names.join(locale === "zh-CN" ? "、" : ", ");
+}
 
 /**
  * SC. 06 — the Episode Generator, live: an outlined episode becomes a script
  * of short scenes (Frame A: the screenplay of one scene beside its fields)
  * and a production breakdown (Frame B). Both frames are simplified renderings
  * of the episode page for the fictional sample series; status, tool name,
- * verb, limits and costs come from config.
+ * limits and costs come from config.
  */
-export function EpisodesShowcase() {
+export function EpisodesShowcase({ locale = DEFAULT_LOCALE }: { locale?: Locale } = {}) {
+  const stages = getStages(locale);
+  const m = getMessages(locale).samples;
+  const spec = [
+    {
+      id: "input",
+      term: m.common.spec.input,
+      detail: t(m.episodes.spec.input, { max: EPISODE_LIMITS.directionMax }),
+    },
+    {
+      id: "output",
+      term: m.common.spec.output,
+      detail: t(m.episodes.spec.output, { min: EPISODE_LIMITS.scenesMin, max: EPISODE_LIMITS.scenesMax }),
+    },
+    {
+      id: "cost",
+      term: m.common.spec.cost,
+      detail: t(m.episodes.spec.cost, {
+        cost: formatStageCost("scenes", locale),
+        sceneCost: formatCredits(CREDIT_COSTS.REGENERATE_EPISODE_SCENE),
+      }),
+    },
+  ];
+
   return (
     <section id="episodes" aria-labelledby="episodes-heading" className="scroll-mt-20 border-t py-16 md:py-24 lg:py-28">
       <Container>
-        <SlugRow name={`${SCENES.name} & ${PRODUCTION.name}`} aside={<StatusChip status={STATUS} />} />
+        <SlugRow
+          name={t(m.episodes.slug, { scenes: stages.scenes.name, production: stages.production.name })}
+          aside={<StatusChip status={STATUS} locale={locale} />}
+        />
 
         <div className="mt-6 grid gap-y-6 lg:grid-cols-12 lg:gap-x-8">
           <h2 id="episodes-heading" className="type-display-l lg:col-span-6">
-            Every episode, broken down to the scene.
+            {m.episodes.heading}
           </h2>
           <div className="min-w-0 lg:col-span-6 lg:col-start-7 lg:pt-2">
             <p className="max-w-[56ch] text-base leading-[1.6] text-muted-foreground">
-              {`Pick any episode of your story's outline. The ${SCENES.tool} ${statusVerb(STATUS)} write it as a short-drama script — an opening hook, short scenes with location, time of day, characters, action, dialogue with delivery notes, visual and audio direction, transitions and scene hooks, and a cliffhanger ending. Read it as a screenplay, or as a per-scene production breakdown for your crew.`}
+              {t(m.episodes.intro[STATUS], { tool: stages.scenes.tool })}
             </p>
-            <p className="mt-4 max-w-[56ch] text-base leading-[1.6] text-muted-foreground">
-              Rewrite the whole episode or a single scene, with a short direction if you like, or edit the screenplay
-              yourself. Every completed change is saved as a version — restore any recent one from the version
-              history — and copy the script or export it as .txt or .json.
-            </p>
+            <p className="mt-4 max-w-[56ch] text-base leading-[1.6] text-muted-foreground">{m.episodes.body}</p>
             <dl className="mt-6 border-b sm:mt-8">
-              {SPEC.map((row) => (
+              {spec.map((row) => (
                 <div
-                  key={row.term}
+                  key={row.id}
                   className={cn(
                     "grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 border-t py-3 sm:grid-cols-[7rem_minmax(0,1fr)] sm:gap-x-6 sm:py-4",
-                    row.term === "Output" && "max-sm:hidden",
+                    row.id === "output" && "max-sm:hidden",
                   )}
                 >
                   <dt className="text-faint type-label sm:pt-0.5">{row.term}</dt>
@@ -103,39 +107,43 @@ export function EpisodesShowcase() {
                 </div>
               ))}
             </dl>
-            <ToolPageLink slug="episode-generator" className="mt-4" />
+            <ToolPageLink slug="episode-generator" className="mt-4" locale={locale} />
           </div>
         </div>
 
-        <EpisodePreview className="mt-12 md:mt-14 lg:mt-16" />
-        <BreakdownPreview className="mt-8 hidden md:block" />
+        <EpisodePreview className="mt-12 md:mt-14 lg:mt-16" locale={locale} />
+        <BreakdownPreview className="mt-8 hidden md:block" locale={locale} />
       </Container>
     </section>
   );
 }
 
 /** Frame A in a LiveFrame: one scene of the fictional sample script beside its fields (also used on its tool page). */
-export function EpisodePreview({ className }: { className?: string }) {
+export function EpisodePreview({ className, locale = DEFAULT_LOCALE }: { className?: string; locale?: Locale }) {
+  const m = getMessages(locale).samples;
   return (
     <LiveFrame
-      label="Simplified view"
-      caption={`Simplified rendering of the live ${SCENES.tool}: one scene as screenplay, beside its fields. The sample script is fictional.`}
+      label={m.common.simplifiedView}
+      caption={t(m.episodes.caption, { tool: getStages(locale).scenes.tool })}
       className={className}
+      locale={locale}
     >
-      <EpisodeView />
+      <EpisodeView locale={locale} />
     </LiveFrame>
   );
 }
 
 /** Frame B in a LiveFrame: the sample episode's production breakdown (also used on its tool page). */
-export function BreakdownPreview({ className }: { className?: string }) {
+export function BreakdownPreview({ className, locale = DEFAULT_LOCALE }: { className?: string; locale?: Locale }) {
+  const m = getMessages(locale).samples;
   return (
     <LiveFrame
-      label="Production breakdown"
-      caption={`Simplified rendering of the production breakdown, included with every episode script. ${brand.productName} writes scripts; it doesn't generate video, voices or images.`}
+      label={m.episodes.breakdownLabel}
+      caption={t(m.episodes.breakdownCaption, { brand: getBrand(locale).productName })}
       className={className}
+      locale={locale}
     >
-      <Breakdown />
+      <Breakdown locale={locale} />
     </LiveFrame>
   );
 }
@@ -146,29 +154,45 @@ export function BreakdownPreview({ className }: { className?: string }) {
  * (in the screenplay format the generator renders) beside its breakdown. The
  * parts it leaves out are named in the last line.
  */
-function EpisodeView() {
+function EpisodeView({ locale }: { locale: Locale }) {
+  const m = getMessages(locale).samples;
+  const { EPISODE_1_SCRIPT, SAMPLE_SCENES, SAMPLE_SERIES, SCENE_5 } = getSampleProduction(locale);
+  const episode = SAMPLE_SERIES.episodes[0];
+  const sceneCount = SAMPLE_SCENES.length;
+
+  /** Scene 5's breakdown, as the episode page lists it; `key` fields also show on phones. */
+  const sceneFields = [
+    { id: "location", label: m.episodes.fields.location, value: SCENE_5.location, key: true },
+    { id: "time", label: m.episodes.fields.time, value: m.timeOfDay[SCENE_5.timeOfDay], key: true },
+    { id: "characters", label: m.common.characters, value: nameList(SCENE_5.characters, locale), key: true },
+    { id: "visual", label: m.episodes.fields.visual, value: SCENE_5.visualDirection, key: false },
+    { id: "audio", label: m.episodes.fields.audio, value: SCENE_5.audioDirection, key: false },
+    { id: "transition", label: m.common.transition, value: SCENE_5.transition, key: true },
+    { id: "sceneHook", label: m.episodes.fields.sceneHook, value: SCENE_5.sceneHook, key: false },
+  ];
+
   return (
     <div className="min-w-0">
       <div className="flex items-start justify-between gap-3 border-b border-app-border p-3 sm:p-4">
         <div className="min-w-0">
           <p className="text-sm font-semibold">
-            Episode {EPISODE.number} — {EPISODE_1_SCRIPT.title}
+            {t(m.episodes.episodeTitle, { number: episode.number, title: EPISODE_1_SCRIPT.title })}
           </p>
           <p className={cn("mt-0.5 text-xs leading-[1.5]", ISLAND_SECONDARY)}>
-            {SAMPLE_SERIES.title} · {SCENE_COUNT} scenes
+            {SAMPLE_SERIES.title} · {plural(m.common.sceneCount, sceneCount, locale)}
           </p>
         </div>
-        <span className={ISLAND_PILL}>Version {EPISODE_1_SCRIPT.currentVersion} · Current</span>
+        <span className={ISLAND_PILL}>{t(m.common.currentVersion, { version: EPISODE_1_SCRIPT.currentVersion })}</span>
       </div>
 
       <dl className="grid border-b border-app-border md:grid-cols-3">
-        <EpisodeField label="Objective" className="max-md:hidden">
+        <EpisodeField label={m.episodes.labels.objective} className="max-md:hidden">
           {EPISODE_1_SCRIPT.objective}
         </EpisodeField>
-        <EpisodeField label="Opening hook" className="md:border-l">
+        <EpisodeField label={m.episodes.labels.openingHook} className="md:border-l">
           {EPISODE_1_SCRIPT.openingHook}
         </EpisodeField>
-        <EpisodeField label="Ending cliffhanger" className="max-md:border-t md:border-l">
+        <EpisodeField label={m.episodes.labels.endingCliffhanger} className="max-md:border-t md:border-l">
           {EPISODE_1_SCRIPT.endingCliffhanger}
         </EpisodeField>
       </dl>
@@ -176,15 +200,14 @@ function EpisodeView() {
       <div className="grid gap-4 p-3 sm:p-4 lg:grid-cols-12 lg:gap-6">
         <div className="min-w-0 rounded-sm bg-paper px-4 py-5 text-paper-foreground type-script sm:px-6 sm:py-6 lg:col-span-7">
           <p className="mb-4 flex flex-wrap justify-between gap-x-4 text-paper-muted uppercase">
-            <span>Screenplay</span>
-            <span>
-              Scene {SCENE_5.number} of {SCENE_COUNT}
-            </span>
+            <span>{m.episodes.screenplay}</span>
+            <span>{t(m.common.sceneOf, { number: SCENE_5.number, count: sceneCount })}</span>
           </p>
+          {/* The screenplay in the product's stored format: its own words stay as the product writes them. */}
           <SceneHeading>
-            Scene {SCENE_5.number} — {SCENE_5.location} — {timeOfDayLabel(SCENE_5.timeOfDay)}
+            {sceneHeadingText(SCENE_5.number, SCENE_5.location, timeOfDayLabel(SCENE_5.timeOfDay))}
           </SceneHeading>
-          <p className="mt-1 text-paper-muted">Characters: {SCENE_5.characters.join(", ")}</p>
+          <p className="mt-1 text-paper-muted">{sceneCharactersText(SCENE_5.characters)}</p>
           <Direction kind="VISUAL">{SCENE_5.visualDirection}</Direction>
           <Direction kind="AUDIO">{SCENE_5.audioDirection}</Direction>
           {SCENE_5.lines.map((line, index) =>
@@ -203,11 +226,11 @@ function EpisodeView() {
         </div>
 
         <div className="min-w-0 lg:col-span-5">
-          <p className={ISLAND_LABEL}>Scene {SCENE_5.number} — breakdown</p>
+          <p className={ISLAND_LABEL}>{t(m.episodes.sceneBreakdown, { number: SCENE_5.number })}</p>
           <dl className="mt-2 grid grid-cols-2 gap-x-4 sm:gap-x-6 lg:grid-cols-1">
-            {SCENE_FIELDS.map((field) => (
+            {sceneFields.map((field) => (
               <div
-                key={field.label}
+                key={field.id}
                 className={cn("min-w-0 border-t border-app-border py-2.5", !field.key && "hidden md:block")}
               >
                 <dt className={ISLAND_LABEL}>{field.label}</dt>
@@ -219,8 +242,7 @@ function EpisodeView() {
       </div>
 
       <p className={cn("border-t border-app-border px-3 py-2.5 text-xs leading-[1.5] sm:px-4", ISLAND_SECONDARY)}>
-        + Scenes 1–{SCENE_COUNT - 1} · Rewrite the episode or one scene · Edit · Copy · Export .txt / .json · Version
-        history
+        {t(m.episodes.more, { first: 1, last: sceneCount - 1 })}
       </p>
     </div>
   );
@@ -247,7 +269,10 @@ function EpisodeField({
  * Frame B: the episode's production breakdown, one row per scene (visual and
  * audio direction from lg). The frame itself shows from md.
  */
-function Breakdown() {
+function Breakdown({ locale }: { locale: Locale }) {
+  const m = getMessages(locale).samples;
+  const { EPISODE_1_SCRIPT, SAMPLE_SCENES, SAMPLE_SERIES, SCENE_5 } = getSampleProduction(locale);
+  const episode = SAMPLE_SERIES.episodes[0];
   const cell = "px-3 py-3 align-baseline";
   const head = cn("px-3 pb-2", ISLAND_LABEL);
 
@@ -256,29 +281,31 @@ function Breakdown() {
       <table className="w-full text-left text-sm leading-[1.45]">
         <caption className="px-3 pt-3 pb-3 text-left">
           <span className="text-sm font-semibold">
-            Episode {EPISODE.number} — {EPISODE_1_SCRIPT.title}
+            {t(m.episodes.episodeTitle, { number: episode.number, title: EPISODE_1_SCRIPT.title })}
           </span>{" "}
-          <span className={cn("text-xs", ISLAND_SECONDARY)}>· Production breakdown · {SCENE_COUNT} scenes</span>
+          <span className={cn("text-xs", ISLAND_SECONDARY)}>
+            {t(m.episodes.breakdownMeta, { scenes: plural(m.common.sceneCount, SAMPLE_SCENES.length, locale) })}
+          </span>
         </caption>
         <thead>
           <tr className="border-b border-app-border">
             <th scope="col" className={cn(head, "w-16")}>
-              Scene
+              {m.episodes.scene}
             </th>
             <th scope="col" className={head}>
-              Location
+              {m.episodes.fields.location}
             </th>
             <th scope="col" className={cn(head, "w-20")}>
-              Time
+              {m.episodes.fields.time}
             </th>
             <th scope="col" className={head}>
-              Characters
+              {m.common.characters}
             </th>
             <th scope="col" className={cn(head, "hidden lg:table-cell")}>
-              Visual direction
+              {m.episodes.fields.visual}
             </th>
             <th scope="col" className={cn(head, "hidden lg:table-cell")}>
-              Audio direction
+              {m.episodes.fields.audio}
             </th>
           </tr>
         </thead>
@@ -297,8 +324,8 @@ function Breakdown() {
                   {scene.number}
                 </th>
                 <td className={cell}>{scene.location}</td>
-                <td className={cn(cell, ISLAND_SECONDARY)}>{scene.time}</td>
-                <td className={cell}>{scene.characters.join(", ")}</td>
+                <td className={cn(cell, ISLAND_SECONDARY)}>{m.timeOfDay[sampleTimeOfDay(scene.time)]}</td>
+                <td className={cell}>{nameList(scene.characters, locale)}</td>
                 <td className={cn(cell, "hidden lg:table-cell", ISLAND_SECONDARY)}>{scene.visual}</td>
                 <td className={cn(cell, "hidden lg:table-cell", ISLAND_SECONDARY)}>{scene.audio}</td>
               </tr>

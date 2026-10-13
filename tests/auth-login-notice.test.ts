@@ -14,7 +14,7 @@ vi.mock("@/lib/env", async (importOriginal) => ({
   isSupabaseConfigured: () => true,
 }));
 
-import LoginPage from "@/app/(auth)/login/page";
+import LoginPage from "@/app/(app)/(auth)/login/page";
 import { ERROR_MESSAGES } from "@/lib/errors";
 import { NOTICES } from "@/lib/notices";
 

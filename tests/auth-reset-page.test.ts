@@ -34,7 +34,7 @@ vi.mock("@/lib/env", async (importOriginal) => ({
   isSupabaseConfigured: () => true,
 }));
 
-import ResetPasswordPage from "@/app/(auth)/reset-password/page";
+import ResetPasswordPage from "@/app/(app)/(auth)/reset-password/page";
 
 const USER = "3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b";
 

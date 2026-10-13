@@ -120,6 +120,41 @@ begin
   end;
 end $$;
 
+-- Alice can read and set her interface language (R-14); it starts unset.
+do $$
+begin
+  assert (select locale from public.profiles
+          where id = '11111111-1111-1111-1111-111111111111') is null,
+    'a new profile has no language chosen';
+  update public.profiles set locale = 'zh-CN'
+  where id = '11111111-1111-1111-1111-111111111111';
+  assert (select locale from public.profiles
+          where id = '11111111-1111-1111-1111-111111111111') = 'zh-CN',
+    'owner should be able to set her language';
+  update public.profiles set locale = null
+  where id = '11111111-1111-1111-1111-111111111111';
+  update public.profiles set locale = 'en'
+  where id = '11111111-1111-1111-1111-111111111111';
+  raise notice 'PASS owner can read and set her profile language';
+end $$;
+
+-- Only the supported languages are accepted, exactly as written.
+do $$
+declare
+  bad text;
+begin
+  foreach bad in array array['fr', 'zh', 'ZH-CN', 'zh-TW', '', ' en'] loop
+    begin
+      update public.profiles set locale = bad
+      where id = '11111111-1111-1111-1111-111111111111';
+      raise exception 'FAIL: accepted profile language %', bad;
+    exception when check_violation then
+      null;
+    end;
+  end loop;
+  raise notice 'PASS unsupported profile languages are rejected';
+end $$;
+
 
 -- ------------------------------------------------------------------ Bob ----
 select set_config('request.jwt.claims',
@@ -148,6 +183,13 @@ begin
   where id = '11111111-1111-1111-1111-111111111111';
   get diagnostics affected = row_count;
   assert affected = 0, 'Bob must not update Alice''s profile';
+
+  update public.profiles set locale = 'zh-CN'
+  where id = '11111111-1111-1111-1111-111111111111';
+  get diagnostics affected = row_count;
+  assert affected = 0, 'Bob must not change Alice''s language';
+  assert (select count(*) from public.profiles where locale is not null) = 0,
+    'Bob must not read Alice''s language';
 
   assert (select count(*) from public.profiles) = 1,
     'Bob should only see his own profile';

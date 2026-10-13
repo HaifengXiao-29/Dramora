@@ -52,7 +52,7 @@ vi.mock("@/lib/db/onboarding", () => ({
 vi.mock("@/lib/billing/credit-path.server", () => ({ getCreditTopUpPath: mocks.getCreditTopUpPath }));
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
-const { default: DashboardPage } = await import("@/app/dashboard/page");
+const { default: DashboardPage } = await import("@/app/(app)/dashboard/page");
 
 /** Names exactly the runs the threshold covers (a one-scene rewrite on an existing script may still be affordable). */
 const LOW_BALANCE = "Not enough credits for a new analysis, story or episode script.";

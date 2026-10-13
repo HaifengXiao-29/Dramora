@@ -2,32 +2,50 @@ import { ChevronDown } from "lucide-react";
 
 import { Container } from "@/components/layout/container";
 import { SlugRow } from "@/components/marketing/kit/slug-row";
-import { brand } from "@/lib/config/brand";
-import { CREDIT_COSTS, EPISODES_PER_OUTLINE_CHARGE, FREE_SIGNUP_CREDITS, formatCredits } from "@/lib/config/credits";
-import { DEFAULT_PLAN_ID, getPlan } from "@/lib/config/plans";
+import { getBrand } from "@/lib/config/brand";
+import { CREDIT_COSTS, EPISODES_PER_OUTLINE_CHARGE, FREE_SIGNUP_CREDITS } from "@/lib/config/credits";
+import { DEFAULT_PLAN_ID } from "@/lib/config/plans";
 import {
   PIPELINE_ORDER,
-  STAGES,
   describeCreditCosts,
+  getStages,
   isAnyCreditToolLive,
   isLive,
-  joinWithAnd,
   toolsByStatus,
   type Stage,
 } from "@/lib/config/release";
 import type { QuestionAndAnswer } from "@/lib/content/tools";
+import { DEFAULT_LOCALE, type Locale } from "@/lib/i18n/config";
+import { formatNumber, joinList, plural, t, type Plural } from "@/lib/i18n/format";
+import { getMessages, type Messages } from "@/lib/i18n/messages";
 
-/** "the A", "the A and the B", "the A, the B and the C". */
-function listTools(tools: string[]): string {
-  return joinWithAnd(tools.map((tool) => `the ${tool}`));
+type FaqCopy = Messages["site"]["faq"];
+
+/** A question with a stable id (the React key; the text differs per language). */
+type FaqItem = QuestionAndAnswer & { id?: string };
+
+/** Sentences of one answer: English separates them with a space, Chinese runs them together. */
+function joinSentences(parts: readonly string[], locale: Locale): string {
+  return parts.filter(Boolean).join(locale === "zh-CN" ? "" : " ");
 }
 
-function capitalize(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
+/** English only: a sentence that starts with a list of tools ("the A …") starts with a capital. */
+function capitalize(text: string, locale: Locale): string {
+  return locale === "en" ? text.charAt(0).toUpperCase() + text.slice(1) : text;
 }
 
-function isOrAre(tools: string[]): string {
-  return tools.length > 1 ? "are" : "is";
+/** The plural category of a count, for an entry keyed by two counts. */
+function pluralForm(count: number, locale: Locale): keyof Plural {
+  return new Intl.PluralRules(locale).select(count) === "one" ? "one" : "other";
+}
+
+/** English "the A", "the A and the B", "the A, the B and the C"; Chinese "A、B和C". */
+function listTools(tools: readonly string[], m: FaqCopy, locale: Locale): string {
+  return joinList(
+    tools.map((tool) => t(m.toolRef, { tool })),
+    "and",
+    locale,
+  );
 }
 
 /**
@@ -38,112 +56,150 @@ function isOrAre(tools: string[]): string {
  * one. Pass `afterProjects: false` when the sentence doesn't follow a mention
  * of projects (drops the "too").
  */
-function toolStatusSentences({ afterProjects = true }: { afterProjects?: boolean } = {}): string {
-  const live = toolsByStatus("live").filter((tool) => tool !== STAGES.idea.tool);
-  const building = toolsByStatus("in_development").filter((tool) => !live.includes(tool));
-  const planned = toolsByStatus("planned").filter((tool) => !live.includes(tool) && !building.includes(tool));
+function toolStatusSentences(m: FaqCopy, locale: Locale, { afterProjects = true }: { afterProjects?: boolean } = {}): string {
+  const projects = getStages(locale).idea.tool;
+  const live = toolsByStatus("live", locale).filter((tool) => tool !== projects);
+  const building = toolsByStatus("in_development", locale).filter((tool) => !live.includes(tool));
+  const planned = toolsByStatus("planned", locale).filter((tool) => !live.includes(tool) && !building.includes(tool));
 
   const sentences: string[] = [];
-  if (live.length > 0) sentences.push(`${capitalize(listTools(live))} ${isOrAre(live)} live${afterProjects ? " too" : ""}.`);
-  if (building.length > 0) {
-    const pronoun = building.length > 1 ? "them" : "it";
-    const after = planned.length > 0 ? `, and ${listTools(planned)} ${isOrAre(planned)} planned after ${pronoun}` : "";
-    sentences.push(`${capitalize(listTools(building))} ${isOrAre(building)} in development${after}.`);
-  } else if (planned.length > 0) {
-    sentences.push(`${capitalize(listTools(planned))} ${isOrAre(planned)} planned.`);
+  if (live.length > 0) {
+    const entry = afterProjects ? m.status.liveToo : m.status.live;
+    sentences.push(capitalize(plural(entry, live.length, locale, { tools: listTools(live, m, locale) }), locale));
   }
-  return sentences.join(" ");
+  if (building.length > 0) {
+    const tools = listTools(building, m, locale);
+    sentences.push(
+      capitalize(
+        planned.length > 0
+          ? plural(m.status.buildingThenPlanned[pluralForm(building.length, locale)], planned.length, locale, {
+              building: tools,
+              planned: listTools(planned, m, locale),
+            })
+          : plural(m.status.building, building.length, locale, { tools }),
+        locale,
+      ),
+    );
+  } else if (planned.length > 0) {
+    sentences.push(capitalize(plural(m.status.planned, planned.length, locale, { tools: listTools(planned, m, locale) }), locale));
+  }
+  return joinSentences(sentences, locale);
 }
 
 /**
  * The Story Generator's costs beyond its headline ones (once it's live): longer
  * outlines and single-part regenerations, from CREDIT_COSTS.
  */
-function storyCostDetails(): string {
+function storyCostDetails(m: FaqCopy, locale: Locale): string {
   if (!isLive("story")) return "";
   const { GENERATE_EPISODE_OUTLINE, REGENERATE_STORY_CHARACTER, REGENERATE_OUTLINE_EPISODE } = CREDIT_COSTS;
-  const regenerate =
-    REGENERATE_STORY_CHARACTER === REGENERATE_OUTLINE_EPISODE
-      ? `regenerating one character or one episode costs ${formatCredits(REGENERATE_STORY_CHARACTER)}`
-      : `regenerating one character costs ${formatCredits(REGENERATE_STORY_CHARACTER)} and one episode ${formatCredits(REGENERATE_OUTLINE_EPISODE)}`;
-  return ` In the ${STAGES.story.tool}, an outline costs ${formatCredits(GENERATE_EPISODE_OUTLINE)} per started block of ${EPISODES_PER_OUTLINE_CHARGE} episodes, and ${regenerate}.`;
+  const params = {
+    tool: getStages(locale).story.tool,
+    outline: formatNumber(GENERATE_EPISODE_OUTLINE, locale),
+    block: formatNumber(EPISODES_PER_OUTLINE_CHARGE, locale),
+  };
+  return REGENERATE_STORY_CHARACTER === REGENERATE_OUTLINE_EPISODE
+    ? t(m.credits.storySame, { ...params, regenerate: formatNumber(REGENERATE_STORY_CHARACTER, locale) })
+    : t(m.credits.storyDifferent, {
+        ...params,
+        character: formatNumber(REGENERATE_STORY_CHARACTER, locale),
+        episode: formatNumber(REGENERATE_OUTLINE_EPISODE, locale),
+      });
 }
 
 /**
  * The Episode Generator's costs beyond its headline one (once it's live):
  * single-scene regenerations, from CREDIT_COSTS; edits are free.
  */
-function episodeCostDetails(): string {
+function episodeCostDetails(m: FaqCopy, locale: Locale): string {
   if (!isLive("scenes")) return "";
-  return ` In the ${STAGES.scenes.tool}, rewriting a whole episode costs the same as writing it, regenerating one scene costs ${formatCredits(CREDIT_COSTS.REGENERATE_EPISODE_SCENE)}, and editing the script yourself is free.`;
+  return t(m.credits.episode, {
+    tool: getStages(locale).scenes.tool,
+    scene: formatNumber(CREDIT_COSTS.REGENERATE_EPISODE_SCENE, locale),
+  });
 }
 
 /** The first tool in the pipeline that will spend credits, e.g. "Drama Analyzer". */
-function firstCreditTool(): string | null {
-  const stage = PIPELINE_ORDER.map((id) => STAGES[id] as Stage).find((s) => (s.creditCost ?? 0) > 0);
+function firstCreditTool(locale: Locale): string | null {
+  const stages = getStages(locale);
+  const stage = PIPELINE_ORDER.map((id) => stages[id] as Stage).find((s) => (s.creditCost ?? 0) > 0);
   return stage?.tool ?? null;
 }
 
-function buildFaqs(billingLive: boolean): QuestionAndAnswer[] {
-  const freeCredits = formatCredits(FREE_SIGNUP_CREDITS);
-  const creditTool = firstCreditTool();
+function buildFaqs(billingLive: boolean, locale: Locale): FaqItem[] {
+  const messages = getMessages(locale);
+  const m = messages.site.faq;
+  const brand = getBrand(locale).productName;
+  const stages = getStages(locale);
+  const freeCredits = formatNumber(FREE_SIGNUP_CREDITS, locale);
+  const creditTool = firstCreditTool(locale);
   const noToolSpendsYet =
-    !isAnyCreditToolLive() && creditTool ? ` No tool spends credits yet — the ${creditTool} will be the first.` : "";
+    !isAnyCreditToolLive() && creditTool ? t(m.credits.noToolSpendsYet, { tool: creditTool }) : "";
   // Widened to Stage so the answer flips to "It's built" when the analyzer ships.
-  const analyzer: Stage = STAGES.analyze;
-  const analyzerBuilt = analyzer.status === "live" ? "It's built" : "It's being built";
+  const analyzer: Stage = stages.analyze;
 
   return [
     {
-      question: `What can I do with ${brand.productName} today?`,
-      answer: [
-        "Create a project for each short-drama series — with a description, a genre and a status — and see every credit added or used in your credit history.",
-        toolStatusSentences(),
-      ]
-        .filter(Boolean)
-        .join(" "),
+      id: "today",
+      question: t(m.today.question, { brand }),
+      answer: joinSentences([m.today.projects, toolStatusSentences(m, locale)], locale),
     },
     {
-      question: "Is it free to start?",
-      answer:
-        `Yes. Every account starts on the ${getPlan(DEFAULT_PLAN_ID).name} plan with ${freeCredits} credits on signup, and no card is required.` +
-        (billingLive
-          ? " Paid plans add a monthly credit allowance; you can upgrade from Billing at any time."
-          : " Paid plans aren't open yet, so there's nothing to pay."),
+      id: "free",
+      question: m.free.question,
+      answer: joinSentences(
+        [
+          t(m.free.answer, { plan: messages.plans.plan[DEFAULT_PLAN_ID].name, credits: freeCredits }),
+          billingLive ? m.free.open : m.free.closed,
+        ],
+        locale,
+      ),
     },
     {
-      question: "How do credits work?",
-      answer:
-        `Each AI tool has a set credit cost, shown before you run it. ${describeCreditCosts()}${storyCostDetails()}${episodeCostDetails()} ` +
-        "If a run fails, its credits are refunded automatically. Projects don't use credits. Every credit added or used appears in your credit history, and your balance can never go below zero." +
-        noToolSpendsYet,
+      id: "credits",
+      question: m.credits.question,
+      answer: joinSentences(
+        [
+          m.credits.intro,
+          describeCreditCosts(locale),
+          storyCostDetails(m, locale),
+          episodeCostDetails(m, locale),
+          m.credits.refunds,
+          noToolSpendsYet,
+        ],
+        locale,
+      ),
     },
     ...(isLive("story") && !isLive("scenes")
       ? [
           {
-            question: `Does the ${STAGES.story.tool} write the episodes?`,
-            answer: `It outlines them: every episode gets a summary, a hook, a conflict, major events, an emotional objective and a cliffhanger, and you can regenerate the whole outline or a single episode. Full episode scripts and production breakdowns are planned for the ${STAGES.scenes.tool}.`,
+            id: "story-episodes",
+            question: t(m.storyEpisodes.question, { tool: stages.story.tool }),
+            answer: t(m.storyEpisodes.answer, { scenesTool: stages.scenes.tool }),
           },
         ]
       : []),
     {
-      question: "Will this make my drama go viral?",
-      answer:
-        "No tool can promise that. The goal is to help you understand storytelling structure — hooks, conflict, twists and cliffhangers — and apply it to your own ideas. Results depend on your content and audience.",
+      id: "viral",
+      question: m.viral.question,
+      answer: m.viral.answer,
     },
     {
-      question: "Does it generate video or voices?",
+      id: "video",
+      question: m.video.question,
       answer: isLive("production")
-        ? `No. ${brand.productName} is built for the story work, not video: the ${STAGES.scenes.tool} writes episode scripts and a production breakdown — locations, characters, dialogue, and visual and audio direction — for your crew or other tools, but it doesn't generate video, voices, images or music. Video generation, AI voices and auto-posting aren't part of the product.`
-        : `Not today. ${brand.productName} is built for the story work, not video. ${toolStatusSentences({ afterProjects: false })} Video generation, AI voices and auto-posting aren't part of the product.`,
+        ? t(m.video.answerLive, { brand, tool: stages.scenes.tool })
+        : t(m.video.answerLater, { brand, status: toolStatusSentences(m, locale, { afterProjects: false }) }),
     },
     {
-      question: "Can the Analyzer read a TikTok or YouTube link?",
-      answer: `No. ${analyzerBuilt} for text: paste a script, transcript or synopsis. It won't download, scrape or watch videos, and there's no integration with TikTok, YouTube Shorts or Instagram Reels — the platforms this vertical, serialized format is made for.`,
+      id: "analyzer-links",
+      question: m.analyzerLinks.question,
+      answer: analyzer.status === "live" ? m.analyzerLinks.answerLive : m.analyzerLinks.answerBuilding,
     },
     {
-      question: "Can my team share a workspace?",
-      answer: "Not today. Accounts are individual, and each series lives in its own project.",
+      id: "team",
+      question: m.team.question,
+      answer: m.team.answer,
     },
   ];
 }
@@ -153,18 +209,19 @@ function buildFaqs(billingLive: boolean): QuestionAndAnswer[] {
  * credit costs and the free allowance come from config; the billing answer
  * depends on whether paid plans are open.
  */
-export function Faq({ billingLive }: { billingLive: boolean }) {
-  const faqs = buildFaqs(billingLive);
+export function Faq({ billingLive, locale = DEFAULT_LOCALE }: { billingLive: boolean; locale?: Locale }) {
+  const m = getMessages(locale).site.faq;
+  const faqs = buildFaqs(billingLive, locale);
 
   return (
     <section id="faq" aria-labelledby="faq-heading" className="scroll-mt-20 border-t">
       <Container className="grid gap-y-10 py-16 md:gap-y-12 md:py-20 lg:grid-cols-12 lg:gap-x-8 lg:py-24">
         <div className="min-w-0 lg:col-span-4">
-          <SlugRow name="Questions" />
+          <SlugRow name={m.slug} />
           <h2 id="faq-heading" className="mt-6 type-display-l">
-            Straight answers.
+            {m.heading}
           </h2>
-          <p className="mt-6 type-lead">Where the product is today, and what it won&apos;t do.</p>
+          <p className="mt-6 type-lead">{m.lead}</p>
         </div>
 
         <FaqList items={faqs} className="min-w-0 lg:col-span-8 lg:col-start-5" />
@@ -173,12 +230,15 @@ export function Faq({ billingLive }: { billingLive: boolean }) {
   );
 }
 
-/** Questions as native disclosures (keyboard and screen-reader friendly, no script); also used on tool pages. */
-export function FaqList({ items, className }: { items: readonly QuestionAndAnswer[]; className?: string }) {
+/**
+ * Questions as native disclosures (keyboard and screen-reader friendly, no
+ * script); also used on tool pages. Keyed by the item's id when it has one.
+ */
+export function FaqList({ items, className }: { items: readonly FaqItem[]; className?: string }) {
   return (
     <div className={className}>
       {items.map((faq) => (
-        <details key={faq.question} className="group border-b">
+        <details key={faq.id ?? faq.question} className="group border-b">
           <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-4 rounded-sm py-4 text-[17px] leading-snug font-medium text-foreground sm:text-lg [&::-webkit-details-marker]:hidden">
             {faq.question}
             <ChevronDown

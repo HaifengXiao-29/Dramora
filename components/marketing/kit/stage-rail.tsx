@@ -1,10 +1,14 @@
 import {
   PIPELINE_ORDER,
   STAGES,
-  STAGE_STATUS_LABEL,
+  getStageStatusLabels,
+  getStages,
   type Stage,
+  type StageId,
   type StageStatus,
 } from "@/lib/config/release";
+import { DEFAULT_LOCALE, type Locale } from "@/lib/i18n/config";
+import { getMessages } from "@/lib/i18n/messages";
 import { cn } from "@/lib/utils";
 
 /**
@@ -48,17 +52,29 @@ export function RailNode({ status, animate = false, className }: { status: Stage
   );
 }
 
+/** The stages in pipeline order, each with its id: English (getPipelineStages for a language). */
 export const PIPELINE_STAGES = PIPELINE_ORDER.map((id) => ({ id, ...(STAGES[id] as Stage) }));
+
+/** The stages in pipeline order, each with its id, in an interface language. */
+export function getPipelineStages(locale: Locale = DEFAULT_LOCALE): (Stage & { id: StageId })[] {
+  const stages = getStages(locale);
+  return PIPELINE_ORDER.map((id) => ({ id, ...(stages[id] as Stage) }));
+}
 
 /**
  * The hero's pipeline strip: six columns on a horizontal rail from md up, a
  * vertical rail of compact rows on phones. Static (the hero never animates).
  */
-export function CompactStageRail({ className }: { className?: string }) {
+export function CompactStageRail({ className, locale = DEFAULT_LOCALE }: { className?: string; locale?: Locale }) {
+  const stages = getPipelineStages(locale);
+  const statusLabels = getStageStatusLabels(locale);
   return (
-    <ol aria-label="Pipeline status" className={cn("relative grid grid-cols-1 md:grid-cols-6 md:gap-x-6", className)}>
-      {PIPELINE_STAGES.map((stage, index) => {
-        const next = PIPELINE_STAGES[index + 1];
+    <ol
+      aria-label={getMessages(locale).home.stageRail.label}
+      className={cn("relative grid grid-cols-1 md:grid-cols-6 md:gap-x-6", className)}
+    >
+      {stages.map((stage, index) => {
+        const next = stages[index + 1];
         return (
           <li key={stage.id} className="relative flex h-7 items-center gap-3 md:block md:h-auto">
             {/* Rail: lead-in into the first node, then the segment toward the next node. */}
@@ -92,7 +108,7 @@ export function CompactStageRail({ className }: { className?: string }) {
               <span className="text-foreground type-label max-md:flex-1 md:type-chip lg:type-label">{stage.name}</span>
               <span className={cn("block whitespace-nowrap type-meta max-md:ml-auto md:mt-1", STATUS_WORD_CLASS[stage.status])}>
                 <span className="sr-only"> · </span>
-                {STAGE_STATUS_LABEL[stage.status]}
+                {statusLabels[stage.status]}
               </span>
             </span>
           </li>

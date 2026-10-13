@@ -53,8 +53,8 @@ vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: 
 // Polls with the router while an analysis runs; not part of what these tests render.
 vi.mock("@/components/analyzer/processing-state", () => ({ ProcessingState: () => null }));
 
-const { default: AnalyzerPage } = await import("@/app/dashboard/analyzer/page");
-const { default: AnalysisPage } = await import("@/app/dashboard/analyzer/[id]/page");
+const { default: AnalyzerPage } = await import("@/app/(app)/dashboard/analyzer/page");
+const { default: AnalysisPage } = await import("@/app/(app)/dashboard/analyzer/[id]/page");
 
 const COST = formatCredits(CREDIT_COSTS.ANALYZE_DRAMA);
 

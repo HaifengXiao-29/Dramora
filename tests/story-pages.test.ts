@@ -105,9 +105,9 @@ vi.mock("@/components/stories/failed-generation", async (importOriginal) => {
   };
 });
 
-const { default: StoryPage } = await import("@/app/dashboard/stories/[id]/page");
-const { default: NewStoryPage } = await import("@/app/dashboard/stories/new/page");
-const { default: StoriesPage } = await import("@/app/dashboard/stories/page");
+const { default: StoryPage } = await import("@/app/(app)/dashboard/stories/[id]/page");
+const { default: NewStoryPage } = await import("@/app/(app)/dashboard/stories/new/page");
+const { default: StoriesPage } = await import("@/app/(app)/dashboard/stories/page");
 
 const SCRIPT_COST = `${formatCredits(episodeOperationCost("episode"))} credits`;
 const ENTRY_COST = `${formatCredits(storyOperationCost("episode", 10))} credits`;
@@ -465,7 +465,7 @@ describe("not enough credits: the server's top-up path", () => {
     const html = await renderStory();
     expect(html).toContain(`aria-label="Regenerate outline · ${formatCredits(storyOperationCost("outline", 12))} credits"`);
     // Dialog forms render only when open (in the browser): the page hands the count to the provider, the forms send it.
-    const page = readFileSync("app/dashboard/stories/[id]/page.tsx", "utf8");
+    const page = readFileSync("app/(app)/dashboard/stories/[id]/page.tsx", "utf8");
     const dialog = readFileSync("components/stories/generate-dialog.tsx", "utf8");
     expect(page).toContain("episodeCount={story.episodeCount}");
     expect(page).toContain("creditPath={creditPath}");

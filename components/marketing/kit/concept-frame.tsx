@@ -1,6 +1,8 @@
 import { CropMarks } from "@/components/marketing/kit/crop-marks";
 import { StatusChip } from "@/components/marketing/kit/status-chip";
 import type { StageStatus } from "@/lib/config/release";
+import { DEFAULT_LOCALE, type Locale } from "@/lib/i18n/config";
+import { getMessages } from "@/lib/i18n/messages";
 import { cn } from "@/lib/utils";
 
 type ConceptFrameProps = {
@@ -19,6 +21,7 @@ type ConceptFrameProps = {
   reveal?: boolean;
   className?: string;
   children: React.ReactNode;
+  locale?: Locale;
 };
 
 /** A dashed "concept preview" frame for tools that are not live yet. */
@@ -30,16 +33,17 @@ export function ConceptFrame({
   reveal = true,
   className,
   children,
+  locale = DEFAULT_LOCALE,
 }: ConceptFrameProps) {
   return (
     <figure className={cn(reveal && "studio-frame", "min-w-0", className)}>
       <div className="mb-3 flex items-center justify-between gap-3">
         <span className="inline-flex h-6 items-center rounded-sm border border-dashed border-line-strong px-2 whitespace-nowrap text-muted-foreground type-chip">
-          Design concept
+          {getMessages(locale).home.frames.designConcept}
         </span>
         <span className="flex min-w-0 items-center gap-3">
           {meta ? <span className="hidden truncate text-faint type-meta sm:inline">{meta}</span> : null}
-          {status ? <StatusChip status={status} /> : null}
+          {status ? <StatusChip status={status} locale={locale} /> : null}
         </span>
       </div>
       <div className="relative rounded-lg border border-dashed border-line-strong bg-card">

@@ -3,16 +3,18 @@ import { Fragment } from "react";
 import { ConceptFrame } from "@/components/marketing/kit/concept-frame";
 import { EpisodeStrip } from "@/components/marketing/kit/episode-strip";
 import { Dialogue, Direction, SceneHeading } from "@/components/marketing/kit/screenplay";
-import { SAMPLE_SCENES, SAMPLE_SERIES, SCENE_3 } from "@/components/marketing/sample-production";
-import { STAGES, STAGE_STATUS_LABEL, type StageStatus } from "@/lib/config/release";
-import { genreLabel, statusLabel } from "@/lib/projects/constants";
+import { getSampleProduction, sampleTimeOfDay } from "@/components/marketing/sample-production";
+import { STAGES } from "@/lib/config/release";
 import { cn } from "@/lib/utils";
+import { DEFAULT_LOCALE, type Locale } from "@/lib/i18n/config";
+import { plural, t } from "@/lib/i18n/format";
+import { getMessages } from "@/lib/i18n/messages";
 
 /*
- * The caption states release status, so it reads it from release.ts. The
- * `satisfies` makes typecheck fail if any stage the board depicts stops being
- * live: then rewrite the caption (and redraw the board). The board stays a
- * design concept — the app shows these views on separate pages.
+ * The caption states release status, so it is keyed by the status release.ts
+ * gives. The `satisfies` makes typecheck fail if any stage the board depicts
+ * stops being live: then rewrite the caption (and redraw the board). The
+ * board stays a design concept — the app shows these views on separate pages.
  */
 const CAPTION_STATUS = [
   STAGES.idea.status,
@@ -22,20 +24,7 @@ const CAPTION_STATUS = [
   STAGES.production.status,
 ] satisfies "live"[];
 
-const word = (status: StageStatus) => STAGE_STATUS_LABEL[status].toLowerCase();
-
-const CAPTION = `Design concept of the workspace, open on a scene. Projects, stories, episode outlines, episode scripts and production breakdowns are all ${word(CAPTION_STATUS[0])} today; in the app they're separate pages. The sample series is fictional.`;
-
 const ACTIVE_SCENE = 3;
-const [EPISODE, ...LATER_EPISODES] = SAMPLE_SERIES.episodes;
-const MORE_EPISODES = SAMPLE_SERIES.episodeCount - SAMPLE_SERIES.episodes.length;
-const PROJECT_META = [genreLabel(SAMPLE_SERIES.genre), statusLabel(SAMPLE_SERIES.status)].filter(Boolean).join(" · ");
-const BEATS = SAMPLE_SCENES.flatMap((scene) => scene.beats.map((beat) => ({ ...beat, scene: scene.number })));
-const SCENE_FIELDS = [
-  { term: "Emotion", value: SCENE_3.fields.emotion },
-  { term: "Visual", value: SCENE_3.fields.visual },
-  { term: "Transition", value: SCENE_3.fields.transition },
-];
 
 const pad = (value: number) => String(value).padStart(2, "0");
 
@@ -45,55 +34,83 @@ const pad = (value: number) => String(value).padStart(2, "0");
  * episode's structure and the season strip. A static figure with no controls
  * or headings; the three panes collapse to the scene alone on phones.
  */
-export function HeroBoard({ className }: { className?: string }) {
+export function HeroBoard({ className, locale = DEFAULT_LOCALE }: { className?: string; locale?: Locale }) {
+  const messages = getMessages(locale).samples;
+  const m = messages.heroBoard;
+  const common = messages.common;
+  const { SAMPLE_SCENES, SAMPLE_SERIES, SCENE_3 } = getSampleProduction(locale);
+
+  const [episode, ...laterEpisodes] = SAMPLE_SERIES.episodes;
+  const moreEpisodes = SAMPLE_SERIES.episodeCount - SAMPLE_SERIES.episodes.length;
+  const projectMeta = [messages.genres[SAMPLE_SERIES.genre], messages.projectStatuses[SAMPLE_SERIES.status]].join(" · ");
+  const beats = SAMPLE_SCENES.flatMap((scene) => scene.beats.map((beat) => ({ ...beat, scene: scene.number })));
+  const sceneFields = [
+    { id: "emotion", term: m.fields.emotion, value: SCENE_3.fields.emotion },
+    { id: "visual", term: m.fields.visual, value: SCENE_3.fields.visual },
+    { id: "transition", term: common.transition, value: SCENE_3.fields.transition },
+  ];
+  /** English pads episode numbers ("Ep. 01"); Chinese reads "第 1 集". */
+  const episodeNumber = (value: number) => (locale === "en" ? pad(value) : String(value));
+  const episodeLabel = (value: number) => t(common.episodeShort, { number: episodeNumber(value) });
+  const sceneCount = plural(common.sceneCount, SAMPLE_SCENES.length, locale);
+
   return (
     <ConceptFrame
       status={null}
       reveal={false}
       cropMarks
-      meta="Sample series · fictional"
-      caption={CAPTION}
+      meta={m.meta}
+      caption={m.caption[CAPTION_STATUS[0]]}
       className={className}
+      locale={locale}
     >
       {/* Top bar: where we are in the project. */}
       <div className="flex h-11 items-center justify-between gap-4 rounded-t-[3px] border-b bg-bar px-3 sm:px-4">
         <p className="min-w-0 truncate text-faint type-meta">
           <span className="hidden md:inline">
-            Projects / {SAMPLE_SERIES.title} / Season {SAMPLE_SERIES.season} /{" "}
+            {t(m.breadcrumb, { title: SAMPLE_SERIES.title, season: SAMPLE_SERIES.season })}{" "}
           </span>
           <span className="md:hidden">… / </span>
-          Ep. {pad(EPISODE.number)} / <span className="text-foreground">Scene {ACTIVE_SCENE}</span>
+          {t(m.breadcrumbEpisode, { number: episodeNumber(episode.number) })}{" "}
+          <span className="text-foreground">{t(m.scene, { number: ACTIVE_SCENE })}</span>
         </p>
         <p className="hidden shrink-0 text-faint type-meta sm:block">
-          Ep. {pad(EPISODE.number)} of {SAMPLE_SERIES.episodeCount} · {SAMPLE_SCENES.length} scenes
+          {t(m.episodeOf, {
+            number: episodeNumber(episode.number),
+            count: SAMPLE_SERIES.episodeCount,
+            scenes: sceneCount,
+          })}
         </p>
       </div>
 
       {/* Below lg the project rail collapses to one row. */}
       <p className="border-b px-3 py-2.5 type-meta sm:px-4 lg:hidden">
-        <span className="text-faint type-label">Project</span>
+        <span className="text-faint type-label">{m.project}</span>
         <span className="text-faint"> · </span>
         <span className="text-foreground">{SAMPLE_SERIES.title}</span>
-        <span className="text-muted-foreground"> · {PROJECT_META}</span>
+        <span className="text-muted-foreground"> · {projectMeta}</span>
       </p>
 
       <div className="grid divide-border md:grid-cols-[minmax(0,1fr)_280px] md:divide-x lg:grid-cols-[208px_minmax(0,1fr)_272px] xl:grid-cols-[232px_minmax(0,1fr)_304px]">
         {/* (A) Project rail */}
         <div className="hidden min-w-0 p-4 lg:block xl:p-5">
-          <p className="text-faint type-chip xl:type-label">Project</p>
+          <p className="text-faint type-chip xl:type-label">{m.project}</p>
           <p className="mt-2 font-display text-[28px] leading-[1.05] font-normal text-foreground">
             {SAMPLE_SERIES.title}
           </p>
-          <p className="mt-2 text-muted-foreground type-meta">{PROJECT_META}</p>
+          <p className="mt-2 text-muted-foreground type-meta">{projectMeta}</p>
 
           <div className="mt-5 border-t pt-5">
             <p className="text-faint type-chip xl:type-label">
-              Season {SAMPLE_SERIES.season} · {SAMPLE_SERIES.episodeCount} episodes
+              {t(m.season, {
+                season: SAMPLE_SERIES.season,
+                episodes: plural(common.episodeCount, SAMPLE_SERIES.episodeCount, locale),
+              })}
             </p>
             <ul className="mt-3 type-meta">
               <li>
                 <p className="py-1 text-foreground">
-                  <span className="text-faint">Ep. {pad(EPISODE.number)}</span> {EPISODE.title}
+                  <span className="text-faint">{episodeLabel(episode.number)}</span> {episode.title}
                 </p>
                 <ul className="mt-0.5 mb-1">
                   {SAMPLE_SCENES.map((scene) => {
@@ -112,19 +129,19 @@ export function HeroBoard({ className }: { className?: string }) {
                         <span className="min-w-0 truncate">{scene.location}</span>
                         <span className="ml-auto shrink-0">
                           <span className="sr-only"> · </span>
-                          {scene.time}
+                          {messages.timeOfDay[sampleTimeOfDay(scene.time)]}
                         </span>
                       </li>
                     );
                   })}
                 </ul>
               </li>
-              {LATER_EPISODES.map((episode) => (
-                <li key={episode.number} className="py-1 text-muted-foreground">
-                  <span className="text-faint">Ep. {pad(episode.number)}</span> {episode.title}
+              {laterEpisodes.map((later) => (
+                <li key={later.number} className="py-1 text-muted-foreground">
+                  <span className="text-faint">{episodeLabel(later.number)}</span> {later.title}
                 </li>
               ))}
-              <li className="py-1 text-faint">+ {MORE_EPISODES} more</li>
+              <li className="py-1 text-faint">{t(m.moreEpisodes, { count: moreEpisodes })}</li>
             </ul>
           </div>
         </div>
@@ -133,22 +150,18 @@ export function HeroBoard({ className }: { className?: string }) {
         <div className="min-w-0 p-3 sm:p-5 lg:p-6">
           <div className="h-full rounded-sm bg-paper px-4 py-5 text-paper-foreground type-script sm:px-7 sm:py-6 lg:px-9 lg:py-7">
             <p className="flex flex-wrap justify-between gap-x-3 gap-y-1 border-b border-paper-line pb-3 text-paper-muted uppercase">
-              <span>
-                Scene {ACTIVE_SCENE} of {SAMPLE_SCENES.length}
-              </span>
-              <span>
-                Ep. {pad(EPISODE.number)} — {EPISODE.title}
-              </span>
+              <span>{t(common.sceneOf, { number: ACTIVE_SCENE, count: SAMPLE_SCENES.length })}</span>
+              <span>{t(m.episodeTitle, { number: episodeNumber(episode.number), title: episode.title })}</span>
             </p>
             <div className="mt-4">
               <SceneHeading>{SCENE_3.heading}</SceneHeading>
-              {SCENE_3.blocks.map((block) =>
+              {SCENE_3.blocks.map((block, index) =>
                 "kind" in block ? (
-                  <Direction key={block.text} kind={block.kind}>
+                  <Direction key={index} kind={block.kind}>
                     {block.text}
                   </Direction>
                 ) : (
-                  <Dialogue key={block.text} character={block.character}>
+                  <Dialogue key={index} character={block.character}>
                     {block.text}
                   </Dialogue>
                 ),
@@ -159,9 +172,9 @@ export function HeroBoard({ className }: { className?: string }) {
 
         {/* (C) Episode structure */}
         <div className="hidden min-w-0 p-5 md:block">
-          <p className="text-faint type-label">Episode {pad(EPISODE.number)} — Structure</p>
+          <p className="text-faint type-label">{t(m.structure, { number: episodeNumber(episode.number) })}</p>
           <ol className="mt-3 space-y-1">
-            {BEATS.map((beat) => {
+            {beats.map((beat) => {
               const active = beat.scene === ACTIVE_SCENE;
               return (
                 <li
@@ -171,8 +184,10 @@ export function HeroBoard({ className }: { className?: string }) {
                     active ? "border-foreground" : "border-transparent",
                   )}
                 >
-                  <span className={cn("type-chip", active ? "text-foreground" : "text-faint")}>{beat.kind}</span>
-                  <span className="text-faint type-meta">Sc. {beat.scene}</span>
+                  <span className={cn("type-chip", active ? "text-foreground" : "text-faint")}>
+                    {messages.beatKinds[beat.kind]}
+                  </span>
+                  <span className="text-faint type-meta">{t(m.sceneShort, { number: beat.scene })}</span>
                   <span
                     className={cn(
                       "col-span-2 mt-0.5 text-sm leading-[1.35]",
@@ -187,10 +202,10 @@ export function HeroBoard({ className }: { className?: string }) {
           </ol>
 
           <div className="mt-4 hidden border-t pt-4 xl:block">
-            <p className="text-faint type-label">Scene {ACTIVE_SCENE}</p>
+            <p className="text-faint type-label">{t(m.scene, { number: ACTIVE_SCENE })}</p>
             <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2">
-              {SCENE_FIELDS.map((field) => (
-                <Fragment key={field.term}>
+              {sceneFields.map((field) => (
+                <Fragment key={field.id}>
                   <dt className="pt-0.5 text-faint type-chip">{field.term}</dt>
                   <dd className="text-sm leading-[1.35] text-muted-foreground">{field.value}</dd>
                 </Fragment>
@@ -202,11 +217,9 @@ export function HeroBoard({ className }: { className?: string }) {
 
       {/* Bottom bar: the season as a strip of portrait episodes. */}
       <div className="flex h-14 items-center justify-center gap-6 rounded-b-[3px] border-t bg-bar px-3 sm:justify-start sm:px-4">
-        <p className="hidden shrink-0 text-faint type-label sm:block">Season {SAMPLE_SERIES.season}</p>
-        <EpisodeStrip count={SAMPLE_SERIES.episodeCount} current={EPISODE.number} />
-        <p className="ml-auto hidden min-w-0 truncate text-faint type-meta md:block">
-          Each episode ends on a cliffhanger
-        </p>
+        <p className="hidden shrink-0 text-faint type-label sm:block">{t(m.seasonStrip, { season: SAMPLE_SERIES.season })}</p>
+        <EpisodeStrip count={SAMPLE_SERIES.episodeCount} current={episode.number} />
+        <p className="ml-auto hidden min-w-0 truncate text-faint type-meta md:block">{m.cliffhangers}</p>
       </div>
     </ConceptFrame>
   );

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { MobileNav } from "@/components/dashboard/mobile-nav";
+import { LanguageSwitcher } from "@/components/i18n/language-switcher";
 import type { ShellUser } from "@/components/dashboard/user-menu";
 import { getBreadcrumbs } from "@/lib/config/navigation";
 
@@ -41,6 +42,7 @@ export function AppHeader({ user }: { user: ShellUser }) {
           })}
         </ol>
       </nav>
+      <LanguageSwitcher variant="app" className="ml-auto" />
     </header>
   );
 }

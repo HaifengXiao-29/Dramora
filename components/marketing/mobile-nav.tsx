@@ -4,9 +4,10 @@ import { Menu, X } from "lucide-react";
 
 import { useEffect, useRef, useState } from "react";
 
+import { LanguageSwitcher } from "@/components/i18n/language-switcher";
 import { NavLink } from "@/components/marketing/kit/nav-link";
 
-import { MARKETING_AUTH, type MarketingLink } from "@/lib/config/navigation";
+import type { MarketingLink } from "@/lib/config/navigation";
 
 const ROW =
   "flex h-12 items-center rounded-sm px-2 text-base font-medium text-muted-foreground transition-colors duration-150 ease-out hover:text-foreground motion-reduce:transition-none";
@@ -14,9 +15,21 @@ const ROW =
 /**
  * Marketing menu below `md`: a WAI-ARIA disclosure (no portal, no popover).
  * Closes on link click, on Escape (focus returns to the trigger), on an
- * outside pointerdown and when focus leaves the menu.
+ * outside pointerdown and when focus leaves the menu. A client component:
+ * SiteHeader passes its links (already localized) and its button's
+ * accessible name.
  */
-export function MobileNav({ items }: { items: MarketingLink[] }) {
+export function MobileNav({
+  items,
+  login,
+  menuLabel,
+}: {
+  items: MarketingLink[];
+  /** The sign-in link, below the section links. */
+  login: MarketingLink;
+  /** Accessible name of the toggle button. */
+  menuLabel: string;
+}) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -58,7 +71,7 @@ export function MobileNav({ items }: { items: MarketingLink[] }) {
         type="button"
         aria-expanded={open}
         aria-controls="mobile-menu"
-        aria-label="Menu"
+        aria-label={menuLabel}
         onClick={() => setOpen((value) => !value)}
         className="inline-flex size-11 items-center justify-center rounded-sm text-foreground transition-colors duration-150 ease-out hover:bg-secondary motion-reduce:transition-none"
       >
@@ -84,10 +97,11 @@ export function MobileNav({ items }: { items: MarketingLink[] }) {
             </li>
           ))}
           <li className="mt-2 border-t pt-2">
-            <NavLink href={MARKETING_AUTH.login.href} onClick={close} className={ROW}>
-              {MARKETING_AUTH.login.label}
+            <NavLink href={login.href} onClick={close} className={ROW}>
+              {login.label}
             </NavLink>
           </li>
+          <LanguageSwitcher variant="public" as="li" controlClassName={`${ROW} h-12 w-full px-2 text-base`} />
         </ul>
       </div>
     </div>

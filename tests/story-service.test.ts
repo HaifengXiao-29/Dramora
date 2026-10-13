@@ -2147,7 +2147,7 @@ describe("logging", () => {
 });
 
 describe("time budget", () => {
-  it.each(["app/dashboard/stories/new/page.tsx", "app/dashboard/stories/[id]/page.tsx"])(
+  it.each(["app/(app)/dashboard/stories/new/page.tsx", "app/(app)/dashboard/stories/[id]/page.tsx"])(
     "%s (which runs generations) allows a whole run, and ends before runs count as stale",
     (path) => {
       const page = readFileSync(path, "utf8");
