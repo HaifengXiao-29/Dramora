@@ -1,11 +1,12 @@
 -- Ops schema tests: the service-only views ops_unsettled_runs,
 -- ops_webhook_failures and ops_ai_failures_daily (which rows they show, ledger
--- state, problems), ops_unsettled_users() for the maintenance sweep (stale
--- cutoff, per-tool counts, oldest first, limit — and the media jobs it can
--- settle now), the media views ops_media_stalled, ops_media_costs_daily and
--- ops_media_job_costs (per-job ledger credits, provider cost, reservation),
--- and server-only access (anon/authenticated can read none of it). Runs in a
--- rolled-back transaction.
+-- state, problems — the visual-bible runs too), ops_unsettled_users() for the
+-- maintenance sweep (stale cutoff, per-tool counts, oldest first, limit — and
+-- the media jobs and visual-bible runs it can settle now), the media views
+-- ops_media_stalled, ops_media_costs_daily and ops_media_job_costs (per-job
+-- ledger credits, provider cost, reservation), and server-only access
+-- (anon/authenticated can read none of it). Runs in a rolled-back
+-- transaction.
 
 \set ON_ERROR_STOP on
 \set QUIET on
@@ -442,6 +443,145 @@ begin
   raise notice 'PASS ops_media_job_costs shows each job''s ledger credits, provider cost, reservation and input size';
 end $$;
 
+-- ------------------------------------- visual bible (20261013183208_visual_bible_runs)
+-- Visual-bible runs are added only now too. Fixtures (as superuser): stories
+-- with a completed version for the runs to pin — Alice's runs in progress
+-- each on a story of their own (one run in progress per story) — and one of
+-- Carol's.
+--   vb01 Alice  processing for 10 minutes, charged  → interrupted
+--   vb02 Alice  processing for 1 minute             → still running
+--   vb03 Alice  failed, charged, refund pending     → refund_pending
+--   vb04 Alice  failed, charged and refunded        → settled
+--   vb05 Alice  completed, charged                  → nothing to settle
+--   vb06 Carol  failed (REFUSED), nothing charged, flag still unset → refund_pending
+reset role;
+insert into public.stories (id, user_id, request_id, title, premise, episode_count, episode_length_seconds)
+select ('a0000000-0000-4000-8000-0000000bb50' || g)::uuid, 'a1a1a1a1-0000-4000-8000-000000000001', gen_random_uuid(),
+       'Looks Story ' || g, repeat('l', 30), 5, 60
+  from generate_series(1, 3) g;
+insert into public.stories (id, user_id, request_id, title, premise, episode_count, episode_length_seconds) values
+  ('c0000000-0000-4000-8000-0000000bb501', 'c3c3c3c3-0000-4000-8000-000000000003', gen_random_uuid(),
+   'Carol Looks Story', repeat('c', 30), 5, 60);
+insert into public.story_versions (id, story_id, user_id, request_id, kind, brief, prompt_version, schema_version)
+select ('a0000000-0000-4000-8000-0000000bb51' || g)::uuid, ('a0000000-0000-4000-8000-0000000bb50' || g)::uuid,
+       'a1a1a1a1-0000-4000-8000-000000000001', gen_random_uuid(), 'story', '{}', 'v1', 'v1'
+  from generate_series(1, 3) g;
+insert into public.story_versions (id, story_id, user_id, request_id, kind, brief, prompt_version, schema_version)
+values ('c0000000-0000-4000-8000-0000000bb511', 'c0000000-0000-4000-8000-0000000bb501',
+        'c3c3c3c3-0000-4000-8000-000000000003', gen_random_uuid(), 'story', '{}', 'v1', 'v1');
+update public.story_versions set status = 'completed', content = '{"bible": {}, "outline": {"episodes": []}}'
+ where id in ('a0000000-0000-4000-8000-0000000bb511', 'a0000000-0000-4000-8000-0000000bb512',
+              'a0000000-0000-4000-8000-0000000bb513', 'c0000000-0000-4000-8000-0000000bb511');
+set local role service_role;
+
+insert into public.visual_bible_runs
+  (id, user_id, story_id, request_id, kind, target_name_key, story_version_id, credits_charged, provider, model,
+   prompt_version, schema_version, created_at, updated_at)
+values
+  ('a0000000-0000-4000-8000-0000000bb001', 'a1a1a1a1-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-0000000bb501',
+   gen_random_uuid(), 'cast_looks', null, 'a0000000-0000-4000-8000-0000000bb511', 10, 'anthropic', 'm', 'v1', 'v1',
+   now() - interval '10 minutes', now() - interval '10 minutes'),
+  ('a0000000-0000-4000-8000-0000000bb002', 'a1a1a1a1-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-0000000bb502',
+   gen_random_uuid(), 'character_look', 'mei', 'a0000000-0000-4000-8000-0000000bb512', 3, 'anthropic', 'm', 'v1', 'v1',
+   now() - interval '1 minute', now() - interval '1 minute'),
+  ('a0000000-0000-4000-8000-0000000bb003', 'a1a1a1a1-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-0000000bb503',
+   gen_random_uuid(), 'cast_looks', null, 'a0000000-0000-4000-8000-0000000bb513', 10, 'anthropic', 'm', 'v1', 'v1',
+   now() - interval '3 minutes', now() - interval '3 minutes'),
+  ('c0000000-0000-4000-8000-0000000bb006', 'c3c3c3c3-0000-4000-8000-000000000003', 'c0000000-0000-4000-8000-0000000bb501',
+   gen_random_uuid(), 'cast_looks', null, 'c0000000-0000-4000-8000-0000000bb511', 10, 'anthropic', 'm', 'v1', 'v1',
+   now() - interval '2 minutes', now() - interval '2 minutes');
+select public.deduct_credits('a1a1a1a1-0000-4000-8000-000000000001', 10, 'visual_bible:a0000000-0000-4000-8000-0000000bb001') \g /dev/null
+select public.deduct_credits('a1a1a1a1-0000-4000-8000-000000000001', 10, 'visual_bible:a0000000-0000-4000-8000-0000000bb003') \g /dev/null
+update public.visual_bible_runs set status = 'failed', error_code = 'GENERATION_FAILED'
+ where id = 'a0000000-0000-4000-8000-0000000bb003';
+update public.visual_bible_runs set status = 'failed', error_code = 'REFUSED'
+ where id = 'c0000000-0000-4000-8000-0000000bb006';
+-- vb04 and vb05 run on vb03's story once it has settled.
+insert into public.visual_bible_runs
+  (id, user_id, story_id, request_id, kind, story_version_id, credits_charged, provider, model, prompt_version,
+   schema_version)
+values ('a0000000-0000-4000-8000-0000000bb004', 'a1a1a1a1-0000-4000-8000-000000000001',
+        'a0000000-0000-4000-8000-0000000bb503', gen_random_uuid(), 'cast_looks', 'a0000000-0000-4000-8000-0000000bb513',
+        10, 'anthropic', 'm', 'v1', 'v1');
+select public.deduct_credits('a1a1a1a1-0000-4000-8000-000000000001', 10, 'visual_bible:a0000000-0000-4000-8000-0000000bb004') \g /dev/null
+select public.refund_credits('a1a1a1a1-0000-4000-8000-000000000001', 'visual_bible:a0000000-0000-4000-8000-0000000bb004') \g /dev/null
+update public.visual_bible_runs set status = 'failed', error_code = 'GENERATION_FAILED'
+ where id = 'a0000000-0000-4000-8000-0000000bb004';
+update public.visual_bible_runs set credits_refunded = true where id = 'a0000000-0000-4000-8000-0000000bb004';
+insert into public.visual_bible_runs
+  (id, user_id, story_id, request_id, kind, story_version_id, credits_charged, provider, model, prompt_version,
+   schema_version)
+values ('a0000000-0000-4000-8000-0000000bb005', 'a1a1a1a1-0000-4000-8000-000000000001',
+        'a0000000-0000-4000-8000-0000000bb503', gen_random_uuid(), 'cast_looks', 'a0000000-0000-4000-8000-0000000bb513',
+        10, 'anthropic', 'm', 'v1', 'v1');
+select public.deduct_credits('a1a1a1a1-0000-4000-8000-000000000001', 10, 'visual_bible:a0000000-0000-4000-8000-0000000bb005') \g /dev/null
+update public.visual_bible_runs set status = 'completed', result = '{"characters": [], "skipped": []}'
+ where id = 'a0000000-0000-4000-8000-0000000bb005';
+
+do $$
+declare
+  r record;
+  today date := (now() at time zone 'utc')::date;
+begin
+  select * into r from public.ops_unsettled_users(now() - interval '6 minutes', 50)
+   where user_id = 'a1a1a1a1-0000-4000-8000-000000000001';
+  assert r.visual_bible = 2, format('Alice: the interrupted run and the pending refund (vb01, vb03), got %s', r.visual_bible);
+  assert r.analyses = 2 and r.stories = 2 and r.episodes = 1 and r.media = 0, 'the other tools'' counts are unchanged';
+  assert r.oldest_at <= now() - interval '29 minutes', 'still ordered by Alice''s oldest run (the 30-minute story)';
+  -- A later cutoff makes the 1-minute-old run stale too (the text tools' rule).
+  select * into r from public.ops_unsettled_users(now() - interval '30 seconds', 50)
+   where user_id = 'a1a1a1a1-0000-4000-8000-000000000001';
+  assert r.visual_bible = 3, format('with a later cutoff, got %s', r.visual_bible);
+
+  select * into r from public.ops_unsettled_users(now() - interval '6 minutes', 50)
+   where user_id = 'c3c3c3c3-0000-4000-8000-000000000003';
+  assert r.visual_bible = 1 and r.media = 1 and r.analyses = 0 and r.stories = 0 and r.episodes = 0,
+    'Carol''s failed run still needs its flag settled (nothing was charged)';
+  select * into r from public.ops_unsettled_users(now() - interval '6 minutes', 50)
+   where user_id = 'b2b2b2b2-0000-4000-8000-000000000002';
+  assert r.visual_bible = 0, 'Bob has no visual-bible runs';
+  assert (select count(*) from public.ops_unsettled_users(now() - interval '6 minutes', 50)) = 3, 'Alice, Bob and Carol';
+  assert (select count(*) from public.ops_unsettled_users(null, 50)) = 0, 'still: no cutoff, no users';
+
+  -- ops_unsettled_runs: the interrupted run and both pending refunds, with ledger state.
+  assert (select count(*) from public.ops_unsettled_runs where tool = 'visual_bible') = 3,
+    format('3 visual-bible runs to settle, got %s', (select count(*) from public.ops_unsettled_runs where tool = 'visual_bible'));
+  select * into r from public.ops_unsettled_runs where run_id = 'a0000000-0000-4000-8000-0000000bb001';
+  assert r.tool = 'visual_bible' and r.kind = 'cast_looks' and r.problem = 'interrupted' and r.status = 'processing'
+         and r.credits_charged = 10 and r.credit_reference = 'visual_bible:a0000000-0000-4000-8000-0000000bb001'
+         and r.charged_in_ledger and not r.refunded_in_ledger, 'an interrupted, charged cast draft';
+  select * into r from public.ops_unsettled_runs where run_id = 'a0000000-0000-4000-8000-0000000bb003';
+  assert r.problem = 'refund_pending' and r.error_code = 'GENERATION_FAILED' and r.charged_in_ledger
+         and not r.refunded_in_ledger;
+  select * into r from public.ops_unsettled_runs where run_id = 'c0000000-0000-4000-8000-0000000bb006';
+  assert r.problem = 'refund_pending' and r.error_code = 'REFUSED' and not r.charged_in_ledger
+         and r.user_id = 'c3c3c3c3-0000-4000-8000-000000000003';
+  assert not exists (select 1 from public.ops_unsettled_runs where run_id in (
+    'a0000000-0000-4000-8000-0000000bb002', 'a0000000-0000-4000-8000-0000000bb004',
+    'a0000000-0000-4000-8000-0000000bb005')), 'running, refunded and completed runs are not shown';
+  assert (select count(*) from public.ops_unsettled_runs where tool <> 'visual_bible') = 6,
+    'the other tools'' rows are unchanged';
+
+  -- ops_ai_failures_daily: per day, tool and error code.
+  select * into r from public.ops_ai_failures_daily
+   where day = today and tool = 'visual_bible' and error_code = 'GENERATION_FAILED';
+  assert r.failures = 2 and r.refunded = 1 and r.credits_charged = 20, 'two failed drafts today, one refunded';
+  select * into r from public.ops_ai_failures_daily where day = today and tool = 'visual_bible' and error_code = 'REFUSED';
+  assert r.failures = 1 and r.refunded = 0 and r.credits_charged = 10;
+  select * into r from public.ops_ai_failures_daily where day = today and tool = 'analyzer' and error_code = 'TIMEOUT';
+  assert r.failures = 2 and r.refunded = 1 and r.credits_charged = 10, 'the other tools'' rows are unchanged';
+
+  -- Settling them takes them off the list (the visual-bible service's settleUnfinished).
+  update public.visual_bible_runs set status = 'failed', error_code = 'INTERRUPTED'
+   where id = 'a0000000-0000-4000-8000-0000000bb001';
+  update public.visual_bible_runs set credits_refunded = true
+   where id in ('a0000000-0000-4000-8000-0000000bb001', 'a0000000-0000-4000-8000-0000000bb003');
+  select * into r from public.ops_unsettled_users(now() - interval '6 minutes', 50)
+   where user_id = 'a1a1a1a1-0000-4000-8000-000000000001';
+  assert r.visual_bible = 0, format('settled runs are no longer listed, got %s', r.visual_bible);
+  raise notice 'PASS ops_unsettled_users, ops_unsettled_runs and ops_ai_failures_daily cover visual-bible runs';
+end $$;
+
 -- ------------------------------------------------------------ Server-only access
 reset role;
 set local role authenticated;
@@ -517,13 +657,14 @@ begin
       format('%s cannot execute ops_unsettled_users', v);
   end loop;
   assert (select count(*) from pg_proc where proname = 'ops_unsettled_users') = 1, 'exactly one overload';
-  -- Re-created with the media column: same arguments and defaults, same output otherwise.
+  -- Re-created with the media column, then the visual_bible column: same
+  -- arguments and defaults, same output otherwise.
   assert pg_get_function_arguments('public.ops_unsettled_users(timestamptz, integer, timestamptz, uuid)'::regprocedure)
          = 'p_stale_before timestamp with time zone, p_limit integer DEFAULT 50, p_after_oldest timestamp with time zone DEFAULT NULL::timestamp with time zone, p_after_user uuid DEFAULT NULL::uuid',
     'same arguments and defaults';
   assert pg_get_function_result('public.ops_unsettled_users(timestamptz, integer, timestamptz, uuid)'::regprocedure)
-         = 'TABLE(user_id uuid, analyses integer, stories integer, episodes integer, media integer, oldest_at timestamp with time zone)',
-    'returns the per-tool counts with media';
+         = 'TABLE(user_id uuid, analyses integer, stories integer, episodes integer, visual_bible integer, media integer, oldest_at timestamp with time zone)',
+    'returns the per-tool counts with visual_bible and media';
   assert obj_description('public.ops_unsettled_users(timestamptz, integer, timestamptz, uuid)'::regprocedure, 'pg_proc')
          like 'Service-only:%', 'keeps its comment';
   raise notice 'PASS ops objects are service-only';

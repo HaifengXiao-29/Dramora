@@ -133,6 +133,89 @@ export const media: AppMessages["media"] = {
       limit: "你已经为「{name}」生成了 {limit} 张参考图，已达上限。",
     },
   },
+  // PO-REVIEW: R-15 新词（提议）：look 译作「造型」，AI suggestion 译作「AI 建议」，use a suggestion 译作「采用」，draft looks 译作「AI 起草造型」。
+  looks: {
+    // PO-REVIEW: “Drafts are suggestions: a description changes only when you save it.” —— 起草的内容只是建议，保存后才会改变描述。
+    intro: "AI 可以根据故事圣经和剧本，为每个角色起草造型：外貌、默认服装和固定特征。起草的内容只是建议，只有你保存后，描述才会改变。",
+    draftAll: { one: "AI 起草 {count} 个角色的造型", other: "AI 起草全部 {count} 个角色的造型" },
+    draftOne: "AI 起草造型",
+    redraftOne: "AI 重新起草",
+    drafting: "正在起草…",
+    castDialog: {
+      title: { one: "AI 起草 {count} 个角色的造型？", other: "AI 起草全部 {count} 个角色的造型？" },
+      description: "AI 会根据故事圣经、分集剧本和你已保存的描述，为每个角色起草外貌、默认服装和固定特征。",
+      saved: "已保存的描述不会改变：每条建议会显示在对应角色的卡片上，由你决定采用哪些，再保存。",
+      review: "采用前请逐条检查——AI 可能会弄错细节。",
+      // PO-REVIEW: 未成年角色不起草造型（内容规则）。
+      minors: "故事中未成年的角色不会起草造型。",
+      confirm: "起草造型",
+    },
+    characterDialog: {
+      draftTitle: "AI 起草「{name}」的造型？",
+      redraftTitle: "AI 重新起草「{name}」的造型？",
+      description:
+        "AI 会根据故事圣经、剧本和你已保存的描述，起草「{name}」的外貌、默认服装和固定特征。已保存的描述不会改变：建议会显示在这张卡片上，供你检查。",
+      direction: "创作方向<o>（选填）</o>",
+      directionHint: "造型要改变或保留什么。始终会参考故事圣经。",
+      directionPlaceholder: "例如：显得更成熟、更沧桑一些，医院的戏份穿工作服",
+      draftConfirm: "起草造型",
+      redraftConfirm: "重新起草造型",
+    },
+    runningTitle: "正在起草…可能需要一两分钟。",
+    // PO-REVIEW: “If it fails, your credits are refunded automatically.” —— 失败后自动退还积分。
+    runningBody: "你可以关闭这个窗口——起草完成后，建议会显示在卡片上。如果起草失败，积分会自动退还。",
+    outcome: {
+      cast: "造型已起草。请检查卡片上的每条建议，采用合适的内容后再保存。",
+      castSkipped: "造型已起草。故事中未成年的角色没有起草造型。",
+      character: "造型已起草。请检查「{name}」卡片上的建议。",
+      characterSkipped: "没有为「{name}」起草造型：故事中这个角色是未成年人。",
+    },
+    // PO-REVIEW: “retrying won't charge you twice” —— 重试不会重复扣费。
+    connectionError: "无法确认起草是否已完成，可能是网络连接中断了。请重试：重试不会重复扣费。",
+    gate: {
+      // PO-REVIEW: “Nothing will be charged.” —— 不会扣除任何积分。
+      aiUnavailable: "当前环境没有配置 AI 服务，无法用 AI 起草造型。不会扣除任何积分。",
+      storyRunning: "故事正在生成。请等它完成：造型会根据生成完成的故事起草。",
+      processing: "这个故事的造型正在起草，请等它完成。",
+      runningHere: "请等正在进行的起草完成。",
+    },
+    sectionBusy: "AI 正在起草造型：这里的保存、生成和选定会等它完成后再进行。",
+    processing: {
+      cast: "正在起草全部角色的造型",
+      character: "正在起草「{name}」的造型",
+      otherCharacter: "正在起草一个角色的造型",
+      body: "这个故事有一项 AI 起草正在进行。完成后本区域会自动更新，你也可以先离开，稍后再回来。",
+      // PO-REVIEW: 未完成的起草记为失败、自动退还积分、不会重复扣费。
+      exhausted: "如果起草没能完成，会被记为失败，积分会自动退还，不会重复扣费。",
+    },
+    suggestion: {
+      title: "AI 建议",
+      drafted: "起草于 <time>{date}</time>",
+      earlier: "来自故事的早期版本——请确认它仍然适用。",
+      details: "建议的外貌、服装和固定特征",
+      review: "采用前请先检查。采用建议只会填入表单：保存描述之后才会生效。",
+      use: "采用建议",
+      replace: "用建议替换",
+      inForm: "已填入表单",
+      useAll: "全部采用",
+      usedOne: "建议已填入「{field}」，但还没有保存——请检查后保存描述。",
+      usedAll: "建议已填入表单，但还没有保存——请检查后保存描述。",
+    },
+    // PO-REVIEW: 未成年角色不起草造型（内容规则）。
+    skipped: "没有起草造型：故事中这个角色是未成年人。",
+    failure: {
+      cast: "上一次 AI 起草全部角色的造型没有完成",
+      character: "上一次 AI 起草这个造型没有完成",
+      otherCharacter: "上一次 AI 起草某个角色的造型没有完成",
+      // PO-REVIEW: “You weren't charged.” —— 没有扣除积分。
+      notCharged: "没有扣除积分。",
+      // PO-REVIEW: “Not charged: the credits taken were refunded.” —— 未扣积分：已扣除的积分已退还。
+      refunded: "未扣积分：已扣除的积分已退还。",
+      // PO-REVIEW: “A refund of {amount} is pending and is retried automatically.” —— 退还处理中，会自动重试。
+      pending: "这次起草的 {amount}正在退还，系统会自动重试。",
+    },
+    unreadable: "无法加载 AI 造型建议。",
+  },
   processing: {
     references: {
       title: "正在检查新的参考图",

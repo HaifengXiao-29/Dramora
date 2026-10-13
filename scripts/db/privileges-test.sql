@@ -165,7 +165,8 @@ select pg_temp.expect_none('authenticated can read exactly the intended tables',
   intended (tbl) as (values
     ('profiles'), ('projects'), ('credit_balances'), ('credit_transactions'), ('subscriptions'),
     ('drama_analyses'), ('stories'), ('story_versions'), ('episodes'), ('episode_versions'),
-    ('media_characters'), ('media_shots'), ('media_shot_characters'), ('media_jobs'), ('media_assets')
+    ('media_characters'), ('media_shots'), ('media_shot_characters'), ('media_jobs'), ('media_assets'),
+    ('visual_bible_runs')
   )
   (select 'unexpected ' || tbl from actual except select 'unexpected ' || tbl from intended)
   union all
@@ -222,7 +223,10 @@ select pg_temp.expect_none('authenticated can read exactly the intended columns'
                              'output_asset_id', 'created_at', 'updated_at']),
         ('media_assets', array['id', 'user_id', 'story_id', 'kind', 'character_id', 'shot_id', 'job_id', 'mime',
                                'byte_size', 'width', 'height', 'duration_ms', 'video_codec', 'has_audio', 'status',
-                               'created_at'])
+                               'created_at']),
+        ('visual_bible_runs', array['id', 'user_id', 'story_id', 'kind', 'target_name_key', 'story_version_id',
+                                    'status', 'result', 'error_code', 'credits_charged', 'credits_refunded',
+                                    'created_at', 'updated_at', 'completed_at'])
       ) t (tbl, cols)
   )
   (select 'unexpected ' || tbl || '.' || col from actual
@@ -238,7 +242,8 @@ $q$) \g /dev/null
 -- server-side even on the user's own rows (named here so they can't simply be
 -- added to the list above) — and so do media jobs' provider details, inputs,
 -- scheduling, leases and USD cost, media assets' storage location, checksum
--- and provider, and everything in the server-only media tables.
+-- and provider, everything in the server-only media tables, and a visual
+-- bible run's request id, inputs (script versions, direction) and telemetry.
 select pg_temp.expect_none('authenticated cannot read internal columns', $q$
   with hidden (tbl, col) as (values
     ('credit_transactions', 'reference_id'), ('credit_transactions', 'metadata'),
@@ -263,7 +268,11 @@ select pg_temp.expect_none('authenticated cannot read internal columns', $q$
     ('media_assets', 'model'),
     ('media_storage_tombstones', 'bucket'), ('media_storage_tombstones', 'path'),
     ('media_spend_reservations', 'user_id'), ('media_spend_reservations', 'estimate_micros'),
-    ('media_spend_reservations', 'actual_micros')
+    ('media_spend_reservations', 'actual_micros'),
+    ('visual_bible_runs', 'request_id'), ('visual_bible_runs', 'episode_versions'),
+    ('visual_bible_runs', 'direction'), ('visual_bible_runs', 'provider'), ('visual_bible_runs', 'model'),
+    ('visual_bible_runs', 'prompt_version'), ('visual_bible_runs', 'schema_version'),
+    ('visual_bible_runs', 'input_tokens'), ('visual_bible_runs', 'output_tokens'), ('visual_bible_runs', 'latency_ms')
   )
   select h.tbl || '.' || h.col || case when a.attnum is null then ' (no such column)' else '' end
     from hidden h

@@ -2,6 +2,9 @@ import { CircleAlert } from "lucide-react";
 
 import { CharacterReferenceCard } from "@/components/media/character-reference-card";
 import { creditsLabel, isActiveJob, jobStatusCopy, nameKey, profileForName } from "@/components/media/labels";
+import { cardLookFor, lookProcessingTitle, sectionLookFailure } from "@/components/media/look-labels";
+import { LookRunProvider, type LookCosts } from "@/components/media/look-run";
+import { LookSectionBar } from "@/components/media/look-section";
 import { MediaProcessing } from "@/components/media/media-processing";
 import { SimulatedBanner } from "@/components/media/simulated-banner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -13,6 +16,7 @@ import { MEDIA_CREDIT_COSTS } from "@/lib/config/credits";
 import type { CharacterMedia } from "@/lib/db/media";
 import { EN_APP, type AppI18n } from "@/lib/i18n/app";
 import { t } from "@/lib/i18n/format";
+import type { StoryLookDrafts } from "@/lib/visual-bible/types";
 
 /**
  * The story page's "Character references" section (M11 P1.2). The page
@@ -25,7 +29,25 @@ import { t } from "@/lib/i18n/format";
  * Polls only while a listed character's image is queued or generating.
  * A server component: its copy comes from `i18n` (the page's language);
  * the client cards read the same strings from AppMessagesProvider.
+ *
+ * AI looks (review item R-15, phase 1): when the page passes `looks`, the
+ * section also offers drafting every character's look (and each card one
+ * character's), shows each card's latest suggestion and what is running or
+ * failed. Drafts are suggestions — a profile changes only through its own
+ * Save. Without `looks` it renders as it always did.
  */
+
+/** What the story page knows about drafting looks with AI (R-15). */
+export type CharacterLooksProps = {
+  /** The story's drafted looks (lib/db/visual-bible.ts), or null when they couldn't be read. */
+  drafts: StoryLookDrafts | null;
+  /** The story version the page shows as current (sent with every draft; the server refuses a stale page). */
+  baseStoryVersionId: string;
+  /** The server's costs (display only — the server charges). */
+  costs: LookCosts;
+  /** Why no draft can start (no AI provider, a story generation running), or null. */
+  blockedReason: string | null;
+};
 
 export type CharacterReferencesProps = {
   storyId: string;
@@ -41,6 +63,8 @@ export type CharacterReferencesProps = {
   creditPath: CreditTopUpPath;
   /** The app's strings in the page's language (lib/i18n/app.ts); English by default. */
   i18n?: AppI18n;
+  /** AI-drafted looks (the story page; R-15). */
+  looks?: CharacterLooksProps;
 };
 
 export function CharacterReferences({
@@ -51,6 +75,7 @@ export function CharacterReferences({
   balance,
   creditPath,
   i18n = EN_APP,
+  looks,
 }: CharacterReferencesProps) {
   const m = i18n.m.media;
   const cost = MEDIA_CREDIT_COSTS.IMAGE;
@@ -61,6 +86,30 @@ export function CharacterReferences({
   );
   const polling =
     cast.some((character) => isActiveJob(character.media?.latestJob)) || departed.some((entry) => isActiveJob(entry.latestJob));
+  const drafts = looks?.drafts ?? null;
+  const names = characters.map((character) => character.name);
+  const lookRun = drafts?.processing ?? null;
+
+  // One element, so each branch below keeps the tree shape (and React's ids) it had before looks existed.
+  const castList = (
+    <div className="@container">
+      <ul className="grid gap-4 @3xl:grid-cols-2" aria-label={m.shared.characters}>
+        {cast.map((character) => (
+          <CharacterReferenceCard
+            key={nameKey(character.name)}
+            storyId={storyId}
+            name={character.name}
+            role={character.role}
+            media={character.media}
+            cost={cost}
+            balance={balance}
+            creditPath={creditPath}
+            look={drafts ? cardLookFor(drafts, character.name) : undefined}
+          />
+        ))}
+      </ul>
+    </div>
+  );
 
   return (
     <section aria-labelledby="character-references-heading">
@@ -82,26 +131,43 @@ export function CharacterReferences({
               <AlertTitle>{m.references.unreadableTitle}</AlertTitle>
               <AlertDescription>{m.shared.reloadUnchanged}</AlertDescription>
             </Alert>
+          ) : looks && drafts ? (
+            <LookRunProvider
+              storyId={storyId}
+              baseStoryVersionId={looks.baseStoryVersionId}
+              balance={balance}
+              creditPath={creditPath}
+              costs={looks.costs}
+              blockedReason={looks.blockedReason}
+              processing={lookRun !== null}
+            >
+              <LookSectionBar
+                castCount={characters.length}
+                processingTitle={lookRun ? lookProcessingTitle(lookRun, names, i18n) : null}
+                poll={!polling}
+                failure={sectionLookFailure(drafts, names)}
+              />
+              {polling ? <MediaProcessing /> : null}
+              {castList}
+              {departed.length > 0 ? <NotInCurrentStory media={departed} i18n={i18n} /> : null}
+            </LookRunProvider>
+          ) : looks ? (
+            // The drafts couldn't be read: the section as before, without drafting (its results couldn't be shown).
+            <>
+              <Alert>
+                <CircleAlert />
+                <AlertTitle>{m.looks.unreadable}</AlertTitle>
+                <AlertDescription>{m.shared.reloadUnchanged}</AlertDescription>
+              </Alert>
+              {polling ? <MediaProcessing /> : null}
+              {castList}
+              {departed.length > 0 ? <NotInCurrentStory media={departed} i18n={i18n} /> : null}
+            </>
           ) : (
             <>
               {polling ? <MediaProcessing /> : null}
 
-              <div className="@container">
-                <ul className="grid gap-4 @3xl:grid-cols-2" aria-label={m.shared.characters}>
-                  {cast.map((character) => (
-                    <CharacterReferenceCard
-                      key={nameKey(character.name)}
-                      storyId={storyId}
-                      name={character.name}
-                      role={character.role}
-                      media={character.media}
-                      cost={cost}
-                      balance={balance}
-                      creditPath={creditPath}
-                    />
-                  ))}
-                </ul>
-              </div>
+              {castList}
 
               {departed.length > 0 ? <NotInCurrentStory media={departed} i18n={i18n} /> : null}
             </>

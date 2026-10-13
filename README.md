@@ -273,6 +273,19 @@ The migrations create:
   (who is invited to media generation: RLS on, no policies, no grants to
   `anon` / `authenticated`; deleting an account removes its row). Additive.
   See **Media generation → Invite-only access**.
+- `20261011120806_media_video.sql` … `20261011182658_media_story_in_flight_replay.sql`
+  — the later media changes (video testers and shot revisions, retention
+  and the per-job cost view, the spend extension for image retries, the job status `completed`, the
+  per-story limit on jobs in progress). See **Media generation** and the
+  checklist's §10 migration table.
+- `20261012030306_profile_locale.sql` — `profiles.locale`, the interface
+  language a user chose (owner-only). Additive. See **Languages**.
+- `20261013183208_visual_bible_runs.sql` — `visual_bible_runs` (one row per
+  paid look draft; read-own RLS on granted columns, server-only writes, a
+  lifecycle guard) and a `visual_bible` count in `ops_unsettled_users()`
+  (dropped and re-created like `20261010134800_media_ops.sql`; the two ops
+  views gain the tool `visual_bible`). Additive. See **Media generation →
+  Character looks drafted with AI**.
 
 The M9 migrations and the dialogue migration are additive: no table or column
 is dropped, renamed or rewritten. Migrations are forward-only: undo a change
@@ -296,8 +309,8 @@ see §2.2 and §2.6 of the
 
 **Option B — SQL editor.** Open **SQL Editor** in the Supabase dashboard and run
 **every** file in `supabase/migrations/`, one at a time, in filename (timestamp)
-order — currently 18 files, from `20261002213000_foundation.sql` to
-`20261011004206_media_access.sql`. (Use this only for a fresh project;
+order — currently 26 files, from `20261002213000_foundation.sql` to
+`20261013183208_visual_bible_runs.sql`. (Use this only for a fresh project;
 prefer the CLI so migration history is tracked.)
 
 **Adding migrations later:**
@@ -1195,8 +1208,10 @@ ownership, the `dialogue` kind).
 
 Character reference images and image-to-video clips (Milestone 11, Phase 1;
 spec [`docs/milestones/M11-media-phase-1.md`](./docs/milestones/M11-media-phase-1.md),
-decisions D-1…D-20 in
-[`docs/milestones/M11-decision-record.md`](./docs/milestones/M11-decision-record.md)).
+decisions D-1…D-22 in
+[`docs/milestones/M11-decision-record.md`](./docs/milestones/M11-decision-record.md)),
+and character looks drafted with AI behind the same gate (review item R-15,
+Phase 1; below).
 
 > **Status: Phase 1.4 — built; real-provider acceptance pending the PO's approval of the paid test.**
 > P1.1 built the schema, the job engine (database queue + worker), credits
@@ -1382,7 +1397,8 @@ GET /api/media/assets/<id> ─▶ session + owner check → stream from the priv
   can be approved, replaced ("Use this instead") or cleared, for free; editing
   the profile keeps the approval. A reference guides future images; it
   doesn't guarantee an identical look. Characters with a profile that are no
-  longer in the current bible are listed read-only.
+  longer in the current bible are listed read-only. The profile can start
+  from an AI-drafted look (**Character looks drafted with AI**, below).
 - Credits (`MEDIA_CREDIT_COSTS` in `lib/config/credits.ts`, **provisional**
   until the PO confirms; separate from `CREDIT_COSTS`): 10 per image
   (reference or keyframe), 20 per second of clip with native audio, 15 per
@@ -1473,6 +1489,75 @@ GET /api/media/assets/<id> ─▶ session + owner check → stream from the priv
   provider), whatever the media configuration. `ops_media_stalled` lists jobs whose lease
   expired over 5 minutes ago or that are overdue by over 15. Before that drain
   it applies retention — off unless the PO set days (below).
+
+**Character looks drafted with AI** (review item R-15, Phase 1; decision
+D-22). In "Character references", on the story's current version, Claude can
+draft each bible character's look — appearance (an adult age range, face,
+hair, build, distinctive features), a default wardrobe that fits the setting,
+and consistent traits (signature items, colors, accessories) — from the
+current story bible (overview, world, each character's role, personality,
+relationships and arc), a digest of the episode scripts and the looks
+already saved (refined, never contradicted unless the direction asks). Text
+operations on Anthropic, not media jobs:
+
+| Operation (`lib/ai/operations.ts`) | Cost (`VISUAL_BIBLE_CREDIT_COSTS`, **provisional**) | Versions | Output cap, per attempt |
+| --- | --- | --- | --- |
+| "Draft looks for all N characters" (`draftCastLooks`) | 10 credits | `cast-looks-v1` | 16,000 tokens, 180 s |
+| "Draft with AI" / "Redraft with AI" for one character, optional direction ≤ 500 characters (`redraftCharacterLook`) | 3 credits | `character-look-v1` | 6,000 tokens, 110 s |
+
+- **Suggestions only:** a draft stays in its run's result and appears on the
+  character's card as an "AI suggestion" (dated; "From an earlier story
+  version" when it was drafted from another story version than the current
+  one). "Use suggestion" / "Replace with
+  suggestion" / "Use all" fill only the profile form; the profile's own
+  Save (the `profile_revision` compare-and-swap above) is the only write. No
+  run writes `media_characters`, and the wardrobe is the character's
+  *default* wardrobe (outfits per episode or scene may come later).
+- **Gate and flow:** refused (`MEDIA_UNAVAILABLE` / `NO_MEDIA_ACCESS`) exactly
+  when the media section is hidden, after a replay is answered; nothing new
+  renders without media or on an earlier version. The service
+  (`lib/visual-bible/service.ts`) follows the Story Generator: replay → gate
+  → the story at the version the page showed (`STORY_CHANGED`, checked again
+  right after the claim) → digest → the text tools' shared quota → claim (one
+  visual-bible run per story at a time) → charge `visual_bible:{run id}` →
+  generate → validate → save; any failure is refunded once, and
+  `settleUnfinished` (6 minutes) and the maintenance sweep settle
+  interrupted runs.
+- **Input** (`lib/visual-bible/digest.ts`, budgets in
+  `lib/config/visual-bible.ts`): per character the scenes they appear in,
+  their places and times of day and up to 6 excerpts of ≤ 200 characters
+  (≤ 2,000 characters per character, 16,000 for the cast; the whole prompt
+  stays under 60,000), read from each outlined episode's current generated
+  version — an edit reads its generated ancestor
+  (`lib/episodes/ancestor.ts`); the versions read are pinned with the run.
+- **Structured output:** both operations send one small schema
+  (`castLooksSchema`, compile-checked on every supported model): looks keyed
+  by a server-assigned number — the model never writes a name — with every
+  number exactly once across drafted and `skipped`, and fields bounded like
+  the profile (600 / 400 / 400). The server maps numbers back to bible
+  names; stored results are validated again when read
+  (`parseVisualBibleResult`).
+- **Content rule** (`lib/ai/prompts/visual-bible.ts`, pinned by
+  `tests/visual-bible-prompts.test.ts`; provisional like D-21): fictional
+  adults only, with an adult age range; a character the story makes a minor
+  gets no look ("No look was drafted: the story makes this character a
+  minor."); never a real person or a comparison to one; nothing sexualized;
+  written in the story's language. A run that drafts no look at all is
+  settled as `REFUSED` (refunded, counted toward the failure budget); a
+  partial skip is charged.
+- **Data:** `visual_bible_runs` (migration
+  `20261013183208_visual_bible_runs.sql`): one row per request, unique per
+  user and request id; read-own RLS on granted columns only (not the request
+  id, the direction, the pinned script versions, provider, model, prompt or
+  schema version, tokens or latency); server-only writes
+  (`lib/visual-bible/repository.ts`); a guard trigger (`processing →
+  completed | failed`, settled runs frozen except a failed run's refund
+  flag). The page reads the newest 40 runs, plus the latest whole-cast draft
+  when it is older (`lib/db/visual-bible.ts`). `ops_unsettled_users` counts
+  them (`visual_bible`); `ops_unsettled_runs` and `ops_ai_failures_daily`
+  list them as tool `visual_bible`. Tests: `tests/visual-bible-*.test.ts`,
+  `scripts/db/visual-bible-test.sql`,
+  `tests/integration/visual-bible.integration.test.ts`.
 
 **Project media overview** (P1.4; decision D-20 — as built in P1.4, the
 lead verifies it in the smoke test). The project page gets a **Media** tab:
@@ -1977,7 +2062,8 @@ provider-neutral, so one can be plugged in as another sink.
   recorded. Events: `signup`, `project_created`,
   `analyzer_started/completed/failed`, `story_generated` /
   `story_generation_failed`, `episode_generated` /
-  `episode_generation_failed`, `episode_edited`, `credits_used`,
+  `episode_generation_failed`, `episode_edited`, `visual_bible_generated` /
+  `visual_bible_generation_failed` (character looks), `credits_used`,
   `credits_refunded`, `checkout_started`, `checkout_completed`,
   `subscription_paid` (the first subscription invoice paid). `signup` is
   recorded once per account, when its free credits are first granted.
@@ -1986,7 +2072,9 @@ provider-neutral, so one can be plugged in as another sink.
   outline, script or scene, a scene without dialogue, a change already
   running, the episode version limit — the `PRE_CLAIM` / `GENERATE_PRE_CLAIM`
   lists in `lib/analyzer/actions.ts`, `lib/stories/actions.ts` and
-  `lib/episodes/actions.ts`. No run was claimed
+  `lib/episodes/actions.ts`, and `VISUAL_BIBLE_PRE_CLAIM` in
+  `lib/visual-bible/actions.ts` (media access, media unavailable, a missing
+  character, a draft already running too). No run was claimed
   (or the claim was undone at once), nothing charged, no AI call, so a client
   resubmitting them can't write rows. `INSUFFICIENT_CREDITS` is still recorded
   (a funnel signal). M8 recorded such refusals as `analyzer_started` / `analyzer_failed`,
@@ -2100,7 +2188,7 @@ cron prunes windows older than two days.
 
 | Limit | Value | What it counts |
 | --- | --- | --- |
-| `aiInFlight` | 3 at once | A user's paid AI runs processing at the same time, across all three tools (counted from the runs themselves; runs past the stale threshold don't count) |
+| `aiInFlight` | 3 at once | A user's paid AI runs processing at the same time, across the text tools (the Analyzer, stories, episodes and the visual bible's looks; counted from the runs themselves; runs past the stale threshold don't count) |
 | `aiAttempts` | 60 per hour | Paid AI runs started per user |
 | `aiFailures` | 15 per day | Failed (refunded) runs the request itself can cause — refusal, output too long or invalid, timeout, or a result the database refused to store (`ContentRejectedError`); outages and our own failures don't count. Refunds mean credits alone don't cap provider spend |
 | `contentCreates` | 100 per day | Stories created per user (replays aren't counted) |
@@ -2199,12 +2287,15 @@ every deploy.
 sends `Authorization: Bearer <CRON_SECRET>`; the route
 (`app/api/cron/maintenance/route.ts`, `maxDuration` 60) answers 503 without a
 valid `CRON_SECRET`, 401 to anything else (constant-time comparison), 200 with
-a counts-only summary, and 500 when a step failed or settling stalled.
+a counts-only summary (`settlement.runsFound` per tool: `analyses`,
+`stories`, `episodes`, `visualBible`, `media`), and 500 when a step failed or
+settling stalled.
 `lib/ops/maintenance.ts`:
 
 - prunes rate-limit windows older than two days;
 - finds users with interrupted AI runs (processing past the 6-minute stale
-  threshold) or pending refunds in any of the three tools
+  threshold) or pending refunds in any of the text tools (the Analyzer,
+  stories, episodes, the visual bible's looks), and media jobs to settle
   (`ops_unsettled_users()`); reads up to 2,000 and settles up to 200 per run,
   4 at a time, starting no new user after 40 s, in an order that changes every
   run so stuck users can't block the rest;
@@ -2294,9 +2385,9 @@ Open [http://localhost:3000](http://localhost:3000).
 | `npm run lint`       | ESLint. |
 | `npm run typecheck`  | Generate Next.js route types, then `tsc --noEmit`. |
 | `npm test`           | Unit tests (Vitest): validation, redirects, auth (cookies, throttles, sessions), env, navigation, dates, release status, credit service, billing (plan resolver, credit policy, Stripe normalizers, webhook signatures/processing, test/live mode), rate limits, logger, security headers, the cron route and maintenance sweep, and the AI layer, analyzer service, Story Generator and Episode Generator (schemas, prompts, validation, quotas, paid workflow) with a fake provider — no API key. Also static guards over the source: modules that read server-side variables or hold secrets start with `import "server-only"` and no client component reaches one (`tests/server-only-boundary.test.ts`), only the allowed modules use the service-role client or key (`tests/admin-client-imports.test.ts`), and the Node/PostgreSQL versions agree (`tests/toolchain-versions.test.ts`). |
-| `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs every SQL suite in `scripts/db/` — RLS, privilege invariants, credits, billing, analyzer, stories, episodes, analytics, rate limits, hardening, billing mode, ops, anonymous sessions, media — plus the credit, billing, per-user-cap and media concurrency tests. A missing suite fails the run (needs PostgreSQL binaries; no Docker). On a server whose major isn't production's (`supabase/config.toml` `major_version`, 17) it still runs every suite but prints a WARNING before and after the result. |
+| `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs every SQL suite in `scripts/db/` — RLS, privilege invariants, credits, billing, analyzer, stories, episodes, analytics, rate limits, hardening, billing mode, ops, anonymous sessions, media, visual bible — plus the credit, billing, per-user-cap and media concurrency tests. A missing suite fails the run (needs PostgreSQL binaries; no Docker). On a server whose major isn't production's (`supabase/config.toml` `major_version`, 17) it still runs every suite but prints a WARNING before and after the result. |
 | `npm run test:db:docker` | Same as `test:db`, inside a `postgres:17` container (what the CI workflow runs; pinned by `tests/toolchain-versions.test.ts`) — the PostgreSQL 17 gate, and the fallback if native `initdb` fails (e.g. macOS shared-memory or ICU problems). |
-| `npm run test:integration` | Runs the real services against the local Supabase stack (`npx supabase start`, `.env.local`), with Stripe simulated in memory and a fake AI provider (no Stripe or AI keys needed): credits, checkout, webhooks, test/live mode, the three AI tools (refunds, quotas, concurrency, idempotency), plan changes, auth throttles, the maintenance sweep, RLS through the Data API (cross-user access, caps, anonymous sessions), and media with fake providers and real Storage (needs Storage in the local stack — see **Media generation**). Creates and deletes its own test users and files. |
+| `npm run test:integration` | Runs the real services against the local Supabase stack (`npx supabase start`, `.env.local`), with Stripe simulated in memory and a fake AI provider (no Stripe or AI keys needed): credits, checkout, webhooks, test/live mode, the AI tools and the visual bible's looks (refunds, quotas, concurrency, idempotency), plan changes, auth throttles, the maintenance sweep, RLS through the Data API (cross-user access, caps, anonymous sessions), and media with fake providers and real Storage (needs Storage in the local stack — see **Media generation**). Creates and deletes its own test users and files. |
 | `npm run stripe:setup` | Creates/finds the Stripe products, prices and portal configuration and prints the env vars. Test mode by default; `-- --live` for live mode (see **Live mode**). |
 | `npm run build`      | Production build. |
 
@@ -2423,21 +2514,23 @@ components/
   episodes/             Episode page (screenplay, production breakdown, generate/regenerate scene or dialogue,
                         edit, copy/export, versions, processing and failure states with Try again)
   media/                Character references on the story page (profile form, generate, reference images,
-                        approval, processing poll, simulated-images banner)
+                        approval, processing poll, simulated-images banner, AI-drafted look suggestions)
   feedback/             FlashToast (toast after server-side redirects)
   forms/                Shared form helpers (field errors, submit button)
 lib/
   config/               brand.ts, navigation.ts, plans.ts (prices + Stripe price env keys), credits.ts,
                         release.ts (what is live), analyzer.ts (input limits), stories.ts (story limits, platforms, costs),
                         episodes.ts (script limits, times of day, costs), rate-limits.ts (abuse limits),
-                        limits.ts (per-user row caps)
+                        limits.ts (per-user row caps), visual-bible.ts (look digest budgets, stale threshold)
   ai/                   AI provider abstraction: provider interface, config, operations (limits/versions),
                         Anthropic adapter (the only SDK import), paid-operation.ts (shared paid-run blocks and the
                         per-user quota), quota.ts, prompts/ (incl. the retry correction note), schemas/
   analyzer/             Drama Analyzer service (paid workflow), repository (service role), errors, actions
   stories/              Story Generator service (paid workflow), repository (service role), errors, actions
   episodes/             Episode Generator service (paid workflow, edits), repository (service role), screenplay
-                        renderer, errors, actions
+                        renderer, errors, actions, ancestor.ts (an edit's generated version)
+  visual-bible/         Character looks drafted with AI (R-15): service (paid workflow), repository (service role),
+                        script digest, errors, actions, shared types
   supabase/             Supabase clients: browser (unused), server, proxy, admin (service role: credits, billing,
                         AI tools, analytics, rate limits, ops only), cookies.ts (session cookie attributes)
   auth/                 Session helpers, anonymous-session check, auth server actions, throttles, safe redirects
@@ -2460,8 +2553,8 @@ supabase/
   migrations/           SQL migrations (source of truth)
   seed.sql              Local-only test users (alice/bob) and a sample project
 scripts/                test-db.sh + SQL suites (RLS, privileges, credits, billing, billing mode, analyzer, stories,
-                        episodes, analytics, rate limits, hardening, ops, anonymous sessions), concurrency tests,
-                        stripe-setup.mts (+ stripe-setup-checks.mts)
+                        episodes, analytics, rate limits, hardening, ops, anonymous sessions, media, visual bible),
+                        concurrency tests, stripe-setup.mts (+ stripe-setup-checks.mts)
 tests/                  Vitest unit tests; tests/integration/ runs against the local stack; tests/support/ has the Stripe simulator, the fake AI provider and the fake media providers and storage
 docs/                   Milestone specs and roadmap; PRODUCTION_CHECKLIST.md
 .github/pending-workflows/  CI (ci.yml): pull-request checks, inactive until moved to .github/workflows/ (see Operations → CI)
@@ -2640,6 +2733,12 @@ shadcn/ui; Supabase SSR auth (sign-up, login, logout, email callback);
 - A "Media" tab on the project page: characters and shots of the project's stories with statuses, takes and totals; read-only, bounded, shown only when media is available or the user already has media there (to verify in the smoke test)
 - Media retention, off until the PO sets days (`MEDIA_RETENTION_UNAPPROVED_DAYS` / `MEDIA_RETENTION_APPROVED_DAYS`): `media_retention_sweep` (migration `20261011152629_media_retention.sql`) from the maintenance sweep — bounded, idempotent, never active jobs' files, jobs or the ledger; `config.status` `media.retention`
 - The per-job cost view `ops_media_job_costs` and the reconciliation SQL; the paid acceptance runbook (`docs/milestones/M11-paid-acceptance-runbook.md`)
+
+**Review item R-15 — Visual bible, Phase 1: character looks** (built; awaiting the PO's review; behind the media gate, fake AI provider only):
+
+- "Draft looks for all N characters" (10 credits) and a per-character "Draft with AI" / "Redraft with AI" with an optional direction (3 credits), provisional `VISUAL_BIBLE_CREDIT_COSTS`; refused exactly when the media section is hidden
+- Drafts are suggestions on each cast card ("Use suggestion", "Use all"), saved only through the profile's own compare-and-swap; no look for a character the story makes a minor (a run with no look at all is refunded as `REFUSED`)
+- `visual_bible_runs` (migration `20261013183208_visual_bible_runs.sql`), the sweep's `visual_bible` step, analytics events `visual_bible_generated` / `visual_bible_generation_failed`, ledger labels in Chinese; provider schema compile-checked on every supported model
 
 ## Future milestones
 

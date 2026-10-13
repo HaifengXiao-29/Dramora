@@ -29,7 +29,8 @@ import { sampleAnalysis, toProviderAnalysis } from "@/tests/support/fake-ai";
  * Verified 2026-10-11 with max_tokens: 1 compile checks through
  * lib/ai/anthropic.ts (accepted = stopped at max_tokens; a refusal is a 400):
  * every operation on every model in SUPPORTED_MODELS (claude-sonnet-5-5,
- * claude-opus-5-5, claude-fable-5-1).
+ * claude-opus-5-5, claude-fable-5-1). The visual bible's looks operations
+ * (R-15) were checked the same way on 2026-10-13.
  *
  * A failure here means a provider schema changed — its zod schema, or the zod
  * or Anthropic SDK version that renders it. Check the new schema against the
@@ -125,6 +126,25 @@ const VERIFIED: Record<AIOperationName, Shape> = {
     optional: 0,
     arrays: 1,
     unions: 1,
+  },
+  // R-15: both looks operations send the same schema (lib/ai/schemas/visual-bible.ts); checked 2026-10-13.
+  draftCastLooks: {
+    bytes: 1373,
+    sha256: "2c0ff0d84e9caa5418ead58408b7bdecdf6aac8d22904390b87b3b132f52dc6a",
+    objects: 2,
+    properties: 6,
+    optional: 0,
+    arrays: 2,
+    unions: 0,
+  },
+  redraftCharacterLook: {
+    bytes: 1373,
+    sha256: "2c0ff0d84e9caa5418ead58408b7bdecdf6aac8d22904390b87b3b132f52dc6a",
+    objects: 2,
+    properties: 6,
+    optional: 0,
+    arrays: 2,
+    unions: 0,
   },
 };
 

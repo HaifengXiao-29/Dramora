@@ -139,6 +139,102 @@ export const media = {
       limit: "You've generated {limit} reference images for {name}, the most allowed.",
     },
   },
+  /**
+   * Looks drafted with AI on the story page's cast cards (review item R-15,
+   * phase 1; look-*.tsx, look-labels.ts). A draft is a suggestion: it fills
+   * the description form only when the user uses it, and nothing is saved
+   * until they save the description. Failure explanations come from
+   * lib/visual-bible/errors.ts (phase 3); costs are placeholders.
+   */
+  looks: {
+    intro:
+      "AI can draft each character's look — appearance, default wardrobe and consistent traits — from the story bible and the scripts. Drafts are suggestions: a description changes only when you save it.",
+    /** The section's button; the cost follows. */
+    draftAll: { one: "Draft a look for {count} character", other: "Draft looks for all {count} characters" },
+    /** A card's button (before its first draft / after it); the cost follows. */
+    draftOne: "Draft with AI",
+    redraftOne: "Redraft with AI",
+    drafting: "Drafting…",
+    castDialog: {
+      title: { one: "Draft a look for {count} character?", other: "Draft looks for all {count} characters?" },
+      description:
+        "AI drafts an appearance, a default wardrobe and consistent traits for every character, from the story bible, the episode scripts and the descriptions you've saved.",
+      saved: "Your saved descriptions aren't changed: each suggestion appears on its character's card, and you choose what to use, then save.",
+      review: "Review every suggestion before you use it — AI can get details wrong.",
+      minors: "No look is drafted for a character the story makes a minor.",
+      confirm: "Draft looks",
+    },
+    characterDialog: {
+      draftTitle: "Draft a look for {name}?",
+      redraftTitle: "Redraft {name}'s look?",
+      description:
+        "AI drafts {name}'s appearance, default wardrobe and consistent traits from the story bible, the scripts and the descriptions you've saved. The saved description isn't changed: the suggestion appears on this card for you to review.",
+      /** <o>: muted. */
+      direction: "Direction <o>(optional)</o>",
+      directionHint: "What the look should change or keep. The story bible is always used.",
+      directionPlaceholder: "e.g. Older and more weathered, with a uniform for the hospital scenes",
+      draftConfirm: "Draft look",
+      redraftConfirm: "Redraft look",
+    },
+    runningTitle: "Drafting… this can take a minute or two.",
+    runningBody:
+      "You can close this window — the suggestions appear on the cards when the draft is done. If it fails, your credits are refunded automatically.",
+    /** Toasts after a draft (the action's outcome). */
+    outcome: {
+      cast: "Looks drafted. Review each suggestion on the cards, then use what fits and save.",
+      castSkipped: "Looks drafted. Characters the story makes minors got none.",
+      character: "Look drafted. Review the suggestion on {name}'s card.",
+      characterSkipped: "No look was drafted for {name}: the story makes this character a minor.",
+    },
+    connectionError: "We couldn't confirm the draft — the connection may have dropped. Try again: retrying won't charge you twice.",
+    /** Why a draft button is disabled (lookDraftGate). */
+    gate: {
+      aiUnavailable: "Drafting looks with AI isn't available here: no AI provider is configured in this environment. Nothing will be charged.",
+      storyRunning: "A story generation is running. Wait for it to finish: looks are drafted from the finished story.",
+      processing: "Looks are already being drafted for this story. Wait for that to finish.",
+      runningHere: "Wait for the draft that's running to finish.",
+    },
+    /** A card's other buttons while a draft runs in this tab. */
+    sectionBusy: "An AI draft is running: saving, generating and approving here wait until it finishes.",
+    /** The notice for a draft started in another tab or before a reload (look-processing.tsx). */
+    processing: {
+      cast: "Drafting the cast's looks",
+      character: "Drafting {name}'s look",
+      /** A redraft of a character who isn't on a card (no longer in the current bible). */
+      otherCharacter: "Drafting a character's look",
+      body: "An AI draft is running for this story. This section updates on its own when it finishes — you can also leave and come back.",
+      exhausted:
+        "If the draft doesn't finish, it's marked as failed and your credits are refunded automatically. You won't be charged twice.",
+    },
+    /** The suggestion block on a card (look-suggestion.tsx). */
+    suggestion: {
+      title: "AI suggestion",
+      /** <time></time> wraps {date}. */
+      drafted: "Drafted <time>{date}</time>",
+      earlier: "From an earlier story version — check it still fits.",
+      details: "Suggested appearance, wardrobe and traits",
+      review: "Review it before you use it. Using a suggestion only fills the form: nothing is saved until you save the description.",
+      use: "Use suggestion",
+      replace: "Replace with suggestion",
+      inForm: "In the form",
+      useAll: "Use all",
+      /** The polite status after "Use" ({field}: the field's label). */
+      usedOne: "The suggestion is in {field}. It isn't saved yet — review it, then save the description.",
+      usedAll: "The suggestion is in the form. It isn't saved yet — review it, then save the description.",
+    },
+    skipped: "No look was drafted: the story makes this character a minor.",
+    /** The last draft failed (lookFailureCopy). */
+    failure: {
+      cast: "The last AI draft of the cast's looks didn't finish",
+      character: "The last AI draft of this look didn't finish",
+      /** On the section: a redraft of a character who isn't on a card. */
+      otherCharacter: "The last AI draft of a character's look didn't finish",
+      notCharged: "You weren't charged.",
+      refunded: "Not charged: the credits taken were refunded.",
+      pending: "A refund of {amount} is pending and is retried automatically.",
+    },
+    unreadable: "AI look suggestions couldn't be loaded.",
+  },
   /** The polling notices (media-processing.tsx, shots-processing.tsx). */
   processing: {
     references: {

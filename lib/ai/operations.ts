@@ -10,7 +10,8 @@ import { CREDIT_COSTS } from "@/lib/config/credits";
  * every string must be storable — no U+0000 or lone surrogate,
  * lib/ai/schemas/text.ts. drama-analysis-v3: the provider writes the
  * retention lists as text, one item per line (lib/ai/schemas/provider.ts);
- * the stored analysis's format is unchanged.)
+ * the stored analysis's format is unchanged.) Operations introduced after
+ * both changes start at v1 (the dialogue rewrite, the visual bible's looks).
  */
 
 export type AIOperationConfig = {
@@ -42,13 +43,13 @@ const LOW_EFFORT = "low" as ReasoningEffort | null;
  * left for saving and settling). Calls are non-streaming, so one attempt has
  * to produce its whole answer, reasoning included, before its timeout:
  *
- * - Large operations (analysis, story bible, outline, episode script; up to
- *   16,000 output tokens) get 180 s per attempt, which still needs ~90
+ * - Large operations (analysis, story bible, outline, episode script, the
+ *   cast's looks; up to 16,000 output tokens) get 180 s per attempt, which still needs ~90
  *   tokens/s for a maximal answer (110 s needed ~145 tokens/s). Their schema
  *   maxima exceed 16,000 tokens (e.g. a maximal outline is ~71k characters,
  *   roughly 20k English / 60k CJK tokens), so the cap stays where it is.
  * - Small operations (one character, outline episode, scene or scene's
- *   dialogue; up to 6,000
+ *   dialogue, one character's look; up to 6,000
  *   tokens — a maximal character or outline episode is ~3.6k characters,
  *   ≤ ~3.3k tokens even in CJK, leaving room for reasoning) keep 110 s, so two
  *   full attempts fit in the deadline.
@@ -160,6 +161,39 @@ export const AI_OPERATIONS = {
   regenerateEpisodeDialogue: {
     promptVersion: "episode-dialogue-v1",
     schemaVersion: "episode-dialogue-v1",
+    maxOutputTokens: 6_000,
+    temperature: null,
+    effort: LOW_EFFORT,
+    timeoutMs: SMALL_TIMEOUT_MS,
+    deadlineMs: DEADLINE_MS,
+    maxAttempts: 2,
+  },
+  /**
+   * The visual bible (R-15): a look — appearance, default wardrobe and
+   * consistent traits — for every character of the story bible, from a
+   * server-built digest of the bible, the episode scripts and the looks the
+   * user saved (lib/visual-bible/digest.ts). Keyed by the character's number
+   * in the prompt; the server maps numbers to bible names. A maximal CJK
+   * answer (8 × 1,400 characters, ~11.5k tokens) needs the large budget.
+   * Stored in the run's result as a suggestion, never in a profile.
+   */
+  draftCastLooks: {
+    promptVersion: "cast-looks-v1",
+    schemaVersion: "cast-looks-v1",
+    maxOutputTokens: 16_000,
+    temperature: null,
+    effort: LOW_EFFORT,
+    timeoutMs: LARGE_TIMEOUT_MS,
+    deadlineMs: DEADLINE_MS,
+    maxAttempts: 2,
+  },
+  /**
+   * One character's look redrafted, with an optional direction: the same
+   * answer contract for a cast of one (number 1; ≤ ~1.5k characters).
+   */
+  redraftCharacterLook: {
+    promptVersion: "character-look-v1",
+    schemaVersion: "character-look-v1",
     maxOutputTokens: 6_000,
     temperature: null,
     effort: LOW_EFFORT,

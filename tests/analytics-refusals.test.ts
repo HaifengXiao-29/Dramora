@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   generateEpisode: vi.fn(),
   startMediaJob: vi.fn(),
   runMediaWorker: vi.fn(),
+  draftLooks: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -45,6 +46,7 @@ vi.mock("@/lib/stories/service", () => ({ getStoryService: () => ({ generate: mo
 vi.mock("@/lib/episodes/service", () => ({ getEpisodeService: () => ({ generate: mocks.generateEpisode }) }));
 vi.mock("@/lib/media/service", () => ({ getMediaService: () => ({ startJob: mocks.startMediaJob }) }));
 vi.mock("@/lib/media/worker", () => ({ getMediaWorkerDeps: () => ({}), runMediaWorker: mocks.runMediaWorker }));
+vi.mock("@/lib/visual-bible/service", () => ({ getVisualBibleService: () => ({ generate: mocks.draftLooks }) }));
 
 import { analyzeDrama } from "@/lib/analyzer/actions";
 import { AnalyzerError } from "@/lib/analyzer/errors";
@@ -55,6 +57,8 @@ import { generateStoryAction } from "@/lib/stories/actions";
 import { startCharacterReferenceAction, startClipAction, startKeyframeAction } from "@/lib/media/actions";
 import { MediaError, type MediaErrorCode } from "@/lib/media/errors";
 import { StoryError } from "@/lib/stories/errors";
+import { draftCastLooksAction, redraftCharacterLookAction } from "@/lib/visual-bible/actions";
+import { VisualBibleError, type VisualBibleErrorCode } from "@/lib/visual-bible/errors";
 import { SAMPLE_SOURCE } from "@/tests/support/drama-source";
 
 function formData(fields: Record<string, string>) {
@@ -109,6 +113,23 @@ const MEDIA_PRE_CLAIM: MediaErrorCode[] = [
   "ATTEMPT_LIMIT",
   "SPEND_LIMIT",
 ];
+
+/** Visual bible refusals that start nothing (lib/visual-bible/actions.ts VISUAL_BIBLE_PRE_CLAIM). */
+const VISUAL_BIBLE_PRE_CLAIM: VisualBibleErrorCode[] = [
+  "GENERATOR_UNAVAILABLE",
+  "MEDIA_UNAVAILABLE",
+  "NO_MEDIA_ACCESS",
+  "STORY_NOT_FOUND",
+  "STORY_CHANGED",
+  "NOT_READY",
+  "CHARACTER_NOT_IN_STORY",
+  "GENERATION_IN_PROGRESS",
+  "RUNNING_LIMIT",
+  "FAILURE_LIMIT",
+  "ATTEMPT_LIMIT",
+];
+
+const lookDraft = () => ({ requestId: crypto.randomUUID(), storyId: crypto.randomUUID(), baseStoryVersionId: crypto.randomUUID() });
 
 const episodeForm = () =>
   formData({
@@ -167,6 +188,33 @@ describe("refused AI submissions and analytics_events", () => {
     expect(mocks.insert).not.toHaveBeenCalled();
     expect(mocks.rpc).not.toHaveBeenCalled();
     expect(mocks.runMediaWorker).not.toHaveBeenCalled();
+  });
+
+  it("a flood of visual bible refusals that started nothing writes no rows", async () => {
+    for (const code of VISUAL_BIBLE_PRE_CLAIM) {
+      mocks.draftLooks.mockRejectedValue(new VisualBibleError(code));
+      for (let i = 0; i < 3; i += 1) {
+        expect(await draftCastLooksAction(lookDraft())).toMatchObject({ status: "error", code });
+        expect(await redraftCharacterLookAction({ ...lookDraft(), characterName: "Mara Quinn" })).toMatchObject({ status: "error", code });
+      }
+    }
+
+    expect(mocks.draftLooks).toHaveBeenCalledTimes(VISUAL_BIBLE_PRE_CLAIM.length * 6);
+    expect(mocks.insert).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it("visual bible failures that are recorded (insufficient credits) carry their operation and stop at the daily backstop", async () => {
+    mocks.draftLooks.mockRejectedValue(new VisualBibleError("INSUFFICIENT_CREDITS"));
+    const { limit } = RATE_LIMITS.analyticsEvents;
+
+    for (let i = 0; i < limit + 5; i += 1) await draftCastLooksAction(lookDraft());
+
+    expect(mocks.insert).toHaveBeenCalledTimes(limit);
+    expect(mocks.insert.mock.calls[0][0]).toMatchObject({
+      event: "visual_bible_generation_failed",
+      properties: { operation: "cast_looks", reason: "INSUFFICIENT_CREDITS" },
+    });
   });
 
   it("a flood of keyframe and clip start refusals that started nothing writes no rows", async () => {

@@ -14,6 +14,7 @@ import {
 import { EPISODE_OPERATIONS } from "@/lib/config/episodes";
 import { MEDIA_JOB_KINDS } from "@/lib/config/media";
 import { MEDIA_ERROR_MESSAGES } from "@/lib/media/errors";
+import { VISUAL_BIBLE_ERROR_MESSAGES } from "@/lib/visual-bible/errors";
 
 /** One valid property set per event — adding an event without a sample fails to compile. */
 const SAMPLES: { [E in AnalyticsEventName]: AnalyticsProperties<E> } = {
@@ -27,6 +28,8 @@ const SAMPLES: { [E in AnalyticsEventName]: AnalyticsProperties<E> } = {
   episode_generated: { operation: "scene" },
   episode_generation_failed: { operation: "episode", reason: "INTERNAL" },
   episode_edited: {},
+  visual_bible_generated: { operation: "cast_looks" },
+  visual_bible_generation_failed: { operation: "character_look", reason: "REFUSED" },
   media_job_started: { kind: "character_reference" },
   media_job_start_failed: { kind: "character_reference", reason: "INSUFFICIENT_CREDITS" },
   media_reference_approved: {},
@@ -51,6 +54,8 @@ const REQUIRED_EVENTS = [
   "episode_generated",
   "episode_generation_failed",
   "episode_edited",
+  "visual_bible_generated",
+  "visual_bible_generation_failed",
   "media_job_started",
   "media_job_start_failed",
   "media_reference_approved",
@@ -135,7 +140,13 @@ describe("analytics event catalog", () => {
   });
 
   it("uses error codes (not messages) as failure reasons", () => {
-    for (const event of ["analyzer_failed", "story_generation_failed", "episode_generation_failed", "media_job_start_failed"] as const) {
+    for (const event of [
+      "analyzer_failed",
+      "story_generation_failed",
+      "episode_generation_failed",
+      "media_job_start_failed",
+      "visual_bible_generation_failed",
+    ] as const) {
       const reason = (ANALYTICS_EVENTS[event].properties.shape as Record<string, z.ZodType>).reason;
       const values = Object.keys(defOf(reason).entries ?? {});
       expect(values.length).toBeGreaterThan(3);
@@ -217,6 +228,34 @@ describe("media events", () => {
   });
 });
 
+describe("visual bible events", () => {
+  it("record the operation (cast_looks or character_look) and nothing else: never a name, look or direction", () => {
+    for (const operation of ["cast_looks", "character_look"] as const) {
+      expect(parseEventProperties("visual_bible_generated", { operation }).success, operation).toBe(true);
+      expect(parseEventProperties("visual_bible_generation_failed", { operation, reason: "INTERNAL" }).success, operation).toBe(true);
+    }
+    expect(parseEventProperties("visual_bible_generated", { operation: "locations" }).success).toBe(false);
+    expect(parseEventProperties("visual_bible_generated", {}).success).toBe(false);
+    expect(parseEventProperties("visual_bible_generated", { operation: "cast_looks", character: "Mara" })).toEqual({
+      success: false,
+      fields: ["character"],
+    });
+    expect(isUserEventName("visual_bible_generated")).toBe(true);
+    expect(isUserEventName("visual_bible_generation_failed")).toBe(true);
+  });
+
+  it("use every visual bible error code as a failure reason, never a message", () => {
+    const reasons = Object.keys(VISUAL_BIBLE_ERROR_MESSAGES);
+    expect(reasons).toContain("INTERNAL");
+    for (const reason of reasons) {
+      expect(parseEventProperties("visual_bible_generation_failed", { operation: "cast_looks", reason }).success, reason).toBe(true);
+    }
+    expect(
+      parseEventProperties("visual_bible_generation_failed", { operation: "cast_looks", reason: VISUAL_BIBLE_ERROR_MESSAGES.REFUSED }).success,
+    ).toBe(false);
+  });
+});
+
 describe("creditUsage", () => {
   it("maps the credit metadata written by each paid feature", () => {
     expect(creditUsage({ analysis_id: "a", operation: "analyze_drama" })).toEqual({
@@ -262,6 +301,26 @@ describe("creditUsage", () => {
       expect(parseEventProperties("credits_used", { ...SAMPLES.credits_used, feature: "media", operation }).success, operation).toBe(true);
     }
     expect(parseEventProperties("credits_refunded", { amount: 10, feature: "media" }).success).toBe(true);
+  });
+
+  it("maps visual bible runs (lib/visual-bible/service.ts) to their feature, charges and refunds alike", () => {
+    expect(creditUsage({ story_id: "s", visual_bible_run_id: "r", operation: "cast_looks" })).toEqual({
+      feature: "visual_bible",
+      operation: "cast_looks",
+    });
+    expect(creditUsage({ story_id: "s", visual_bible_run_id: "r", operation: "character_look" })).toEqual({
+      feature: "visual_bible",
+      operation: "character_look",
+    });
+    // Refunds (createSettlement) carry only the run id and a reason.
+    expect(creditUsage({ visual_bible_run_id: "r", reason: "REFUSED" })).toEqual({ feature: "visual_bible", operation: "other" });
+    expect(creditUsage({ visual_bible_run_id: "r", operation: "draw me a face" })).toEqual({ feature: "visual_bible", operation: "other" });
+    // Never a story charge, although it names the story.
+    expect(creditUsage({ story_id: "s", story_version_id: "v", visual_bible_run_id: "r", operation: "cast_looks" }).feature).toBe("visual_bible");
+    for (const operation of ["cast_looks", "character_look"] as const) {
+      expect(parseEventProperties("credits_used", { ...SAMPLES.credits_used, feature: "visual_bible", operation }).success, operation).toBe(true);
+    }
+    expect(parseEventProperties("credits_refunded", { amount: 3, feature: "visual_bible" }).success).toBe(true);
   });
 
   it("never copies unknown metadata through", () => {

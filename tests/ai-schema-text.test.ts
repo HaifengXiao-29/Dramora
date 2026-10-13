@@ -13,6 +13,7 @@ import {
   parseStoryBible,
 } from "@/lib/ai/schemas/story";
 import { STORABLE_TEXT_MESSAGE, isStorableText, optionalText, text } from "@/lib/ai/schemas/text";
+import { parseCastLooks, parseVisualBibleResult } from "@/lib/ai/schemas/visual-bible";
 import {
   sampleAnalysis,
   sampleCharacter,
@@ -72,6 +73,53 @@ const OUTPUTS: [string, Parse, () => unknown, (string | number)[]][] = [
       ],
     }),
     ["dialogue", 1, "text"],
+  ],
+  [
+    // A redraft's answer (parseCharacterLook) is this schema for a cast of one.
+    "cast looks",
+    (value) => parseCastLooks(value, 3),
+    () => ({
+      characters: [
+        {
+          number: 1,
+          appearance: "Late twenties, wind-burned cheeks, a dark braid.",
+          wardrobe: "Oilskin coat over a grey sweater.",
+          consistentTraits: "Her mother's brass keys.",
+        },
+        {
+          number: 3,
+          appearance: "Early thirties, round glasses, quick smile.",
+          wardrobe: "Mustard cardigan, ink-stained cuffs.",
+          consistentTraits: "A notary stamp on a cord.",
+        },
+      ],
+      skipped: [2],
+    }),
+    ["characters", 1, "wardrobe"],
+  ],
+  [
+    "stored visual bible result",
+    (value) => parseVisualBibleResult(value, "cast_looks"),
+    () => ({
+      characters: [
+        {
+          nameKey: "mara quinn",
+          name: "Mara Quinn",
+          appearance: "Late twenties, a dark braid.",
+          wardrobe: "Oilskin coat.",
+          consistentTraits: "Brass keys.",
+        },
+        {
+          nameKey: "juno park",
+          name: "Juno Park",
+          appearance: "Early thirties, round glasses.",
+          wardrobe: "Mustard cardigan.",
+          consistentTraits: "A notary stamp.",
+        },
+      ],
+      skipped: [{ nameKey: "elias venn", name: "Elias Venn" }],
+    }),
+    ["characters", 0, "appearance"],
   ],
 ];
 
@@ -187,6 +235,9 @@ describe("schema versions", () => {
       regenerateEpisodeScene: "episode-script-v2",
       // Introduced with storable strings: the model answers only the rewritten lines.
       regenerateEpisodeDialogue: "episode-dialogue-v1",
+      // Introduced with storable strings (R-15): looks keyed by the character's number.
+      draftCastLooks: "cast-looks-v1",
+      redraftCharacterLook: "character-look-v1",
     });
   });
 });
@@ -202,6 +253,7 @@ describe("the provider's JSON schema", () => {
     const drama = await import("@/lib/ai/schemas/drama-analysis");
     const story = await import("@/lib/ai/schemas/story");
     const episode = await import("@/lib/ai/schemas/episode");
+    const visualBible = await import("@/lib/ai/schemas/visual-bible");
     const schemas: Record<string, z.ZodType> = {
       dramaAnalysis: drama.dramaAnalysisSchema,
       dramaAnalysisProvider: drama.dramaAnalysisProviderSchema,
@@ -213,6 +265,8 @@ describe("the provider's JSON schema", () => {
       episodeScript: episode.episodeScriptSchema,
       sceneRegeneration: episode.sceneRegenerationSchema,
       dialogueRegeneration: episode.dialogueRegenerationSchema,
+      castLooks: visualBible.castLooksSchema,
+      visualBibleResult: visualBible.visualBibleResultSchema,
     };
     return Object.fromEntries(
       Object.entries(schemas).map(([name, schema]) => [name, { provider: zodOutputFormat(schema).schema, zod: z.toJSONSchema(schema) }]),
@@ -238,7 +292,7 @@ describe("the provider's JSON schema", () => {
     withNul.overview.title = `A${NUL}B`;
     expect(unrefined.parseDramaAnalysis(withNul).success).toBe(true);
 
-    expect(Object.keys(refined)).toHaveLength(10);
+    expect(Object.keys(refined)).toHaveLength(12);
     expect(refined).toEqual(plain);
     // Sanity: the comparison sees the strings' limits.
     expect(JSON.stringify(refined.characterRegeneration.zod)).toContain('"maxLength":80');

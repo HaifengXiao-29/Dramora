@@ -13,6 +13,8 @@ import { formatDateTime } from "@/lib/format";
 import { t } from "@/lib/i18n/format";
 import { getAppI18n } from "@/lib/i18n/messages";
 import { describeStoryFailure } from "@/lib/stories/errors";
+import { describeLookFailure } from "@/lib/visual-bible/errors";
+import type { FailedLookRun, LookDraft, StoryLookDrafts } from "@/lib/visual-bible/types";
 import { sampleCharacter, sampleEpisodeOutline, sampleStoryBible } from "@/tests/support/fake-ai";
 
 import { GOLDEN_NOW, englishLeaks, golden, json, renderHtml, visibleText } from "./support/i18n-golden";
@@ -174,6 +176,21 @@ vi.mock("@/lib/media/actions", () => ({
   refreshMediaAction: vi.fn(),
 }));
 vi.mock("@/lib/ai/config", () => ({ isAIConfigured: mocks.isAIConfigured }));
+// R-15: the cast's drafted looks, read where the references are (none unless a case says otherwise; reset below).
+const looks = vi.hoisted(() => {
+  const none = () => ({ drafts: {}, skipped: {}, processing: null, lastFailure: null });
+  return {
+    none,
+    getStoryLookDrafts: vi.fn(async (): Promise<unknown> => none()),
+    draftCastLooksAction: vi.fn(),
+    redraftCharacterLookAction: vi.fn(),
+  };
+});
+vi.mock("@/lib/db/visual-bible", () => ({ getStoryLookDrafts: looks.getStoryLookDrafts }));
+vi.mock("@/lib/visual-bible/actions", () => ({
+  draftCastLooksAction: looks.draftCastLooksAction,
+  redraftCharacterLookAction: looks.redraftCharacterLookAction,
+}));
 vi.mock("@/lib/db/stories", () => ({
   readStory: mocks.readStory,
   getStory: mocks.getStory,
@@ -1258,6 +1275,128 @@ const PAGE_CASES: Case[] = [
   ["story-not-found.html", () => createElement(StoryNotFound)],
 ];
 
+// ------------------------------------------------------------------ R-15: the cast's drafted looks (new keys)
+
+const LOOK_RUN = "00000000-0000-4000-8000-0000000007b1";
+const LOOKS = {
+  "Mara Quinn": {
+    appearance: "Early thirties, wind-burned cheeks, a salt-stiff dark braid, ink-stained fingers.",
+    wardrobe: "A faded navy oilskin over a cable-knit sweater, rubber boots.",
+    consistentTraits: "Her mother's brass lighthouse key on a cord; a navy scarf.",
+  },
+  "Elias Venn": {
+    appearance: "Late forties, silver at the temples, clean-shaven, very still.",
+    wardrobe: "A charcoal three-piece suit and polished oxfords.",
+    consistentTraits: "A signet ring he turns when he lies.",
+  },
+} as const;
+
+function lookDraft(name: keyof typeof LOOKS, extra: Partial<LookDraft> = {}): LookDraft {
+  return {
+    nameKey: name.toLowerCase(),
+    name,
+    look: { ...LOOKS[name] },
+    runId: LOOK_RUN,
+    kind: "cast_looks",
+    storyVersionId: V1,
+    completedAt: "2026-10-12T09:00:00.000Z",
+    fromCurrentStoryVersion: true,
+    ...extra,
+  };
+}
+
+function lookFailure(extra: Partial<FailedLookRun> = {}): FailedLookRun {
+  return {
+    runId: "00000000-0000-4000-8000-0000000007f1",
+    kind: "cast_looks",
+    targetNameKey: null,
+    errorCode: "TIMEOUT",
+    creditsCharged: 10,
+    refunded: true,
+    at: "2026-10-12T10:00:00.000Z",
+    ...extra,
+  };
+}
+
+const lookDrafts = (extra: Partial<StoryLookDrafts> = {}): StoryLookDrafts => ({ drafts: {}, skipped: {}, processing: null, lastFailure: null, ...extra });
+
+/** The story page with media available and these drafted looks (the cases' English data is in LOOK_FIXTURE_TEXT). */
+function looksPage(drafts: StoryLookDrafts | null, setup: () => void = () => seed()) {
+  mocks.getAvailability.mockResolvedValue(MEDIA_GEMINI);
+  setup();
+  looks.getStoryLookDrafts.mockImplementation(async () => drafts);
+  return renderStoryPage();
+}
+
+const LOOK_PAGE_CASES: Case[] = [
+  [
+    // Mara has a saved description (older than the draft): "Replace" / "Use"; Elias's draft read an earlier story version; Juno is a minor.
+    "story-page-media-looks-suggestions.html",
+    () => {
+      mocks.listStoryCharacterMedia.mockResolvedValue([mediaEntry("Mara Quinn")]);
+      return looksPage(
+        lookDrafts({
+          drafts: {
+            "mara quinn": lookDraft("Mara Quinn"),
+            "elias venn": lookDraft("Elias Venn", { kind: "character_look", storyVersionId: V2, fromCurrentStoryVersion: false }),
+          },
+          skipped: { "juno park": { nameKey: "juno park", name: "Juno Park", runId: LOOK_RUN, storyVersionId: V1, fromCurrentStoryVersion: true } },
+        }),
+      );
+    },
+  ],
+  [
+    // Mara's draft is older than her saved description (folded away); Elias's redraft failed, its refund pending.
+    "story-page-media-looks-redraft-failed.html",
+    () => {
+      mocks.listStoryCharacterMedia.mockResolvedValue([mediaEntry("Mara Quinn")]);
+      return looksPage(
+        lookDrafts({
+          drafts: { "mara quinn": lookDraft("Mara Quinn", { completedAt: "2026-10-01T09:00:00.000Z" }) },
+          lastFailure: lookFailure({ kind: "character_look", targetNameKey: "elias venn", creditsCharged: 3, refunded: false }),
+        }),
+      );
+    },
+  ],
+  ["story-page-media-looks-cast-failed.html", () => looksPage(lookDrafts({ lastFailure: lookFailure({ errorCode: "REFUSED" }) }))],
+  [
+    // Started in another tab (or before a reload): the section polls and nothing else can start.
+    "story-page-media-looks-processing.html",
+    () =>
+      looksPage(
+        lookDrafts({
+          processing: { runId: LOOK_RUN, kind: "character_look", targetNameKey: "elias venn", startedAt: "2026-10-13T11:59:00.000Z" },
+        }),
+      ),
+  ],
+  [
+    "story-page-media-looks-ai-unavailable.html",
+    () => {
+      mocks.isAIConfigured.mockReturnValue(false);
+      return looksPage(lookDrafts());
+    },
+  ],
+  [
+    "story-page-media-looks-story-running.html",
+    () => looksPage(lookDrafts(), () => seed({ versions: [running("character", 1), version(V1)] })),
+  ],
+  [
+    "story-page-media-looks-low-balance.html",
+    () => {
+      mocks.getCreditSummary.mockResolvedValue({ status: "ready", balance: 5, lifetimeCredits: 100 });
+      mocks.getCreditTopUpPath.mockResolvedValue({ kind: "unavailable" });
+      return looksPage(lookDrafts());
+    },
+  ],
+  ["story-page-media-looks-unreadable.html", () => looksPage(null)],
+];
+
+/** The looks cases' own English: data (drafted looks, names) and the server's failure lines (phase 3). */
+const LOOK_FIXTURE_TEXT = [
+  ...strings(LOOKS),
+  ...["TIMEOUT", "REFUSED"].map((code) => describeLookFailure(code)),
+];
+
 const STORY_STATES: [string, StoryState][] = [
   ["draft", { kind: "draft" }],
   ["generating", { kind: "generating" }],
@@ -1956,6 +2095,12 @@ beforeEach(() => {
   seed();
 });
 
+// R-15: no drafted looks unless a case says otherwise (a case's own answer never leaks into the next one).
+beforeEach(() => {
+  looks.getStoryLookDrafts.mockReset();
+  looks.getStoryLookDrafts.mockImplementation(async () => looks.none());
+});
+
 /** Every queued hook answer was used: the render reached the state its golden names. */
 function expectQueuesUsed() {
   expect(mocks.stateOverrides, "unused useState overrides").toEqual([]);
@@ -1991,6 +2136,34 @@ describe("Story Generator English renders are unchanged by the phase 2 migration
   it("scripts outside the outline", () => golden(AREA, "episode-script-list.json", json(scriptListOutputs())));
   it("messages shown by event handlers (toasts, connection errors, announcements)", async () => {
     golden(AREA, "client-messages.json", json(await handlerOutputs()));
+  });
+});
+
+describe("the cast's drafted looks on the story page (R-15; new renders)", () => {
+  it.each(LOOK_PAGE_CASES)("page %s", async (name, build) => {
+    golden(AREA, name, html(await build()));
+    expectQueuesUsed();
+  });
+
+  it("reads them with the references only: the current version's cast, media available", async () => {
+    await looksPage(lookDrafts());
+    expect(looks.getStoryLookDrafts).toHaveBeenCalledWith(STORY_ID, V1);
+
+    looks.getStoryLookDrafts.mockClear();
+    mocks.getAvailability.mockResolvedValue({ available: false, reason: "no_access" });
+    seed();
+    const unavailable = visibleText(html(await renderStoryPage()));
+    expect(looks.getStoryLookDrafts).not.toHaveBeenCalled();
+    expect(unavailable).not.toContain(EN.m.media.looks.intro);
+
+    mocks.getAvailability.mockResolvedValue(MEDIA_GEMINI);
+    seed({
+      detail: story({ currentVersionId: V2 }),
+      versions: [version(V2, { versionNumber: 2, baseVersionId: V1 }), version(V1)],
+      contents: { [V1]: withOutline(), [V2]: withOutline() },
+    });
+    await renderStoryPage({ version: V1 });
+    expect(looks.getStoryLookDrafts).not.toHaveBeenCalled();
   });
 });
 
@@ -2173,6 +2346,17 @@ describe("zh-CN", () => {
     const element = await build();
     actionStatesInChinese();
     expectChinese(zhHtml(inChinese(element)));
+    expectQueuesUsed();
+  });
+
+  it.each(LOOK_PAGE_CASES)("page %s (R-15 looks)", async (name, build) => {
+    const markup = zhHtml(await build());
+    const text = visibleText(markup);
+    expect(englishLeaks(text, [...FIXTURE_TEXT, ...LOOK_FIXTURE_TEXT]), "English app copy in the Chinese render").toEqual([]);
+    const attributes = [...markup.matchAll(/ (?:aria-label|alt|title|placeholder)="([^"]*)"/g)].map((match) => visibleText(match[1])).join(" \n ");
+    expect(englishLeaks(attributes, [...FIXTURE_TEXT, ...LOOK_FIXTURE_TEXT]), "English app copy in accessible names").toEqual([]);
+    // The section's AI row speaks Chinese (unless the drafts couldn't be read: then its notice does).
+    expect(text).toContain(name.endsWith("unreadable.html") ? ZH.m.media.looks.unreadable : ZH.m.media.looks.intro);
     expectQueuesUsed();
   });
 

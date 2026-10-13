@@ -207,9 +207,12 @@ npx supabase migration list                      # every local migration now has
 - [ ] Never run `supabase db reset --linked` or
       `supabase migration down --linked` against production: they reset or
       roll back the linked remote database.
-- [ ] History shows 25 migrations, `20261002213000` … `20261012030306`
+- [ ] History shows 26 migrations, `20261002213000` … `20261013183208`
       (`20261012030306_profile_locale`: the interface-language column, R-14;
-      additive, deploy it before the i18n code). In the SQL editor:
+      additive, deploy it before the i18n code;
+      `20261013183208_visual_bible_runs`: the AI look drafts' runs, R-15
+      Phase 1; additive, deploy it before the visual-bible code). In the SQL
+      editor:
       `select version from supabase_migrations.schema_migrations order by version;`
 - [ ] No CHECK constraint was left `NOT VALID`. `20261009120000_hardening`
       validates its new checks and, instead of failing, leaves one `NOT VALID`
@@ -224,10 +227,11 @@ npx supabase migration list                      # every local migration now has
       prints a WARNING (and still passes) when the native server isn't
       PostgreSQL 17; `npm run test:db:docker` is the PostgreSQL 17 gate (the
       inactive CI workflow runs the same).
-- [ ] Database → Advisors → Performance lists 15 `auth_rls_initplan`
+- [ ] Database → Advisors → Performance lists 16 `auth_rls_initplan`
       warnings, one per "Anonymous sessions have no access" policy (10 from
       `20261009150000_anonymous_guard`, 5 on the media tables from
-      `20261010134700_media`). They are expected: the policy
+      `20261010134700_media`, 1 on `visual_bible_runs` from
+      `20261013183208_visual_bible_runs`). They are expected: the policy
       already wraps the check in a `select`, which Postgres evaluates once per
       query, but the linter doesn't recognize that form. Don't edit the
       policies in the dashboard — `scripts/db/privileges-test.sql` requires
@@ -468,7 +472,7 @@ except runs processing at once, which are counted from the runs themselves):
 
 | Limit | Value |
 | --- | --- |
-| AI runs started (all three tools) | 60 per hour |
+| AI runs started (all text tools, the visual bible's looks included) | 60 per hour |
 | AI runs that failed (refunded, but the provider still bills) | 15 per day |
 | AI runs processing at once | 3 |
 | Free screenplay edits | 300 per day |
@@ -498,8 +502,8 @@ Timeouts (`lib/ai/operations.ts`):
 
 | Setting | Value |
 | --- | --- |
-| Per attempt — analysis, story bible, outline, episode script (≤ 16,000 output tokens); covers the whole call, response body included | 180 s |
-| Per attempt — character, outline entry, scene, a scene's dialogue (≤ 6,000 output tokens) | 110 s |
+| Per attempt — analysis, story bible, outline, episode script, the cast's looks (≤ 16,000 output tokens); covers the whole call, response body included | 180 s |
+| Per attempt — character, outline entry, scene, a scene's dialogue, one character's look (≤ 6,000 output tokens) | 110 s |
 | Deadline for all attempts (at most 2; retry only on invalid output or provider unavailable; SDK retries off) | 240 s |
 | `maxDuration` of the four AI pages (`/dashboard/analyzer`, `/dashboard/stories/new`, `/dashboard/stories/[id]`, `/dashboard/stories/[id]/episodes/[number]`) | 300 s |
 | A run still processing after this is settled as interrupted (failed + refunded) | 6 min |
@@ -515,10 +519,10 @@ Timeouts (`lib/ai/operations.ts`):
       (e.g. CJK text) or a provider slowdown may then time out — billed,
       refunded, not retried, counted — and pause honest users. Measure output tokens per second on staging
       (`output_tokens` / `latency_ms` of completed runs in `drama_analyses`,
-      `story_versions`, `episode_versions`; a retried run's latency covers
-      both attempts), then decide: keep, lower `maxOutputTokens` (and the
-      schema limits), move large operations to streaming, or stop counting
-      `TIMEOUT`.
+      `story_versions`, `episode_versions`, `visual_bible_runs`; a retried
+      run's latency covers both attempts), then decide: keep, lower
+      `maxOutputTokens` (and the schema limits), move large operations to
+      streaming, or stop counting `TIMEOUT`.
 - [ ] Known limitation: the SDK turns enum and length constraints into
       descriptions, so the provider doesn't enforce them. Zod validation and
       the correction retry catch violations, but each costs a billed attempt,
@@ -535,11 +539,15 @@ tokens only, at $10 per million — not expected values:
 | Episode script | 10 | 32,000 | $0.32 | $0.032 |
 | Character / outline entry | 5 | 12,000 | $0.12 | $0.024 |
 | Scene / a scene's dialogue | 3 | 12,000 | $0.12 | $0.040 |
+| Cast looks (every character; provisional, `VISUAL_BIBLE_CREDIT_COSTS`) | 10 | 32,000 | $0.32 | $0.032 |
+| One character's look redrafted (provisional) | 3 | 12,000 | $0.12 | $0.040 |
 
 Plan revenue per credit before Stripe fees: Creator $19 / 1,000 = $0.019,
 Pro $49 / 3,000 ≈ $0.016, Studio $99 / 7,500 ≈ $0.013; the 100 free signup
 credits earn nothing. Input tokens add $2 per million on top (analysis sources
-up to 30,000 characters; regenerations send the surrounding story). Failed runs
+up to 30,000 characters; regenerations send the surrounding story; a look
+draft's prompt — the whole bible plus a script digest — stays under 80,000
+characters). Failed runs
 are refunded but still billed by the provider, up to 15 per user per day.
 
 - [ ] **PO** Measure real usage on staging (token columns, §9) and decide
@@ -636,6 +644,18 @@ No real Gemini call has been made: the facts below are documented by Google
       never a child or teenager, never a real person's likeness;
       `tests/media-prompt.test.ts`): nothing refuses a scene, labels a file or
       guides the profile form.
+- [ ] AI-drafted character looks (review item R-15 Phase 1, decision record
+      D-22) follow the media gate: the story page's "Draft looks for all N
+      characters" (10 credits) and a card's "Draft with AI" / "Redraft with
+      AI" (3 credits; both provisional, `VISUAL_BIBLE_CREDIT_COSTS`) are
+      refused exactly when the media section is hidden, so they are off
+      wherever media is. They are Anthropic text runs (§4: the text tools'
+      quota and failure budget), not media jobs — no Gemini call, no
+      spending cap. A draft is only a suggestion until the user saves the
+      profile. The prompt carries the content rule adapted to text (minors
+      get no look; a run that drafts none is refunded as `REFUSED`;
+      `tests/visual-bible-prompts.test.ts`) — part of the content-policy
+      decision above.
 - [ ] **PO** Public copy before `MEDIA_ENABLED=true` with invited users in
       production (§4 item 21): the public pages say the product doesn't
       generate images or video (`lib/content/tools.ts`, the FAQ, the episodes
@@ -1070,8 +1090,8 @@ Events worth an alert:
 | `billing.expected_mode_override` | `STRIPE_EXPECTED_MODE` is set to a mode other than `VERCEL_ENV`'s default (e.g. `test` in Production). Fine for a staging project; in the real Production, fix it. |
 | `billing.multiple_active_subscriptions` | A user has more than one running subscription in this mode (e.g. one created in the Stripe Dashboard): both are billed and credited, and the app shows only the newest. Cancel and refund one in the Stripe Dashboard. |
 | `credits.not_configured` | Service-role key missing. |
-| `analyzer.*`, `stories.*`, `episodes.*` with `.refund_failed`, `.settle_refund_failed`, `.mark_failed_failed`, `.charge_failed` | Credit settlement problems (the sweep retries refunds). |
-| `analyzer.failed`, `stories.failed`, `episodes.failed` (spikes) | Provider, key or validation problems. |
+| `analyzer.*`, `stories.*`, `episodes.*`, `visual_bible.*` with `.refund_failed`, `.settle_refund_failed`, `.mark_failed_failed`, `.charge_failed` | Credit settlement problems (the sweep retries refunds). |
+| `analyzer.failed`, `stories.failed`, `episodes.failed`, `visual_bible.failed` (spikes) | Provider, key or validation problems. |
 | `ops.maintenance` (error), `ops.settle_stalled`, `ops.cron_not_configured`, `ops.maintenance_unavailable`, `ops.maintenance_crashed` | Maintenance sweep failing. |
 | `rate_limit.unavailable` | Limiter failing open — except with `failClosed: true`: one of the media quota's strict calls. Read it with the media line logged next to it: with `media_quota.unavailable` (`check: "attempts"` or `"failures"`; `limit: "mediaAttempts"` always is this case) new media starts are refused; with `media_quota.record_failure_failed` (`limit: "mediaFailures"`, logged when a failed job is counted) nothing is refused — only that failure's count toward the user's daily budget was lost. |
 | `ai.config_invalid`, `config.anthropic_env_overrides` | AI configuration problems. |
@@ -1133,14 +1153,18 @@ select * from ops_media_job_costs where created_at > now() - interval '1 day' or
   ```
 
 - [ ] `ops_unsettled_runs`: runs processing for more than 6 minutes or failed
-      with the refund pending. The cron or the user's next visit settles them —
-      never refund by hand.
+      with the refund pending (tools `analyzer`, `stories`, `episodes`,
+      `visual_bible`; credit references `analysis:` / `story:` / `episode:` /
+      `visual_bible:{run id}`). The cron or the user's next visit settles
+      them — never refund by hand.
 - [ ] `ops_webhook_failures`: `failed` (Stripe retries; or resend from the
       Dashboard) or `abandoned` (lease expired mid-processing; the next
       delivery takes over).
 - [ ] Cron runs: each logs `ops.maintenance` (info when ok, warn when users
       were left for the next run, error when a step failed — the route then
-      returns 500 so Vercel marks the run failed).
+      returns 500 so Vercel marks the run failed). `settlement.runsFound`
+      counts the runs to settle per tool: `analyses`, `stories`, `episodes`,
+      `visualBible` (since R-15) and `media`.
 - [ ] Analytics: since M9, refusals that started nothing (per-user limits,
       generator unavailable, stale page, missing target, a change already
       running, the episode version limit) record no `analyzer_started` /
@@ -1161,7 +1185,10 @@ select * from ops_media_job_costs where created_at > now() - interval '1 day' or
     from story_versions where created_at > now() - interval '7 days'
   union all
   select 'episodes', count(input_tokens), sum(input_tokens), sum(output_tokens)
-    from episode_versions where created_at > now() - interval '7 days';
+    from episode_versions where created_at > now() - interval '7 days'
+  union all
+  select 'visual_bible', count(input_tokens), sum(input_tokens), sum(output_tokens)
+    from visual_bible_runs where created_at > now() - interval '7 days';
   ```
 
 ## 10. Rollback and recovery
@@ -1176,8 +1203,8 @@ Code:
 
 Kill switches (each needs a redeploy):
 
-- [ ] **AI:** unset `ANTHROPIC_API_KEY`. The tools show as unavailable and
-      nothing more is charged. Runs cut off mid-flight become eligible for
+- [ ] **AI:** unset `ANTHROPIC_API_KEY`. The tools (the story page's AI look
+      drafts included) show as unavailable and nothing more is charged. Runs cut off mid-flight become eligible for
       settlement after 6 minutes and are failed and refunded by the next
       maintenance run (every 15 minutes, or daily on a Vercel plan that only
       allows daily crons) or the user's next visit — until then
@@ -1195,7 +1222,8 @@ Kill switches (each needs a redeploy):
       is back on. Meanwhile the story and episode pages show nothing about
       media; the project page's **Media** tab still lists each owner's media
       read-only (decision D-20) and lets them cancel their queued, never-sent
-      jobs (refunded at once). The maintenance sweep still retries pending media refunds,
+      jobs (refunded at once). AI look drafts are refused too (they follow the
+      media gate). The maintenance sweep still retries pending media refunds,
       settles abandoned claims and removes the Storage files of deleted
       assets (deleted accounts included). To stop spend at the provider
       itself, also revoke or cap the provider key in its console.
@@ -1274,6 +1302,8 @@ Database:
 | `20261011173042_media_job_completed` | Renames the job success status `succeeded` → `completed` (review item R-1): drops and re-adds the three `media_jobs` CHECKs that spell it (`media_jobs_status_check`, `media_jobs_succeeded_no_error` → `media_jobs_completed_no_error`, `media_jobs_output_on_success`); replaces `media_jobs_guard()` (`create or replace`); drops and re-creates `ops_media_costs_daily` with its `succeeded` column renamed `completed` (same position, `security_invoker`, comment and grants); renames existing rows `succeeded` → `completed`, with the `media_jobs_guard` and `media_jobs_set_updated_at` triggers disabled for that one UPDATE only (the rows keep `updated_at` and every other column) | No: every `succeeded` row meets the new checks (a row the UPDATE missed would fail the migration instead of staying behind). It holds an ACCESS EXCLUSIVE lock on `media_jobs` until the migration's transaction ends: media reads and writes wait meanwhile (short on small tables). **Not compatible in either direction:** code from before it writes `succeeded`, which the new guard and checks refuse (P0001, hint `media_job_transition`) — every finishing job would fail its save (`SAVE_FAILED`) and be refunded after the provider had already charged — and code after it writes `completed`, which the old checks refuse. Deploy it together with the code that writes `completed`: if media is on, turn it off (`MEDIA_ENABLED=false`, §10) for the push and the deploy so no job finishes in between, then back on. Never roll the app back to code from before it. SQL that reads `ops_media_costs_daily.succeeded` must read `completed`. |
 | `20261011174719_media_story_in_flight` | New BEFORE INSERT trigger `media_jobs_story_in_flight` (and its function, not callable through the API): a claim is refused (P0001, hint `media_story_in_flight`) when its story already has 2 jobs in progress; replays of a request id skip the count | No (no table, column or row changes; existing jobs are untouched — it only counts them for new claims). Code from before it answers such a refusal as `START_FAILED` (nothing claimed or charged); the code with it says `STORY_BUSY`. |
 | `20261011182658_media_story_in_flight_replay` | Replaces `media_jobs_story_in_flight()` (`create or replace`: same trigger, limit and refusal): the replay check locks the job it finds (`FOR KEY SHARE`), so a request id reused on a full story while the claim that had it is being deleted is counted (and refused) instead of slipping in uncounted | No (function body only; no table, column or row changes). A replay of a live claim now holds off that claim's delete until the replay's statement ends; the worker's status and lease updates never wait for it. Code from before or after it is unaffected. |
+| `20261012030306_profile_locale` | Adds `profiles.locale` (nullable, `en` or `zh-CN`; the interface language a user chose, R-14) and a column-level UPDATE grant to `authenticated` (the owner's row only, through RLS) | No (nullable, no default, no backfill). Code from before it ignores the column; the i18n code reads and writes it, so apply it first. |
+| `20261013183208_visual_bible_runs` | New `visual_bible_runs` table (the AI look drafts' runs, R-15 Phase 1: read-own RLS on granted columns, `service_role` grants, the anonymous-session guard, a lifecycle guard trigger, one processing run per story); drops and re-creates `ops_unsettled_users()` (same arguments, grants and other tools' behaviour, plus a `visual_bible` column); replaces `ops_unsettled_runs` and `ops_ai_failures_daily` (`create or replace`, same columns and grants) with the tool `visual_bible` | No (a new table; no existing table, column or row changes). A maintenance run during the migration waits or fails its lookup once (`ops.unsettled_lookup_failed`). Code from before it reads the extra column harmlessly; the visual-bible code needs the table, so apply it first. |
 
 None of them should fail on a database built from the earlier migrations; they
 would only fail if objects with the same names had been created by hand. Run
@@ -1336,6 +1366,14 @@ Decisions:
       use), Supabase paid plan for production, a second Supabase project for
       staging.
 - [ ] Production domain (apex or `www`) and staging domain.
+- [ ] Chinese brand name (review item R-14, reviewer G-2): the Chinese public
+      pages (`/zh`) and the app in Chinese show the placeholder `[品牌名]`
+      (`getBrand("zh-CN")`, `lib/config/brand.ts`) in titles, headings and
+      copy. Don't ship `/zh` publicly until the name is decided; then replace
+      the placeholder and revisit the Chinese social image (it reuses the
+      English one). Also before shipping Chinese: the PO reads the Chinese
+      copy marked `// PO-REVIEW` in `lib/i18n/messages/zh-CN` (billing,
+      refund and "not charged" sentences among them).
 - [ ] Production SMTP provider and sender address.
 - [ ] Backups/PITR level, acceptable data loss and downtime, a restore drill.
 - [ ] Pricing vs worst-case AI cost (§4), the 100 free signup credits (direct
@@ -1413,6 +1451,13 @@ Decisions:
 - [ ] Media with Kling (§4.2): the paid spike, the result hosts, who is a
       video tester, and the provisional P1.3 defaults (decision record §4
       items 15–17).
+- [ ] Visual bible looks (review item R-15 Phase 1, decision record D-22 and
+      §4 item 23): the provisional prices (`VISUAL_BIBLE_CREDIT_COSTS`: 10 to
+      draft every character's look, 3 to redraft one, 10 for Phase 2's
+      location extraction), the content rule for looks (minors get no look;
+      a run that drafts none is refunded as `REFUSED`) and the proposed
+      Chinese terms (`docs/i18n-glossary.md`; the copy is marked
+      `// PO-REVIEW`).
 
 Accepted limitations (recorded in the M9 completion pass; revisit before
 launch):

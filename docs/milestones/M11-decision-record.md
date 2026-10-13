@@ -17,7 +17,9 @@ every image retry), D-11 (an answer without an image is a refusal), D-12,
 D-18 (the regeneration limit counts kept files; the cutoff margin), D-19,
 and new D-21 (the content rule in the media prompts); amended by review
 items R-3 and R-7 (2026-10-11): D-5 and D-6 (at most 2 jobs in progress per
-story, counted by the database at the claim; the media quota fails closed).
+story, counted by the database at the claim; the media quota fails closed);
+amended by review item R-15 Phase 1 (2026-10-13; prices and the content rule
+**provisional**): new D-22 (visual bible looks).
 Scope: `docs/milestones/M11-media-phase-1.md`.
 Every provider fact below is **unverified until confirmed by documentation or a
 controlled test** (safeguard 2); the facts tables record the source, the date it
@@ -703,6 +705,89 @@ and Kling fact is documented only, until the separately approved paid tests
   SynthID is in every Gemini image), age or consent guidance on the profile
   form, or a check for real people's names — all part of the PO decision.
 
+### D-22 Visual bible looks (review item R-15 Phase 1, 2026-10-13; plan approved by the PO, prices and content rule provisional)
+- **What:** two paid text operations on the story page's "Character
+  references" section (Anthropic through `AIProvider`, not a media
+  provider): draft a look for every character of the current story bible
+  (`draftCastLooks`, run kind `cast_looks`) and redraft one character with
+  an optional direction of up to 500 characters (`redraftCharacterLook`,
+  `character_look`). A look is the profile's three fields (D-13), bounded
+  alike (600 / 400 / 400): appearance (an adult age range, face, hair,
+  build, distinctive features), a default wardrobe fitting the setting and
+  the character, and consistent traits (signature items, colors,
+  accessories). The input is the whole current bible (overview, world,
+  season arc, and every field of each character — any of them may state a
+  character's age, which the minors rule needs; "no plot" is a rule for the
+  answer), a bounded digest of
+  the episode scripts (each outlined episode's current generated version —
+  an edit reads its generated ancestor, `lib/episodes/ancestor.ts`, the rule
+  shots use; the versions read are pinned with the run) and the looks
+  already saved, as material to refine: never contradicted unless the
+  direction asks.
+- **Drafts are suggestions, no second source of truth (D-8):** a draft lives
+  only in its run's result (`visual_bible_runs.result`, validated again on
+  read) and appears on its character's card; "Use suggestion" / "Use all"
+  fill only the profile form, and the user's Save — `saveCharacterProfile`'s
+  `profile_revision` compare-and-swap (D-13) — is the only write. No run
+  writes `media_characters`. Identity stays in the bible: drafts are keyed
+  by the bible name's key, and the model answers by a server-assigned
+  number, never writing a name.
+- **Gate:** the server refuses both operations exactly when the story page
+  hides the media section — `getMediaService().getAvailability()` not
+  available → `NO_MEDIA_ACCESS` (reason `no_access`) or `MEDIA_UNAVAILABLE`
+  (any other), so `media_access` keeps its one reader (D-12) — after a
+  replay of the request id is answered (replays are never refused). The
+  page renders nothing new without media or on an earlier story version.
+- **Paid-run rules:** the text tools' shared blocks and their quota (the
+  fail-open limiter; its in-flight count includes visual-bible runs), not
+  the media quota (D-6); the story version the page showed (`STORY_CHANGED`
+  before claiming and again right after the claim); one visual-bible run per
+  story at a time, all kinds (a partial unique index →
+  `GENERATION_IN_PROGRESS`); the charge `visual_bible:{run id}` before
+  generating; any failure refunded once (`createSettlement`); interrupted
+  runs settled after 6 minutes by the user's next run or the maintenance
+  sweep (`ops_unsettled_users.visual_bible`).
+- **Content rule (D-21 adapted to text; provisional until the PO decides
+  the content policy, §4 item 20):** every person a fictional adult, clearly
+  18 or older, with an adult age range; never a child or teenager — a
+  character the story makes a minor gets no look and is listed as skipped
+  (never redrawn as an adult); never a real person, celebrity or public
+  figure, no "looks like …" / "长得像…"; nothing sexualized, no nudity,
+  bodies only as far as a costume designer needs (build, height
+  impression); written in the story's language, names never translated
+  (`lib/ai/prompts/visual-bible.ts`, pinned by
+  `tests/visual-bible-prompts.test.ts`). A run whose answer drafts no look
+  at all (everyone skipped, or the model declined) is settled failed
+  `REFUSED` — refunded and counted toward the failure budget, so nobody pays
+  for nothing; a partial skip is charged normally.
+- **Prices (provisional; the PO set 10 / 3 / 10 for the plan, 2026-10-13,
+  instead of the proposed 5 / 2 / 5 — reviewer V-1):**
+  `VISUAL_BIBLE_CREDIT_COSTS` in `lib/config/credits.ts` — 10 credits to
+  draft the cast's looks, 3 to redraft one character, 10 for Phase 2's
+  location extraction (a location's reference image is a media job,
+  `MEDIA_CREDIT_COSTS.IMAGE`). Kept out of `CREDIT_COSTS` (the public pages)
+  and `MEDIA_CREDIT_COSTS` (one media job = one provider task). Worst case
+  at the output caps: 32,000 output tokens over two attempts for the cast
+  ($0.32), 12,000 for a redraft ($0.12) — checklist §4.
+- **Provider schema (R-13):** both operations send one compact schema
+  (`castLooksSchema`: looks and `skipped`, both by number), compile-checked
+  with `max_tokens: 1` on every model in `SUPPORTED_MODELS` (2026-10-13, all
+  accepted) and pinned in `tests/ai-provider-schemas.test.ts`.
+- **Outfits later (reviewer V-3):** `wardrobe` is the character's
+  **default** wardrobe. Short dramas change costumes often; per-episode or
+  per-scene outfits may come later, and nothing built in Phase 1 assumes one
+  outfit forever (no outfit tables yet).
+- **Known limitations of Phase 1:** a replayed request whose run completed
+  reports "drafted" even if that run skipped someone; the server doesn't
+  refuse a redraft of a character the latest whole-cast draft skipped (only
+  the page hides the button, and only for a skip read on the current story
+  version: such a redraft is drafted, or settled `REFUSED` and refunded); a
+  story generation started in the same tab
+  disables the draft buttons only once the page refreshes (a draft from the
+  changed story is then refused `STORY_CHANGED`, uncharged).
+- Locations (their extraction, reference images and use in keyframes) are
+  Phases 2–4 of R-15, each with its own migration and review.
+
 ## 3. Provider facts (read 2026-10-10)
 
 Status: **documented** = stated on the official page; **not documented** = the
@@ -874,6 +959,13 @@ signature's documented test vector was recomputed locally (no call to Kling).
     user's approved keyframe (fetched by Kling through a 1-hour signed URL),
     logs prompts and responses for 30 days (ToS §5.5, wording to re-read)
     and keeps results on its servers for 30 days.
+23. **Visual bible looks (D-22; R-15 Phase 1, awaiting the PO's review):**
+    confirm or change the provisional prices (`VISUAL_BIBLE_CREDIT_COSTS`
+    10 / 3 / 10) once real output and token use are measured; the content
+    rule for looks (minors skipped, the run refunded when nothing is
+    drafted) as part of item 20; the proposed Chinese terms (造型, AI 建议,
+    采用 — `docs/i18n-glossary.md`) and the Chinese copy marked
+    `// PO-REVIEW`; the Phase 1 limitations listed in D-22.
 
 Still open after P1.4 (summary): retention days (item 4); the 18+ position
 (10); the region restriction (11); Kling's written commercial terms (2, 14);
@@ -881,4 +973,5 @@ the paid acceptance test and its staging project (7, 15, 18); the
 provisional credit prices and caps (1) and the P1.2–P1.4 defaults (13, 16,
 19); the default clip audio mode (3); Vercel Pro and Supabase Pro (8); the
 content policy (20); the public copy (21); the processors in the privacy
-policy (22, with Google's in the checklist §4.1).
+policy (22, with Google's in the checklist §4.1). Added by R-15 Phase 1: the
+visual bible's prices, content rule and terms (23).

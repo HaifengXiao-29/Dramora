@@ -23,8 +23,8 @@ type Entry = keyof AppI18n["m"]["credits"]["history"]["entries"];
 /**
  * The descriptions the services store (data, never shown translated in
  * English), with the type they are written with: lib/analyzer/service.ts,
- * lib/stories/service.ts, lib/episodes/service.ts, lib/media/service.ts and
- * lib/media/settlement.ts, the welcome grant in
+ * lib/stories/service.ts, lib/episodes/service.ts, lib/visual-bible/service.ts,
+ * lib/media/service.ts and lib/media/settlement.ts, the welcome grant in
  * supabase/migrations/20261003120000_credits.sql. Keep in step with them
  * (tests/i18n-ledger-labels.test.ts checks each one is still written there).
  */
@@ -41,10 +41,13 @@ export const STORED_DESCRIPTIONS: Readonly<Record<string, readonly [CreditTransa
   "Character reference image": ["generation", "characterReference"],
   "Shot keyframe image": ["generation", "keyframe"],
   "Video clip": ["generation", "videoClip"],
+  "Cast looks draft": ["generation", "castLooks"],
+  "Character look redraft": ["generation", "characterLook"],
   "Refund: drama analysis did not complete": ["refund", "analysisRefund"],
   "Refund: story generation did not complete": ["refund", "storyRefund"],
   "Refund: episode script did not complete": ["refund", "episodeRefund"],
   "Refund: media generation failed": ["refund", "mediaRefund"],
+  "Refund: visual bible draft did not complete": ["refund", "lookRefund"],
 };
 
 /** Plan grants (lib/billing/credit-policy.ts), with the plan's English name (lib/config/plans.ts). */

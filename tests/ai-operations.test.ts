@@ -7,6 +7,7 @@ import { MIN_RETRY_MS } from "@/lib/ai/paid-operation";
 import { ANALYSIS_STALE_AFTER_MS } from "@/lib/config/analyzer";
 import { EPISODE_GENERATION_STALE_AFTER_MS } from "@/lib/config/episodes";
 import { STORY_GENERATION_STALE_AFTER_MS } from "@/lib/config/stories";
+import { VISUAL_BIBLE_STALE_AFTER_MS } from "@/lib/config/visual-bible";
 
 /**
  * The time budget of every paid AI operation (lib/ai/operations.ts) against
@@ -17,8 +18,16 @@ const ROUTES: Record<string, { operations: AIOperationName[]; staleAfterMs: numb
   "app/(app)/dashboard/analyzer/page.tsx": { operations: ["analyzeDrama"], staleAfterMs: ANALYSIS_STALE_AFTER_MS },
   "app/(app)/dashboard/stories/new/page.tsx": { operations: ["generateStoryBible"], staleAfterMs: STORY_GENERATION_STALE_AFTER_MS },
   "app/(app)/dashboard/stories/[id]/page.tsx": {
-    operations: ["generateStoryBible", "generateEpisodeOutline", "regenerateStoryCharacter", "regenerateOutlineEpisode"],
-    staleAfterMs: STORY_GENERATION_STALE_AFTER_MS,
+    operations: [
+      "generateStoryBible",
+      "generateEpisodeOutline",
+      "regenerateStoryCharacter",
+      "regenerateOutlineEpisode",
+      // The visual bible's looks (R-15): settled as interrupted after their own threshold.
+      "draftCastLooks",
+      "redraftCharacterLook",
+    ],
+    staleAfterMs: Math.min(STORY_GENERATION_STALE_AFTER_MS, VISUAL_BIBLE_STALE_AFTER_MS),
   },
   "app/(app)/dashboard/stories/[id]/episodes/[number]/page.tsx": {
     operations: ["generateEpisodeScript", "regenerateEpisodeScene", "regenerateEpisodeDialogue"],
@@ -26,12 +35,19 @@ const ROUTES: Record<string, { operations: AIOperationName[]; staleAfterMs: numb
   },
 };
 
-const LARGE: AIOperationName[] = ["analyzeDrama", "generateStoryBible", "generateEpisodeOutline", "generateEpisodeScript"];
+const LARGE: AIOperationName[] = [
+  "analyzeDrama",
+  "generateStoryBible",
+  "generateEpisodeOutline",
+  "generateEpisodeScript",
+  "draftCastLooks",
+];
 const SMALL: AIOperationName[] = [
   "regenerateStoryCharacter",
   "regenerateOutlineEpisode",
   "regenerateEpisodeScene",
   "regenerateEpisodeDialogue",
+  "redraftCharacterLook",
 ];
 
 describe("AI operation time budgets", () => {

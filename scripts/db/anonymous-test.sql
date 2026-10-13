@@ -76,6 +76,16 @@ values ('a7000000-0000-4000-8000-0000000fa001', 'a7a7a7a7-0000-4000-8000-0000000
         'a7000000-0000-4000-8000-0000000005a1', 'keyframe', 'a7000000-0000-4000-8000-0000000d0a01',
         'a7000000-0000-4000-8000-0000000b0a01', 'media', 'ann/keyframe.png', 'image/png', 10, 768, 1376,
         repeat('a', 64));
+-- A visual bible run (20261013183208_visual_bible_runs.sql) on that story's
+-- completed version: a drafted look.
+insert into public.visual_bible_runs
+  (id, user_id, story_id, request_id, kind, story_version_id, credits_charged, provider, model, prompt_version,
+   schema_version)
+values ('a7000000-0000-4000-8000-0000000b1b01', 'a7a7a7a7-0000-4000-8000-000000000001',
+        'a7000000-0000-4000-8000-0000000005a1', gen_random_uuid(), 'cast_looks', 'a7000000-0000-4000-8000-0000000051a1',
+        10, 'fake', 'm', 'v1', 'v1');
+update public.visual_bible_runs set status = 'completed', result = '{"characters": [], "skipped": []}'
+ where id = 'a7000000-0000-4000-8000-0000000b1b01';
 reset role;
 
 -- Ann's row count per user table, as the superuser sees them.
@@ -91,7 +101,8 @@ begin
   foreach t in array array[
     'profiles', 'projects', 'credit_balances', 'credit_transactions', 'subscriptions',
     'drama_analyses', 'stories', 'story_versions', 'episodes', 'episode_versions',
-    'media_characters', 'media_shots', 'media_shot_characters', 'media_jobs', 'media_assets'
+    'media_characters', 'media_shots', 'media_shot_characters', 'media_jobs', 'media_assets',
+    'visual_bible_runs'
   ] loop
     execute format('select count(*) from public.%I where %I = $1', t,
                    case when t = 'profiles' then 'id' else 'user_id' end)
@@ -114,7 +125,7 @@ begin
   assert (select current_version_id from public.episodes where id = 'a7000000-0000-4000-8000-0000000e0a01')
          = 'a7000000-0000-4000-8000-0000000e5a01', 'fixture: the completed episode version is current';
   perform set_config('test.counts', counts::text, true);
-  raise notice 'PASS fixtures: Ann has a row in each of the 15 user tables';
+  raise notice 'PASS fixtures: Ann has a row in each of the 16 user tables';
 end $$;
 
 -- The guard is a RESTRICTIVE policy for all commands on each of those tables.
@@ -122,9 +133,9 @@ do $$
 begin
   assert (select count(*) from pg_policies
            where schemaname = 'public' and policyname = 'Anonymous sessions have no access'
-             and permissive = 'RESTRICTIVE' and cmd = 'ALL' and roles = '{authenticated}') = 15,
+             and permissive = 'RESTRICTIVE' and cmd = 'ALL' and roles = '{authenticated}') = 16,
     'one restrictive FOR ALL guard per user table';
-  raise notice 'PASS the anonymous guard is a restrictive FOR ALL policy on all 15 user tables';
+  raise notice 'PASS the anonymous guard is a restrictive FOR ALL policy on all 16 user tables';
 end $$;
 
 

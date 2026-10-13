@@ -97,6 +97,23 @@ the same everywhere; the dictionaries mark the doubtful ones `// PO-REVIEW`.
 | Breadcrumb (screen reader) | 页面路径 | proposed | |
 | Coming soon | 即将推出 | proposed | |
 
+## Terms introduced with the visual bible (R-15, proposed — PO review)
+
+Phase 1 (character looks drafted with AI on the story page). The dictionary
+marks them `// PO-REVIEW` (lib/i18n/messages/zh-CN/app/media.ts, `looks`).
+
+| English | 简体中文 | Status | Notes |
+|---|---|---|---|
+| look (a character's appearance, wardrobe and traits) | 造型 | proposed | |
+| draft looks (with AI) | AI 起草造型 | proposed | One character: AI 起草造型; again: AI 重新起草. |
+| AI suggestion | AI 建议 | proposed | Not 草稿 (a story's draft state). |
+| use (a suggestion) | 采用 | proposed | Distinct from 选定 (approve) and 选用 (select a take). "Use all" → 全部采用; "Replace with suggestion" → 用建议替换. |
+| default wardrobe | 默认服装 | proposed | The profile field stays 服装. |
+| consistent traits | 固定特征 | proposed | Already the profile field's label (Phase 2). |
+
+Later phases add location terms (场景 for a location, 地点 for the script's
+location field, 场 / 场次 for a scene — plan decision 13).
+
 Writing rules the app adds:
 
 - **Names inside Chinese sentences** are quoted with 「」 (重新生成「Mara」？),

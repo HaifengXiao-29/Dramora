@@ -28,7 +28,7 @@ const SUMMARY: MaintenanceSummary = {
   settlement: {
     usersFound: 1,
     users: 1,
-    runsFound: { analyses: 1, stories: 0, episodes: 0, media: 0 },
+    runsFound: { analyses: 1, stories: 0, episodes: 0, visualBible: 0, media: 0 },
     failedCalls: 0,
     batches: 1,
     stoppedEarly: false,
@@ -157,7 +157,7 @@ describe("GET /api/cron/maintenance", () => {
   it("returns 500 when settling stalled (every refund failing), and 200 with users merely left over", async () => {
     const actual = await vi.importActual<typeof import("@/lib/ops/maintenance")>("@/lib/ops/maintenance");
     const oldestAt = new Date(Date.now() - 60 * 60_000).toISOString();
-    const stuck = { userId: "00000000-0000-4000-8000-000000000001", analyses: 1, stories: 0, episodes: 0, media: 0, oldestAt };
+    const stuck = { userId: "00000000-0000-4000-8000-000000000001", analyses: 1, stories: 0, episodes: 0, visualBible: 0, media: 0, oldestAt };
     const fixed = { ...stuck, userId: "00000000-0000-4000-8000-000000000002" };
     function depsFor(users: (typeof stuck)[], settles: (userId: string) => boolean): MaintenanceDeps {
       let unsettled = [...users];
@@ -170,6 +170,7 @@ describe("GET /api/cron/maintenance", () => {
           },
           stories: async () => undefined,
           episodes: async () => undefined,
+          visual_bible: async () => undefined,
           media: async () => undefined,
         },
         pruneRateLimits: async () => 0,
@@ -198,7 +199,13 @@ describe("GET /api/cron/maintenance", () => {
     const actual = await vi.importActual<typeof import("@/lib/ops/maintenance")>("@/lib/ops/maintenance");
     const deps = (retention: MaintenanceSummary["mediaRetention"]): MaintenanceDeps => ({
       findUnsettledUsers: async () => [],
-      settle: { analyzer: async () => undefined, stories: async () => undefined, episodes: async () => undefined, media: async () => undefined },
+      settle: {
+        analyzer: async () => undefined,
+        stories: async () => undefined,
+        episodes: async () => undefined,
+        visual_bible: async () => undefined,
+        media: async () => undefined,
+      },
       pruneRateLimits: async () => 0,
       applyMediaRetention: async () => retention,
       drainMediaTombstones: async () => ({ removed: 0, failed: false }),

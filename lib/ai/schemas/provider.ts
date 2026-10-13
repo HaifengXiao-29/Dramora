@@ -9,6 +9,7 @@ import {
   episodeRegenerationSchema,
   storyBibleSchema,
 } from "@/lib/ai/schemas/story";
+import { castLooksSchema } from "@/lib/ai/schemas/visual-bible";
 
 /**
  * The output schema each paid AI operation sends the provider (the adapter
@@ -17,11 +18,12 @@ import {
  * (review item R-13), so this may be simpler than the schema that validates
  * the answer: the services always validate with the full schemas.
  *
- * Every entry was checked against the real API with a max_tokens: 1 compile
- * check on each of SUPPORTED_MODELS (lib/ai/config.ts; 2026-10-11), and
- * tests/ai-provider-schemas.test.ts pins the JSON each one sends: changing
- * any of them (or the zod or SDK version that renders them), or adding a
- * model, means checking them again before updating the pin.
+ * Every entry is checked against the real API with a max_tokens: 1 compile
+ * check on each of SUPPORTED_MODELS (lib/ai/config.ts) before
+ * tests/ai-provider-schemas.test.ts pins the JSON it sends (the first eight
+ * on 2026-10-11, the visual bible's looks operations, R-15, on 2026-10-13):
+ * changing any of them (or the zod or SDK version that renders them), or
+ * adding a model, means checking them again before updating the pin.
  */
 export const PROVIDER_SCHEMAS = {
   // Its retention lists as text (one item per line): the full schema didn't compile.
@@ -33,4 +35,7 @@ export const PROVIDER_SCHEMAS = {
   generateEpisodeScript: episodeScriptSchema,
   regenerateEpisodeScene: sceneRegenerationSchema,
   regenerateEpisodeDialogue: dialogueRegenerationSchema,
+  // The visual bible's looks (R-15): one answer contract, keyed by the character's number in <cast>.
+  draftCastLooks: castLooksSchema,
+  redraftCharacterLook: castLooksSchema,
 } as const satisfies Record<AIOperationName, z.ZodType>;

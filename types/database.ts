@@ -515,6 +515,31 @@ isOneToOne: false
                   Relationships: [
                     
                   ]
+                },"visual_bible_runs": {
+                  Row: {
+                    "completed_at": string | null,"created_at": string,"credits_charged": number,"credits_refunded": boolean,"direction": string | null,"episode_versions": NonNullable<Json>,"error_code": string | null,"id": string,"input_tokens": number | null,"kind": string,"latency_ms": number | null,"model": string | null,"output_tokens": number | null,"prompt_version": string,"provider": string | null,"request_id": string,"result": Json | null,"schema_version": string,"status": string,"story_id": string,"story_version_id": string,"target_name_key": string | null,"updated_at": string,"user_id": string
+                  }
+                  Insert: {
+                    "completed_at"?: string | null,"created_at"?: string,"credits_charged"?: number,"credits_refunded"?: boolean,"direction"?: string | null,"episode_versions"?: NonNullable<Json>,"error_code"?: string | null,"id"?: string,"input_tokens"?: number | null,"kind": string,"latency_ms"?: number | null,"model"?: string | null,"output_tokens"?: number | null,"prompt_version": string,"provider"?: string | null,"request_id": string,"result"?: Json | null,"schema_version": string,"status"?: string,"story_id": string,"story_version_id": string,"target_name_key"?: string | null,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "completed_at"?: string | null,"created_at"?: string,"credits_charged"?: number,"credits_refunded"?: boolean,"direction"?: string | null,"episode_versions"?: NonNullable<Json>,"error_code"?: string | null,"id"?: string,"input_tokens"?: number | null,"kind"?: string,"latency_ms"?: number | null,"model"?: string | null,"output_tokens"?: number | null,"prompt_version"?: string,"provider"?: string | null,"request_id"?: string,"result"?: Json | null,"schema_version"?: string,"status"?: string,"story_id"?: string,"story_version_id"?: string,"target_name_key"?: string | null,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "visual_bible_runs_story_owner_fk"
+      columns: ["story_id","user_id"]
+isOneToOne: false
+      referencedRelation: "stories"
+      referencedColumns: ["id","user_id"]
+    },{
+      foreignKeyName: "visual_bible_runs_story_version_fk"
+      columns: ["story_version_id","story_id"]
+isOneToOne: false
+      referencedRelation: "story_versions"
+      referencedColumns: ["id","story_id"]
+    }
+                  ]
                 }
           }
           Views: {
@@ -672,7 +697,7 @@ isOneToOne: false
                            },
 "ops_unsettled_users":
 { Args: { "p_after_oldest"?: string,"p_after_user"?: string,"p_limit"?: number,"p_stale_before": string }; Returns: {
-              "analyses": number,"episodes": number,"media": number,"oldest_at": string,"stories": number,"user_id": string
+              "analyses": number,"episodes": number,"media": number,"oldest_at": string,"stories": number,"user_id": string,"visual_bible": number
             }[]
                            },
 "prune_rate_limits":

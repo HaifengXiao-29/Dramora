@@ -45,6 +45,8 @@ const COPY_FILES = [
   "components/media/labels.ts",
   "components/media/shot-labels.ts",
   "components/media/project-media-labels.ts",
+  // R-15: the visual bible's looks.
+  "components/media/look-labels.ts",
   "components/dashboard/credit-costs.ts",
   "components/projects/delete-copy.ts",
   "lib/onboarding.ts",

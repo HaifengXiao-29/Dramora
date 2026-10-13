@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => ({
   failedGenerationProps: [] as Record<string, unknown>[],
   getAvailability: vi.fn(),
   settleMedia: vi.fn(),
+  settleLooks: vi.fn(),
   getMediaService: vi.fn(),
   listStoryCharacterMedia: vi.fn(),
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -70,6 +71,7 @@ vi.mock("@/lib/stories/actions", () => ({
 }));
 vi.mock("@/lib/stories/service", () => ({ getStoryService: () => ({ settleUnfinished: mocks.settleUnfinished }) }));
 vi.mock("@/lib/media/service", () => ({ getMediaService: mocks.getMediaService }));
+vi.mock("@/lib/visual-bible/service", () => ({ getVisualBibleService: () => ({ settleUnfinished: mocks.settleLooks }) }));
 vi.mock("@/lib/db/media", () => ({ listStoryCharacterMedia: mocks.listStoryCharacterMedia }));
 vi.mock("@/lib/media/actions", () => ({
   saveCharacterProfileAction: vi.fn(),
@@ -223,6 +225,7 @@ beforeEach(() => {
   mocks.getAvailability.mockResolvedValue({ available: false, reason: "no_access" });
   mocks.settleMedia.mockResolvedValue(undefined);
   mocks.getMediaService.mockImplementation(() => ({ getAvailability: mocks.getAvailability, settleUnfinished: mocks.settleMedia }));
+  mocks.settleLooks.mockResolvedValue(undefined);
   mocks.listStoryCharacterMedia.mockResolvedValue([]);
   seed();
 });
@@ -611,6 +614,20 @@ describe("story page: character references (invite-only media)", () => {
     mocks.settleMedia.mockRejectedValue(new Error("db down"));
     expect(await renderStory()).toContain(SECTION);
     expect(mocks.logger.error).toHaveBeenCalledWith("media.detail_settle_failed", expect.objectContaining({ userId: USER_ID }));
+  });
+
+  it("settles interrupted look drafts (R-15) only when media is available, and still renders when that fails", async () => {
+    // An interrupted draft then reads as failed and refunded, instead of vanishing from the section.
+    mocks.getAvailability.mockResolvedValue({ available: true, imageProvider: "gemini" });
+    mocks.settleLooks.mockRejectedValue(new Error("db down"));
+    expect(await renderStory()).toContain(SECTION);
+    expect(mocks.settleLooks).toHaveBeenCalledWith(USER_ID);
+    expect(mocks.logger.error).toHaveBeenCalledWith("visual_bible.detail_settle_failed", expect.objectContaining({ userId: USER_ID }));
+
+    mocks.settleLooks.mockClear();
+    mocks.getAvailability.mockResolvedValue({ available: false, reason: "no_access" });
+    expect(await renderStory()).not.toContain(SECTION);
+    expect(mocks.settleLooks).not.toHaveBeenCalled();
   });
 
   it("says so when the profiles can't be read", async () => {

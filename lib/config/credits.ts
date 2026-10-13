@@ -1,5 +1,6 @@
 import { VIDEO_DURATIONS, type MediaJobKind, type VideoAudioMode } from "@/lib/config/media";
 import type { PlanId } from "@/lib/config/plans";
+import type { VisualBibleRunKind } from "@/lib/visual-bible/types";
 
 /**
  * Credit configuration — the single place to change credit amounts. Business
@@ -85,6 +86,38 @@ export function mediaJobCost(job: { kind: MediaJobKind; durationSeconds?: number
     }
     default:
       throw new RangeError("mediaJobCost: unknown media job kind");
+  }
+}
+
+/**
+ * Visual bible costs (review item R-15; PROVISIONAL until the Product Owner
+ * confirms them — the PO set 10 / 3 / 10 for the plan, 2026-10-13). Text
+ * operations (Anthropic) on the story page, behind the media gate: kept apart
+ * from CREDIT_COSTS so public pages and their tests don't change, and from
+ * MEDIA_CREDIT_COSTS, which prices media jobs (one job = one provider task).
+ * A location's reference image is a media job (MEDIA_CREDIT_COSTS.IMAGE).
+ */
+export const VISUAL_BIBLE_CREDIT_COSTS = {
+  /** Looks (appearance, default wardrobe, consistent traits) drafted for every character of the story bible. */
+  DRAFT_CAST_LOOKS: 10,
+  /** One character's look redrafted, with an optional direction. */
+  REDRAFT_CHARACTER_LOOK: 3,
+  /** The story's locations extracted from its scripts (phase 2). */
+  EXTRACT_LOCATIONS: 10,
+} as const;
+
+/**
+ * Server-controlled cost of a visual-bible run (the UI shows the same number).
+ * Throws on a kind it doesn't know: a cost is never guessed.
+ */
+export function visualBibleOperationCost(kind: VisualBibleRunKind): number {
+  switch (kind) {
+    case "cast_looks":
+      return VISUAL_BIBLE_CREDIT_COSTS.DRAFT_CAST_LOOKS;
+    case "character_look":
+      return VISUAL_BIBLE_CREDIT_COSTS.REDRAFT_CHARACTER_LOOK;
+    default:
+      throw new RangeError("visualBibleOperationCost: unknown visual bible run kind");
   }
 }
 

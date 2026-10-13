@@ -310,6 +310,9 @@ describe.skipIf(!runnable)("RLS over the Data API: anonymous sessions (local Sup
         "story_versions",
         "episodes",
         "episode_versions",
+        // No row is seeded here (a run needs a completed story version); the SQL suites
+        // (scripts/db/visual-bible-test.sql, anonymous-test.sql) read a seeded one.
+        "visual_bible_runs",
         ...MEDIA_TABLES,
       ] as const) {
         // Only granted columns (internal ones are hidden from every user).

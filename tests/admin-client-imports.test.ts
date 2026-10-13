@@ -4,7 +4,7 @@ import { appSourceFiles, parseModule, parseSource, type SourceModule } from "@/t
 
 /**
  * The service-role client bypasses RLS, so only the modules AGENTS.md names
- * may create it (lib/supabase/admin.ts): the service-role modules, the three
+ * may create it (lib/supabase/admin.ts): the service-role modules, the four
  * AI services, lib/ai/quota.ts and the Stripe webhook route, which hand it to
  * the repositories. Everything else queries through lib/db/* with the user's
  * RLS client. A new importer must be agreed and added to AGENTS.md first.
@@ -31,10 +31,12 @@ const ALLOWED_IMPORTERS: (string | RegExp)[] = [
   "lib/media/repository.ts",
   "lib/media/service.ts",
   "lib/media/storage.ts",
-  // The three AI services and the shared quota create it and hand it to their repositories.
+  // The four AI services and the shared quota create it and hand it to their repositories.
   "lib/analyzer/service.ts",
   "lib/stories/service.ts",
   "lib/episodes/service.ts",
+  // The visual bible (R-15): its repository (lib/visual-bible/repository.ts) creates none and gets it from here.
+  "lib/visual-bible/service.ts",
   "lib/ai/quota.ts",
   // Verified by signature; no user session.
   "app/api/stripe/webhook/route.ts",
@@ -144,6 +146,7 @@ describe("the service-role (admin) client", () => {
         "lib/media/repository.ts",
         "lib/media/service.ts",
         "lib/media/storage.ts",
+        "lib/visual-bible/service.ts",
       ]),
     );
 

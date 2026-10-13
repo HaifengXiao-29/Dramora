@@ -124,6 +124,9 @@ vi.mock("@/lib/media/actions", () => ({
   selectTakeAction: vi.fn(),
   refreshMediaAction: vi.fn(),
 }));
+// R-15: the looks' paid actions (the section's provider calls them; new cases below).
+const looksActions = vi.hoisted(() => ({ draftCastLooksAction: vi.fn(), redraftCharacterLookAction: vi.fn() }));
+vi.mock("@/lib/visual-bible/actions", () => looksActions);
 
 import { AddShotForm, type AddShotFormProps } from "@/components/media/add-shot-form";
 import { CharacterReferenceCard, type CharacterReferenceCardProps } from "@/components/media/character-reference-card";
@@ -140,6 +143,12 @@ import * as shotLabels from "@/components/media/shot-labels";
 import { ShotsProcessing } from "@/components/media/shots-processing";
 import { SimulatedBanner } from "@/components/media/simulated-banner";
 import { VideoShots, type VideoShotsProps } from "@/components/media/video-shots";
+import * as lookLabels from "@/components/media/look-labels";
+import { LookRunProvider, useLookRun, type LookRunProviderProps } from "@/components/media/look-run";
+import { applySuggestion } from "@/components/media/profile-form";
+import type { AppI18n } from "@/lib/i18n/app";
+import { describeLookFailure } from "@/lib/visual-bible/errors";
+import type { FailedLookRun, LookDraft, StoryLookDrafts, VisualBibleActionResult } from "@/lib/visual-bible/types";
 import { CHARACTER_ROLES } from "@/lib/ai/schemas/story";
 import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { MEDIA_LIMITS } from "@/lib/config/media";
@@ -1526,6 +1535,312 @@ const TOAST_CASES: [string, () => Promise<unknown> | void][] = [
   ],
 ];
 
+// ---------------------------------------------------------------- R-15: the cast's drafted looks (new keys, captured with the feature)
+
+const LOOK_RUN = "00000000-0000-4000-8000-0000000007b1";
+const MARA_LOOK = {
+  appearance: "Early thirties, wind-burned cheeks, a dark braid.",
+  wardrobe: "A navy oilskin over a cable-knit sweater.",
+  consistentTraits: "A brass lighthouse key on a cord.",
+};
+const JONAH_LOOK = {
+  appearance: "Fifties, broad, a shaved head and a grey beard.",
+  wardrobe: "A dock worker's canvas jacket.",
+  consistentTraits: "A gold tooth.",
+};
+
+function lookDraftOf(name: string, look: LookDraft["look"], extra: Partial<LookDraft> = {}): LookDraft {
+  return {
+    nameKey: name.toLowerCase(),
+    name,
+    look: { ...look },
+    runId: LOOK_RUN,
+    kind: "cast_looks",
+    storyVersionId: VERSION,
+    completedAt: "2026-10-12T09:00:00.000Z",
+    fromCurrentStoryVersion: true,
+    ...extra,
+  };
+}
+
+function lookFailureOf(extra: Partial<FailedLookRun> = {}): FailedLookRun {
+  return {
+    runId: "00000000-0000-4000-8000-0000000007f1",
+    kind: "cast_looks",
+    targetNameKey: null,
+    errorCode: "TIMEOUT",
+    creditsCharged: 10,
+    refunded: true,
+    at: "2026-10-12T10:00:00.000Z",
+    ...extra,
+  };
+}
+
+const draftsOf = (extra: Partial<StoryLookDrafts> = {}): StoryLookDrafts => ({ drafts: {}, skipped: {}, processing: null, lastFailure: null, ...extra });
+const LOOK_COSTS = { cast: 10, character: 3 };
+
+/** The section as the story page renders it with looks (`i18n`: the page's language, which also words its reasons). */
+function looksSectionEl(
+  i18n: AppI18n,
+  drafts: StoryLookDrafts | null,
+  props: Partial<CharacterReferencesProps> = {},
+  blocked: ((i18n: AppI18n) => string) | null = null,
+): ReactElement {
+  return createElement(CharacterReferences, {
+    storyId: STORY,
+    characters: CAST,
+    media: [mara()],
+    imageProvider: "gemini",
+    balance: 100,
+    creditPath: UPGRADE,
+    i18n,
+    looks: { drafts, baseStoryVersionId: VERSION, costs: LOOK_COSTS, blockedReason: blocked ? blocked(i18n) : null },
+    ...props,
+  });
+}
+
+const providerProps = (extra: Partial<LookRunProviderProps> = {}): Omit<LookRunProviderProps, "children"> => ({
+  storyId: STORY,
+  baseStoryVersionId: VERSION,
+  balance: 100,
+  creditPath: UPGRADE,
+  costs: LOOK_COSTS,
+  blockedReason: null,
+  processing: false,
+  ...extra,
+});
+
+/** A card as the section renders it with looks: inside the section's provider. */
+function lookCardEl(media: CharacterMedia | null, look: lookLabels.CardLook, provider: Partial<LookRunProviderProps> = {}): ReactElement {
+  return createElement(LookRunProvider, providerProps(provider) as LookRunProviderProps, createElement(CharacterReferenceCard, {
+    storyId: STORY,
+    name: "Mara",
+    role: "protagonist",
+    media,
+    cost: 10,
+    balance: 100,
+    creditPath: UPGRADE,
+    look,
+  }));
+}
+
+const lookOf = (extra: Partial<lookLabels.CardLook> = {}): lookLabels.CardLook => ({ draft: lookDraftOf("Mara", MARA_LOOK), skipped: false, failure: null, ...extra });
+/** Mara's saved profile with the suggestion's text (revision 4). */
+const maraAsSuggested = () => mara({}, { ...MARA_LOOK });
+
+type LookCase = { name: string; element: (i18n: AppI18n) => ReactElement; hooks?: () => Partial<HookState> };
+
+const LOOK_CASES: LookCase[] = [
+  // The section.
+  { name: "looks-section-empty.html", element: (i18n) => looksSectionEl(i18n, draftsOf()) },
+  {
+    name: "looks-section-suggestions.html",
+    element: (i18n) =>
+      looksSectionEl(
+        i18n,
+        draftsOf({
+          drafts: { mara: lookDraftOf("Mara", MARA_LOOK) },
+          skipped: { jonah: { nameKey: "jonah", name: "Jonah", runId: LOOK_RUN, storyVersionId: VERSION, fromCurrentStoryVersion: true } },
+        }),
+      ),
+  },
+  {
+    name: "looks-section-processing-cast.html",
+    element: (i18n) => looksSectionEl(i18n, draftsOf({ processing: { runId: LOOK_RUN, kind: "cast_looks", targetNameKey: null, startedAt: "2026-10-13T11:59:00.000Z" } })),
+  },
+  {
+    name: "looks-section-processing-character.html",
+    element: (i18n) =>
+      looksSectionEl(i18n, draftsOf({ processing: { runId: LOOK_RUN, kind: "character_look", targetNameKey: "jonah", startedAt: "2026-10-13T11:59:00.000Z" } })),
+  },
+  {
+    // An image is generating too: the section's image notice refreshes the page; the drafting notice only says so.
+    name: "looks-section-processing-with-image-job.html",
+    element: (i18n) =>
+      looksSectionEl(i18n, draftsOf({ processing: { runId: LOOK_RUN, kind: "cast_looks", targetNameKey: null, startedAt: "2026-10-13T11:59:00.000Z" } }), {
+        media: [mara(), entry(JONAH, "Jonah", { latestJob: jobOf("running", { characterId: JONAH }), generationsUsed: 1 })],
+      }),
+  },
+  {
+    name: "looks-section-processing-exhausted.html",
+    element: (i18n) => looksSectionEl(i18n, draftsOf({ processing: { runId: LOOK_RUN, kind: "cast_looks", targetNameKey: null, startedAt: "2026-10-13T11:59:00.000Z" } })),
+    hooks: () => ({ exhausted: true }),
+  },
+  { name: "looks-section-cast-failed-refunded.html", element: (i18n) => looksSectionEl(i18n, draftsOf({ lastFailure: lookFailureOf() })) },
+  {
+    name: "looks-section-cast-failed-pending.html",
+    element: (i18n) => looksSectionEl(i18n, draftsOf({ lastFailure: lookFailureOf({ errorCode: "INTERRUPTED", refunded: false }) })),
+  },
+  {
+    name: "looks-section-cast-failed-not-charged.html",
+    element: (i18n) => looksSectionEl(i18n, draftsOf({ lastFailure: lookFailureOf({ errorCode: "CREDITS_FAILED", creditsCharged: 0 }) })),
+  },
+  {
+    // A redraft of a character the current bible no longer has: the section says so (there is no card for it).
+    name: "looks-section-redraft-failed-departed.html",
+    element: (i18n) =>
+      looksSectionEl(i18n, draftsOf({ lastFailure: lookFailureOf({ kind: "character_look", targetNameKey: "elder wynn", creditsCharged: 3, refunded: false }) })),
+  },
+  {
+    name: "looks-section-blocked.html",
+    element: (i18n) => looksSectionEl(i18n, draftsOf(), {}, (copy) => copy.m.media.looks.gate.aiUnavailable),
+  },
+  { name: "looks-section-low-balance.html", element: (i18n) => looksSectionEl(i18n, draftsOf(), { balance: 2, creditPath: { kind: "manage" } }) },
+  { name: "looks-section-balance-unknown.html", element: (i18n) => looksSectionEl(i18n, draftsOf(), { balance: null }) },
+  { name: "looks-section-unreadable.html", element: (i18n) => looksSectionEl(i18n, null) },
+
+  // A card with its look.
+  { name: "looks-card-no-profile.html", element: () => lookCardEl(null, lookOf()) },
+  { name: "looks-card-replace.html", element: () => lookCardEl(mara(), lookOf()) },
+  // The profile already says what the suggestion says: folded away, nothing left to use.
+  { name: "looks-card-saved-as-suggested.html", element: () => lookCardEl(maraAsSuggested(), lookOf()) },
+  // Saved after the draft: folded away, still usable.
+  { name: "looks-card-saved-after.html", element: () => lookCardEl(mara({}, { updatedAt: "2026-10-12T12:00:00.000Z" }), lookOf()) },
+  { name: "looks-card-earlier-version.html", element: () => lookCardEl(mara(), lookOf({ draft: lookDraftOf("Mara", MARA_LOOK, { fromCurrentStoryVersion: false, kind: "character_look" }) })) },
+  {
+    // "Use all" was chosen: the form holds the suggestion, unsaved.
+    name: "looks-card-used.html",
+    element: () => lookCardEl(mara(), lookOf()),
+    hooks: () => ({
+      staleForm: applySuggestion(
+        initialProfileForm({ revision: 4, appearance: "Tall, grey eyes, weathered hands", wardrobe: "Oilskin coat", consistentTraits: "" }),
+        MARA_LOOK,
+      ),
+    }),
+  },
+  { name: "looks-card-saving.html", element: () => lookCardEl(mara(), lookOf()), hooks: () => ({ action: { state: { status: "idle" }, pending: true } }) },
+  { name: "looks-card-skipped.html", element: () => lookCardEl(mara(), lookOf({ draft: null, skipped: true })) },
+  {
+    name: "looks-card-redraft-failed-pending.html",
+    element: () =>
+      lookCardEl(mara(), lookOf({ failure: lookFailureOf({ kind: "character_look", targetNameKey: "mara", creditsCharged: 3, refunded: false }) })),
+  },
+  {
+    name: "looks-card-draft-failed-refunded.html",
+    element: () =>
+      lookCardEl(mara(), lookOf({ draft: null, failure: lookFailureOf({ kind: "character_look", targetNameKey: "mara", errorCode: "REFUSED", creditsCharged: 3 }) })),
+  },
+  { name: "looks-card-blocked.html", element: (i18n) => lookCardEl(mara(), lookOf(), { blockedReason: i18n.m.media.looks.gate.storyRunning }) },
+  { name: "looks-card-processing.html", element: () => lookCardEl(mara(), lookOf(), { processing: true }) },
+  { name: "looks-card-low-balance.html", element: () => lookCardEl(mara(), lookOf(), { balance: 2, creditPath: { kind: "unavailable" } }) },
+];
+
+/** The look helpers' outputs, every branch. */
+function lookLabelsOutputs(i18n: AppI18n = getAppI18n("en")) {
+  const gate = (input: Partial<Parameters<typeof lookLabels.lookDraftGate>[0]>) =>
+    lookLabels.lookDraftGate({ blockedReason: null, processing: false, runningHere: false, balance: 100, cost: 10, ...input }, i18n);
+  const failures = Object.fromEntries(
+    (["cast_looks", "character_look"] as const).flatMap((kind) =>
+      [
+        ["refunded", { creditsCharged: 10, refunded: true }],
+        ["pending", { creditsCharged: 10, refunded: false }],
+        ["not-charged", { creditsCharged: 0, refunded: true }],
+      ].flatMap(([label, credits]) =>
+        ["TIMEOUT", "REFUSED", "INTERRUPTED", "CREDITS_FAILED", "SOMETHING_ELSE"].map((errorCode) => [
+          `${kind}:${String(label)}:${errorCode}`,
+          lookLabels.lookFailureCopy(lookFailureOf({ kind, errorCode, ...(credits as object) }), i18n),
+        ]),
+      ),
+    ),
+  );
+  const ok = (outcome: "drafted" | "skipped"): Extract<VisualBibleActionResult, { status: "ok" }> => ({ status: "ok", outcome, replayed: false });
+  return {
+    gate: {
+      open: gate({}),
+      blocked: gate({ blockedReason: "The page's reason.", processing: true, runningHere: true }),
+      runningHere: gate({ processing: true, runningHere: true }),
+      processing: gate({ processing: true }),
+      insufficient: gate({ balance: 9 }),
+      exact: gate({ balance: 10 }),
+      balanceUnknown: gate({ balance: null }),
+    },
+    draftAll: [1, 2, 3, 8].map((count) => lookLabels.draftAllLabel(count, i18n)),
+    castDialogTitle: [1, 3].map((count) => lookLabels.castDialogTitle(count, i18n)),
+    processingTitle: {
+      cast: lookLabels.lookProcessingTitle({ kind: "cast_looks", targetNameKey: null }, ["Mara", "Jonah"], i18n),
+      character: lookLabels.lookProcessingTitle({ kind: "character_look", targetNameKey: "jonah" }, ["Mara", "Jonah"], i18n),
+      departed: lookLabels.lookProcessingTitle({ kind: "character_look", targetNameKey: "wynn" }, ["Mara", "Jonah"], i18n),
+    },
+    suggestionButton: {
+      empty: lookLabels.suggestionButton("", "Tall", i18n),
+      blank: lookLabels.suggestionButton("  ", "Tall", i18n),
+      other: lookLabels.suggestionButton("Short", "Tall", i18n),
+      same: lookLabels.suggestionButton("Tall", "Tall", i18n),
+    },
+    usedStatus: {
+      appearance: lookLabels.suggestionUsedStatus(["appearance"], i18n),
+      wardrobe: lookLabels.suggestionUsedStatus(["wardrobe"], i18n),
+      consistentTraits: lookLabels.suggestionUsedStatus(["consistentTraits"], i18n),
+      all: lookLabels.suggestionUsedStatus(["appearance", "wardrobe", "consistentTraits"], i18n),
+    },
+    failures,
+    failuresOnSection: {
+      cast: lookLabels.lookFailureCopy(lookFailureOf(), i18n, "section"),
+      character: lookLabels.lookFailureCopy(lookFailureOf({ kind: "character_look", targetNameKey: "wynn", refunded: false }), i18n, "section"),
+    },
+    outcome: {
+      cast: lookLabels.lookOutcomeMessage(ok("drafted"), { kind: "cast_looks", name: null }, i18n),
+      castSkipped: lookLabels.lookOutcomeMessage(ok("skipped"), { kind: "cast_looks", name: null }, i18n),
+      character: lookLabels.lookOutcomeMessage(ok("drafted"), { kind: "character_look", name: "Mara" }, i18n),
+      characterSkipped: lookLabels.lookOutcomeMessage(ok("skipped"), { kind: "character_look", name: "Mara" }, i18n),
+    },
+  };
+}
+
+/** The section provider's value, as its dialogs use it (a render captures it; the handlers then run as a click would). */
+function LookRunProbe({ onValue }: { onValue: (value: ReturnType<typeof useLookRun>) => void }) {
+  onValue(useLookRun());
+  return null;
+}
+
+function mountLookRun(provider: Partial<LookRunProviderProps> = {}, locale: "en" | "zh-CN" = "en") {
+  const values: ReturnType<typeof useLookRun>[] = [];
+  renderHtml(
+    createElement(LookRunProvider, providerProps(provider) as LookRunProviderProps, createElement(LookRunProbe, { onValue: (value) => values.push(value) })),
+    locale,
+  );
+  if (values.length === 0) throw new Error("no provider value");
+  return values[0];
+}
+
+const LOOK_TOAST_CASES: [string, (locale: "en" | "zh-CN") => void][] = [
+  [
+    "cast: drafted",
+    (locale) => {
+      looksActions.draftCastLooksAction.mockResolvedValueOnce({ status: "ok", outcome: "drafted", replayed: false });
+      mountLookRun({}, locale).start("cast", { kind: "cast_looks" });
+    },
+  ],
+  [
+    "cast: drafted, minors skipped",
+    (locale) => {
+      looksActions.draftCastLooksAction.mockResolvedValueOnce({ status: "ok", outcome: "skipped", replayed: false });
+      mountLookRun({}, locale).start("cast", { kind: "cast_looks" });
+    },
+  ],
+  [
+    "character: drafted (a replay)",
+    (locale) => {
+      looksActions.redraftCharacterLookAction.mockResolvedValueOnce({ status: "ok", outcome: "drafted", replayed: true });
+      mountLookRun({}, locale).start("character:Mara", { kind: "character_look", name: "Mara", direction: "" });
+    },
+  ],
+  [
+    "character: refused while its dialog was closed",
+    (locale) => {
+      looksActions.redraftCharacterLookAction.mockResolvedValueOnce({ status: "error", code: "STORY_CHANGED", message: "The server's message.", retryable: false });
+      mountLookRun({}, locale).start("character:Mara", { kind: "character_look", name: "Mara", direction: "Older." });
+    },
+  ],
+  [
+    "cast: connection dropped",
+    (locale) => {
+      looksActions.draftCastLooksAction.mockRejectedValueOnce(dropped());
+      mountLookRun({}, locale).start("cast", { kind: "cast_looks" });
+    },
+  ],
+];
+
 // ---------------------------------------------------------------- the comparison
 
 beforeAll(() => {
@@ -1562,6 +1877,29 @@ describe("English renders of the media components are unchanged by phase 2", () 
   it("covers every case once (unique golden names)", () => {
     const names = [...COMPONENT_CASES.map((testCase) => testCase.name), ...LABEL_CASES.map(([name]) => name), "toasts.json"];
     expect(new Set(names).size).toBe(names.length);
+  });
+});
+
+describe("English renders of the cast's drafted looks (R-15; new keys)", () => {
+  it.each(LOOK_CASES)("$name", (testCase) => {
+    golden(AREA, testCase.name, withHooks(testCase.hooks?.(), () => renderHtml(testCase.element(getAppI18n("en")))));
+  });
+
+  it("look-labels.json", () => {
+    golden(AREA, "look-labels.json", json(lookLabelsOutputs()));
+  });
+
+  it("looks-toasts.json", async () => {
+    const outcomes: Record<string, unknown> = {};
+    for (const [name, scenario] of LOOK_TOAST_CASES) outcomes[name] = await toastsOf(() => scenario("en"));
+    golden(AREA, "looks-toasts.json", json(outcomes));
+  });
+
+  it("covers every case once (unique golden names, none shared with the cases above)", () => {
+    const names = [...LOOK_CASES.map((testCase) => testCase.name), "look-labels.json", "looks-toasts.json"];
+    const earlier = new Set([...COMPONENT_CASES.map((testCase) => testCase.name), ...LABEL_CASES.map(([name]) => name), "toasts.json"]);
+    expect(new Set(names).size).toBe(names.length);
+    expect(names.filter((name) => earlier.has(name))).toEqual([]);
   });
 });
 
@@ -1692,6 +2030,43 @@ describe("zh-CN", () => {
     expect(englishLeaks(attributeText(html), ALLOWED), "English copy in accessible names").toEqual([]);
     const heading = /<h2[^>]*>([\s\S]*?)<\/h2>/.exec(html);
     if (heading) expect(visibleText(heading[1]), "the section heading is Chinese").toMatch(CJK);
+  });
+
+  it.each(LOOK_CASES)("$name (R-15 looks)", (testCase) => {
+    const html = withHooks(testCase.hooks?.(), () => renderHtml(testCase.element(ZH), "zh-CN"));
+    const text = visibleText(html);
+    const allowed = [
+      ...ALLOWED,
+      ...Object.values(MARA_LOOK),
+      ...Object.values(JONAH_LOOK),
+      ...["TIMEOUT", "REFUSED", "INTERRUPTED", "CREDITS_FAILED"].map((code) => describeLookFailure(code)),
+    ];
+    expect(text, "renders Chinese").toMatch(CJK);
+    expect(text, "names are quoted once").not.toContain("「「");
+    expect(englishLeaks(text, allowed), "English copy in the text").toEqual([]);
+    expect(englishLeaks(attributeText(html), allowed), "English copy in accessible names").toEqual([]);
+  });
+
+  it("look helpers and the looks' toasts speak Chinese", async () => {
+    const values: string[] = [];
+    const add = (value: unknown) => {
+      if (typeof value === "string") values.push(value);
+      else if (value && typeof value === "object") Object.values(value).forEach(add);
+    };
+    const outputs = lookLabelsOutputs(ZH);
+    add({ ...outputs, gate: { ...outputs.gate, blocked: null } });
+    const failures = ["TIMEOUT", "REFUSED", "INTERRUPTED", "CREDITS_FAILED", "SOMETHING_ELSE"].map((code) => describeLookFailure(code));
+    for (const value of values) {
+      expect(value, "Chinese").toMatch(CJK);
+      expect(englishLeaks(value, [...failures, "Mara", "Jonah"]), value).toEqual([]);
+    }
+    for (const [name, scenario] of LOOK_TOAST_CASES) {
+      const { toasts } = await toastsOf(() => scenario("zh-CN"));
+      expect(toasts.length, name).toBe(1);
+      const [, message] = toasts[0];
+      // The server's refusal stays as it arrives (phase 3 translates it); everything else is the dictionary's Chinese.
+      if (message !== "The server's message.") expect(String(message), name).toMatch(CJK);
+    }
   });
 
   it("label helpers speak Chinese", () => {

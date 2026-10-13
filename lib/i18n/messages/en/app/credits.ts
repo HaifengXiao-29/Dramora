@@ -63,10 +63,13 @@ export const credits = {
       characterReference: "Character reference image",
       keyframe: "Shot keyframe image",
       videoClip: "Video clip",
+      castLooks: "Cast looks draft",
+      characterLook: "Character look redraft",
       analysisRefund: "Refund: drama analysis did not complete",
       storyRefund: "Refund: story generation did not complete",
       episodeRefund: "Refund: episode script did not complete",
       mediaRefund: "Refund: media generation failed",
+      lookRefund: "Refund: visual bible draft did not complete",
     },
   },
   /** components/credits/credit-amount.tsx: what a screen reader says for "+100" / "−20". */

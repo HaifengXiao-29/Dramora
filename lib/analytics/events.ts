@@ -12,6 +12,8 @@ import { DEDUCTION_TYPES } from "@/lib/credits/types";
 import { EPISODE_ERROR_MESSAGES, type EpisodeErrorCode } from "@/lib/episodes/errors";
 import { MEDIA_ERROR_MESSAGES, type MediaErrorCode } from "@/lib/media/errors";
 import { STORY_ERROR_MESSAGES, type StoryErrorCode } from "@/lib/stories/errors";
+import { VISUAL_BIBLE_ERROR_MESSAGES, type VisualBibleErrorCode } from "@/lib/visual-bible/errors";
+import type { VisualBibleRunKind } from "@/lib/visual-bible/types";
 
 /**
  * THE analytics event catalog. Every product event the app records is
@@ -43,21 +45,36 @@ const analyzerFailureReason = z.enum([...codes<AnalyzerErrorCode>(ANALYZER_ERROR
 const storyFailureReason = z.enum([...codes<StoryErrorCode>(STORY_ERROR_MESSAGES), "INTERNAL"]);
 const episodeFailureReason = z.enum([...codes<EpisodeErrorCode>(EPISODE_ERROR_MESSAGES), "INTERNAL"]);
 const mediaStartFailureReason = z.enum([...codes<MediaErrorCode>(MEDIA_ERROR_MESSAGES), "INTERNAL"]);
+// The errors module has an INTERNAL code of its own (a stored failure), so no second one is added.
+const visualBibleFailureReason = z.enum(codes<VisualBibleErrorCode>(VISUAL_BIBLE_ERROR_MESSAGES));
 
 const storyOperation = z.enum(STORY_OPERATIONS as [StoryOperation, ...StoryOperation[]]);
 const episodeOperation = z.enum(EPISODE_OPERATIONS as [EpisodeOperation, ...EpisodeOperation[]]);
 const mediaJobKind = z.enum(MEDIA_JOB_KINDS);
+/** The visual bible's run kinds (review item R-15): a whole-cast looks draft, one character's redraft. */
+export const VISUAL_BIBLE_OPERATIONS = ["cast_looks", "character_look"] as const satisfies readonly VisualBibleRunKind[];
+const visualBibleOperation = z.enum(VISUAL_BIBLE_OPERATIONS);
 const sourceKind = z.enum(SOURCE_KINDS.map((kind) => kind.value) as [string, ...string[]]);
 const paidPlan = z.enum(PAID_PLAN_IDS);
 const creditAmount = z.int().positive().max(CREDIT_LIMITS.maxOperationAmount);
 
 /** Which product feature a credit deduction paid for (derived from the credit metadata). */
-export const CREDIT_FEATURES = ["analyzer", "story", "episode", "media", "other"] as const;
+export const CREDIT_FEATURES = ["analyzer", "story", "episode", "media", "visual_bible", "other"] as const;
 /**
  * The operation a credit deduction paid for (derived from the credit metadata).
  * Media jobs: "image" (a character reference or a keyframe) and "video" (a clip).
+ * The visual bible: "cast_looks" (every character's look) and "character_look" (one redrafted).
  */
-export const CREDIT_OPERATIONS = ["analyze_drama", ...STORY_OPERATIONS, "scene", "dialogue", "image", "video", "other"] as const;
+export const CREDIT_OPERATIONS = [
+  "analyze_drama",
+  ...STORY_OPERATIONS,
+  "scene",
+  "dialogue",
+  "image",
+  "video",
+  ...VISUAL_BIBLE_OPERATIONS,
+  "other",
+] as const;
 
 export type AnalyticsScope = "user" | "anonymous";
 
@@ -122,6 +139,17 @@ export const ANALYTICS_EVENTS = {
     scope: "user",
     description: "The user saved an edit of an episode script as a new version.",
     properties: z.strictObject({}),
+  },
+  visual_bible_generated: {
+    scope: "user",
+    description: "A visual bible draft completed: looks drafted for the whole cast, or one character's look redrafted.",
+    properties: z.strictObject({ operation: visualBibleOperation }),
+  },
+  visual_bible_generation_failed: {
+    scope: "user",
+    description:
+      "A visual bible draft failed (nothing stays charged), including one that drafted no look at all (REFUSED). Refusals that started nothing (no media access, media unavailable, limits, stale page, missing story, bible or character, a run in progress) aren't recorded; insufficient credits is.",
+    properties: z.strictObject({ operation: visualBibleOperation, reason: visualBibleFailureReason }),
   },
   media_job_started: {
     scope: "user",
@@ -228,7 +256,7 @@ export function parseEventProperties(event: AnalyticsEventName, properties: unkn
 
 /**
  * Maps a deduction's credit metadata (written by the analyzer, story,
- * episode and media services) to typed credits_used properties. Unknown
+ * episode, visual bible and media services) to typed credits_used properties. Unknown
  * shapes become "other" — metadata values are never copied through as free
  * text. Media comes first: a media job's metadata is recognized by its
  * media_job_id whatever else it carries (lib/media/service.ts).
@@ -244,6 +272,8 @@ export function creditUsage(metadata: Record<string, unknown> | undefined): {
   // Charges carry media_job_id and the operation; refunds carry only the job id.
   if (metadata && "media_job_id" in metadata) return { feature: "media", operation: known(operation) };
   if (metadata && "analysis_id" in metadata) return { feature: "analyzer", operation: known(operation) };
+  // Charges carry story_id, the run id and the operation; refunds carry only the run id.
+  if (metadata && "visual_bible_run_id" in metadata) return { feature: "visual_bible", operation: known(operation) };
   // Charges carry episode_id; refunds carry only the version id.
   if (metadata && ("episode_id" in metadata || "episode_version_id" in metadata)) {
     return { feature: "episode", operation: known(operation) };

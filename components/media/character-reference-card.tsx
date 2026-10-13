@@ -19,8 +19,12 @@ import {
   type CardAction,
   type CardFocusTarget,
 } from "@/components/media/labels";
+import type { CardLook } from "@/components/media/look-labels";
+import { useLookRunPending } from "@/components/media/look-run";
+import { CardLookArea } from "@/components/media/look-suggestion";
 import {
   afterSave,
+  applySuggestion,
   changedElsewhere,
   editField,
   initialProfileForm,
@@ -80,6 +84,14 @@ import { cn } from "@/lib/utils";
  *
  * Copy: the page's language (useAppI18n(), the `media` dictionary); the
  * server's messages (toasts, field errors) are shown as they arrive.
+ *
+ * AI looks (review item R-15): on the story page the card also gets its
+ * drafted look (`look`) and shows it as a suggestion next to the form
+ * (look-suggestion.tsx) — using it only fills the form, and the Save above
+ * is the confirmation. While a draft runs in this tab (LookRunProvider) the
+ * card's server-action buttons wait with a reason: the tab's actions run
+ * one at a time. Without `look` and outside the provider it renders as it
+ * always did.
  */
 
 type CharacterRole = (typeof CHARACTER_ROLES)[number];
@@ -97,6 +109,8 @@ export type CharacterReferenceCardProps = {
   balance: number | null;
   /** How this user can get more credits right now (getCreditTopUpPath() on the server). */
   creditPath: CreditTopUpPath;
+  /** The character's AI-drafted look (the story page only; R-15): its suggestion, draft button and status. */
+  look?: CardLook;
 };
 
 /** The profile's fields (their labels and hints: the dictionary's `media.references.fields`). */
@@ -118,8 +132,10 @@ function snapshotOf(media: CharacterMedia | null): ProfileSnapshot {
   };
 }
 
-export function CharacterReferenceCard({ storyId, name, role, media, cost, balance, creditPath }: CharacterReferenceCardProps) {
+export function CharacterReferenceCard({ storyId, name, role, media, cost, balance, creditPath, look }: CharacterReferenceCardProps) {
   const i18n = useAppI18n();
+  // A draft started in this tab is running (LookRunProvider): server actions here would wait behind it.
+  const lookBusy = useLookRunPending();
   const m = i18n.m.media;
   const router = useRouter();
   const profile = media?.profile ?? null;
@@ -204,7 +220,8 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
     },
     i18n,
   );
-  const generateDisabled = starting || gate.reason !== null || gate.insufficient;
+  const generateDisabled = starting || gate.reason !== null || gate.insufficient || lookBusy;
+  const lookBusyId = `${idPrefix}-look-busy`;
   const status = jobStatusCopy(job, i18n);
   const fieldErrors = saveState.status === "error" ? saveState.fieldErrors : undefined;
   const staleEdits = !saving && changedElsewhere(form, incoming);
@@ -257,6 +274,13 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
 
   const busy = (key: string) => acting && actingKey === key;
 
+  /** An AI suggestion moved into the form (unsaved, like typed edits); focus goes to its first field. */
+  function applyLook(fields: Partial<ProfileFields>) {
+    setForm((current) => applySuggestion(current, fields));
+    const first = FIELDS.find((field) => fields[field.key] !== undefined);
+    if (first) cardRef.current?.querySelector<HTMLElement>(`#${idPrefix}-${first.key}`)?.focus();
+  }
+
   return (
     <li ref={cardRef} className="flex min-w-0 flex-col gap-5 rounded-lg border p-4" aria-labelledby={`${idPrefix}-name`}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -271,6 +295,24 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
           </Badge>
         ) : null}
       </div>
+
+      {lookBusy ? (
+        <p id={lookBusyId} className="text-sm text-muted-foreground">
+          {m.looks.sectionBusy}
+        </p>
+      ) : null}
+
+      {look ? (
+        <CardLookArea
+          idPrefix={idPrefix}
+          name={name}
+          look={look}
+          saved={profile ? { fields: { appearance: base.appearance, wardrobe: base.wardrobe, consistentTraits: base.consistentTraits }, updatedAt: profile.updatedAt } : null}
+          form={draft}
+          disabled={saving}
+          onUse={applyLook}
+        />
+      ) : null}
 
       <form action={saveAction} className="space-y-4" noValidate aria-busy={saving}>
         <input type="hidden" name="storyId" value={storyId} />
@@ -345,8 +387,9 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
             variant="outline"
             className="h-11 px-4 lg:h-8 lg:px-2.5"
             data-card-focus="save"
-            disabled={saving || !dirty}
-            aria-disabled={saving || !dirty}
+            disabled={saving || !dirty || lookBusy}
+            aria-disabled={saving || !dirty || lookBusy}
+            aria-describedby={lookBusy ? lookBusyId : undefined}
           >
             {saving ? (
               <>
@@ -385,9 +428,9 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
                   type="button"
                   variant="outline"
                   className="mt-2 h-11 px-4 lg:h-8 lg:px-2.5"
-                  disabled={acting}
-                  aria-disabled={acting}
-                  aria-describedby={`${idPrefix}-cancel-hint`}
+                  disabled={acting || lookBusy}
+                  aria-disabled={acting || lookBusy}
+                  aria-describedby={lookBusy ? `${idPrefix}-cancel-hint ${lookBusyId}` : `${idPrefix}-cancel-hint`}
                   onClick={() => run("cancel", () => cancelMediaJobAction({ jobId: job.id }), { kind: "cancel" })}
                 >
                   {busy("cancel") ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
@@ -410,7 +453,9 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
           onClick={generate}
           disabled={generateDisabled}
           aria-disabled={generateDisabled}
-          aria-describedby={gate.reason || gate.insufficient ? `${idPrefix}-generate-blocked` : `${idPrefix}-generate-left`}
+          aria-describedby={
+            lookBusy ? lookBusyId : gate.reason || gate.insufficient ? `${idPrefix}-generate-blocked` : `${idPrefix}-generate-left`
+          }
           data-card-focus="generate"
         >
           {/* The visible label starts the accessible name (WCAG 2.5.3); the character's name is added for screen readers. */}
@@ -459,7 +504,8 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
                 label={t(m.references.imageLabel, { name, number: references.length - index })}
                 approved={image.id === approvedId}
                 hasApproved={approvedId !== null}
-                disabled={acting}
+                disabled={acting || lookBusy}
+                describedBy={lookBusy ? lookBusyId : undefined}
                 approving={busy(`approve:${image.id}`)}
                 clearing={busy("clear")}
                 onApprove={() =>
@@ -494,6 +540,7 @@ function ReferenceTile({
   approved,
   hasApproved,
   disabled,
+  describedBy,
   approving,
   clearing,
   onApprove,
@@ -505,6 +552,8 @@ function ReferenceTile({
   approved: boolean;
   hasApproved: boolean;
   disabled: boolean;
+  /** Why the buttons are disabled, when it isn't the image's own action (an AI draft running). */
+  describedBy?: string;
   approving: boolean;
   clearing: boolean;
   onApprove: () => void;
@@ -540,6 +589,7 @@ function ReferenceTile({
           data-card-focus={`tile:${image.id}`}
           disabled={disabled}
           aria-disabled={disabled}
+          aria-describedby={describedBy}
           onClick={approved ? onClear : onApprove}
         >
           {(approved ? clearing : approving) ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}

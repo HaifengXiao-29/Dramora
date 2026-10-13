@@ -5,6 +5,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { repositoryError, type RunFailure } from "@/lib/ai/paid-operation";
 
 import type { EpisodeVersionKind } from "@/lib/config/episodes";
+import { EPISODE_VERSION_CHAIN_MAX, type EpisodeVersionLink } from "@/lib/episodes/ancestor";
 import type { Database, Json } from "@/types/database";
 
 /**
@@ -103,7 +104,24 @@ export type EpisodeRepository = {
   countProcessing(userId: string, since: Date, cap: number): Promise<number>;
 };
 
-export function createEpisodeRepository(db: SupabaseClient<Database>): EpisodeRepository {
+/**
+ * Reads of a story's scripts for the other paid tools (the visual bible's
+ * digest, R-15): the story's episodes and an episode's chain of completed
+ * versions, to find the generated version a current edit derives from
+ * (lib/episodes/ancestor.ts). Read-only; bounded.
+ */
+export type EpisodeScriptReads = {
+  /** The user's episodes of the story (at most 20: episode_number is 1–20), by number. */
+  listStoryEpisodes(userId: string, storyId: string): Promise<EpisodeRecord[]>;
+  /**
+   * The episode's completed versions, newest first, as chain links — all of
+   * them: the database keeps at most EPISODE_VERSION_CHAIN_MAX non-failed
+   * versions per episode, and failed ones are never a base.
+   */
+  listVersionLinks(userId: string, episodeId: string): Promise<EpisodeVersionLink[]>;
+};
+
+export function createEpisodeRepository(db: SupabaseClient<Database>): EpisodeRepository & EpisodeScriptReads {
   function fail(operation: string, error: { message?: string; code?: string; hint?: string }): never {
     // A ContentRejectedError when the database refused the values themselves (see settleSaveFailure).
     throw repositoryError(`episode repository ${operation} failed: ${error.code ?? ""} ${error.message ?? ""}`.trim(), error.code);
@@ -123,6 +141,34 @@ export function createEpisodeRepository(db: SupabaseClient<Database>): EpisodeRe
 
   return {
     findEpisode,
+
+    async listStoryEpisodes(userId, storyId) {
+      const { data, error } = await db
+        .from("episodes")
+        .select(EPISODE_COLUMNS)
+        .eq("user_id", userId)
+        .eq("story_id", storyId)
+        .order("episode_number", { ascending: true })
+        .limit(20);
+      if (error) fail("listStoryEpisodes", error);
+      return (data as EpisodeRecord[] | null) ?? [];
+    },
+
+    async listVersionLinks(userId, episodeId) {
+      const { data, error } = await db
+        .from("episode_versions")
+        .select("id, kind, base_version_id, status")
+        .eq("user_id", userId)
+        .eq("episode_id", episodeId)
+        .eq("status", "completed")
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(EPISODE_VERSION_CHAIN_MAX);
+      if (error) fail("listVersionLinks", error);
+      return ((data as { id: string; kind: EpisodeVersionKind; base_version_id: string | null; status: EpisodeVersionLink["status"] }[] | null) ?? []).map(
+        (row) => ({ id: row.id, kind: row.kind, baseVersionId: row.base_version_id, status: row.status }),
+      );
+    },
 
     async ensureEpisode(userId, storyId, episodeNumber) {
       const { error } = await db

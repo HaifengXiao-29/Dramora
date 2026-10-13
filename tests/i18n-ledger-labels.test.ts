@@ -25,6 +25,7 @@ const WRITERS = [
   "lib/analyzer/service.ts",
   "lib/stories/service.ts",
   "lib/episodes/service.ts",
+  "lib/visual-bible/service.ts",
   "lib/media/service.ts",
   "lib/media/settlement.ts",
   "supabase/migrations/20261003120000_credits.sql",

@@ -7,6 +7,7 @@ const prod = vi.hoisted(() => ({
   settleAnalyzer: vi.fn(),
   settleStories: vi.fn(),
   settleEpisodes: vi.fn(),
+  settleVisualBible: vi.fn(),
   settleMedia: vi.fn(),
   pruneRateLimits: vi.fn(),
   drainMediaTombstones: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({ rpc: prod.r
 vi.mock("@/lib/analyzer/service", () => ({ getAnalyzerService: () => ({ settleUnfinished: prod.settleAnalyzer }) }));
 vi.mock("@/lib/stories/service", () => ({ getStoryService: () => ({ settleUnfinished: prod.settleStories }) }));
 vi.mock("@/lib/episodes/service", () => ({ getEpisodeService: () => ({ settleUnfinished: prod.settleEpisodes }) }));
+vi.mock("@/lib/visual-bible/service", () => ({ getVisualBibleService: () => ({ settleUnfinished: prod.settleVisualBible }) }));
 vi.mock("@/lib/media/service", () => ({ getMediaService: () => ({ settleUnfinished: prod.settleMedia }) }));
 vi.mock("@/lib/rate-limit", () => ({ pruneRateLimits: prod.pruneRateLimits }));
 vi.mock("@/lib/media/tombstones", () => ({ drainMediaTombstones: prod.drainMediaTombstones }));
@@ -40,6 +42,7 @@ vi.mock("@/lib/media/storage", () => ({ createSupabaseMediaStorage: () => prod.m
 import { ANALYSIS_STALE_AFTER_MS } from "@/lib/config/analyzer";
 import { EPISODE_GENERATION_STALE_AFTER_MS } from "@/lib/config/episodes";
 import { STORY_GENERATION_STALE_AFTER_MS } from "@/lib/config/stories";
+import { VISUAL_BIBLE_STALE_AFTER_MS } from "@/lib/config/visual-bible";
 import { logger } from "@/lib/logger";
 import { MEDIA_TIMINGS } from "@/lib/media/config";
 import { MEDIA_RETENTION_BATCH, MEDIA_RETENTION_CUTOFF_MARGIN_MS, type MediaRetentionRun } from "@/lib/media/retention";
@@ -73,13 +76,14 @@ function userId(n: number): string {
 
 function user(
   n: number,
-  counts: Partial<Pick<UnsettledUser, "analyses" | "stories" | "episodes" | "media">> = {},
+  counts: Partial<Pick<UnsettledUser, "analyses" | "stories" | "episodes" | "visualBible" | "media">> = {},
 ): UnsettledUser {
   return {
     userId: userId(n),
     analyses: counts.analyses ?? 0,
     stories: counts.stories ?? 0,
     episodes: counts.episodes ?? 0,
+    visualBible: counts.visualBible ?? 0,
     media: counts.media ?? 0,
     // Oldest first: user 1 has the oldest run; all of them waited past the stale threshold.
     oldestAt: new Date(NOW.getTime() - 60 * 60_000 + n * 1000).toISOString(),
@@ -126,6 +130,7 @@ function makeDeps(store: ReturnType<typeof fakeStore>, overrides: Partial<Mainte
       analyzer: settleWith("analyzer"),
       stories: settleWith("stories"),
       episodes: settleWith("episodes"),
+      visual_bible: settleWith("visual_bible"),
       media: settleWith("media"),
     },
     pruneRateLimits: vi.fn(async () => 7),
@@ -151,7 +156,7 @@ beforeEach(() => {
 describe("runMaintenance", () => {
   it("uses the tools' stale threshold and has bounded defaults", () => {
     expect(SWEEP_STALE_AFTER_MS).toBe(
-      Math.max(ANALYSIS_STALE_AFTER_MS, STORY_GENERATION_STALE_AFTER_MS, EPISODE_GENERATION_STALE_AFTER_MS),
+      Math.max(ANALYSIS_STALE_AFTER_MS, STORY_GENERATION_STALE_AFTER_MS, EPISODE_GENERATION_STALE_AFTER_MS, VISUAL_BIBLE_STALE_AFTER_MS),
     );
     expect(MAINTENANCE_LIMITS.batchSize).toBeLessThanOrEqual(500); // ops_unsettled_users caps at 500
     expect(MAINTENANCE_LIMITS.maxUsers).toBeLessThanOrEqual(MAINTENANCE_LIMITS.scanLimit);
@@ -181,7 +186,7 @@ describe("runMaintenance", () => {
       settlement: {
         usersFound: 2,
         users: 2,
-        runsFound: { analyses: 2, stories: 1, episodes: 1, media: 0 },
+        runsFound: { analyses: 2, stories: 1, episodes: 1, visualBible: 0, media: 0 },
         failedCalls: 0,
         batches: 2, // a full page, then an empty one
         stoppedEarly: false,
@@ -453,7 +458,13 @@ describe("runMaintenance", () => {
     const store = fakeStore([user(1, { analyses: 1 }), user(2, { stories: 2 }), user(3, { episodes: 1 })]);
     const { deps } = makeDeps(store);
     // settleUnfinished logs and swallows a failed refund: nothing throws, nothing settles.
-    deps.settle = { analyzer: failingSettle(), stories: failingSettle(), episodes: failingSettle(), media: failingSettle() };
+    deps.settle = {
+      analyzer: failingSettle(),
+      stories: failingSettle(),
+      episodes: failingSettle(),
+      visual_bible: failingSettle(),
+      media: failingSettle(),
+    };
 
     const summary = await runMaintenance(deps, SMALL);
 
@@ -488,6 +499,7 @@ describe("runMaintenance", () => {
       analyzer: vi.fn(async (id: string) => store.update(id, { analyses: 1 })), // one of two refunds went through
       stories: failingSettle(),
       episodes: failingSettle(),
+      visual_bible: failingSettle(),
       media: failingSettle(),
     };
 
@@ -682,7 +694,13 @@ describe("runMaintenance", () => {
   it("puts counts only in its summary and logs, never user ids", async () => {
     const store = fakeStore([user(1, { analyses: 1 }), user(2, { stories: 1 })]);
     const { deps } = makeDeps(store);
-    deps.settle = { analyzer: failingSettle(), stories: failingSettle(), episodes: failingSettle(), media: failingSettle() };
+    deps.settle = {
+      analyzer: failingSettle(),
+      stories: failingSettle(),
+      episodes: failingSettle(),
+      visual_bible: failingSettle(),
+      media: failingSettle(),
+    };
 
     const summary = await runMaintenance(deps, SMALL);
 
@@ -708,7 +726,7 @@ describe("media jobs in the sweep", () => {
     expect(summary.ok).toBe(true);
     expect(summary.settlement).toMatchObject({
       users: 2,
-      runsFound: { analyses: 1, stories: 0, episodes: 0, media: 3 },
+      runsFound: { analyses: 1, stories: 0, episodes: 0, visualBible: 0, media: 3 },
       remainingUsers: 0,
       progressedUsers: 2,
       stalled: false,
@@ -736,9 +754,55 @@ describe("media jobs in the sweep", () => {
   it("keeps the text tools' threshold: media's own criteria live in ops_unsettled_users, not in it", () => {
     // Folding media's 10-minute claim threshold in would delay every text-tool settlement.
     expect(SWEEP_STALE_AFTER_MS).toBe(
-      Math.max(ANALYSIS_STALE_AFTER_MS, STORY_GENERATION_STALE_AFTER_MS, EPISODE_GENERATION_STALE_AFTER_MS),
+      Math.max(ANALYSIS_STALE_AFTER_MS, STORY_GENERATION_STALE_AFTER_MS, EPISODE_GENERATION_STALE_AFTER_MS, VISUAL_BIBLE_STALE_AFTER_MS),
     );
     expect(SWEEP_STALE_AFTER_MS).toBeLessThan(MEDIA_TIMINGS.claimedStaleMs);
+  });
+});
+
+describe("visual-bible runs in the sweep", () => {
+  it("settles a user's visual-bible runs through its own tool, after episodes and before media, and counts them", async () => {
+    const store = fakeStore([user(1, { episodes: 1, visualBible: 2, media: 1 }), user(2, { visualBible: 1 })]);
+    const { deps, settleCalls } = makeDeps(store);
+
+    const summary = await runMaintenance(deps, SMALL);
+
+    expect(settleCalls.filter((call) => call.userId === user(1).userId).map((call) => call.tool)).toEqual([
+      "episodes",
+      "visual_bible",
+      "media",
+    ]);
+    expect(settleCalls).toEqual(expect.arrayContaining([{ tool: "visual_bible", userId: user(2).userId }]));
+    expect(deps.settle.analyzer).not.toHaveBeenCalled();
+    expect(deps.settle.stories).not.toHaveBeenCalled();
+    expect(summary.ok).toBe(true);
+    expect(summary.settlement).toMatchObject({
+      users: 2,
+      runsFound: { analyses: 0, stories: 0, episodes: 1, visualBible: 3, media: 1 },
+      remainingUsers: 0,
+      progressedUsers: 2,
+      stalled: false,
+    });
+  });
+
+  it("counts settled visual-bible runs as progress, and stalls the run when none of their refunds goes through", async () => {
+    const partial = fakeStore([user(1, { visualBible: 2 })]);
+    const first = makeDeps(partial);
+    first.deps.settle.visual_bible = vi.fn(async (id: string) => partial.update(id, { visualBible: 1 }));
+    const progressed = await runMaintenance(first.deps, SMALL);
+    expect(progressed.ok).toBe(true);
+    expect(progressed.settlement).toMatchObject({ progressedUsers: 1, remainingUsers: 1, stalled: false });
+
+    const stuck = fakeStore([user(1, { visualBible: 1 })]);
+    const second = makeDeps(stuck);
+    second.deps.settle.visual_bible = failingSettle();
+    const stalled = await runMaintenance(second.deps, SMALL);
+    expect(stalled.ok).toBe(false);
+    expect(stalled.settlement).toMatchObject({ users: 1, progressedUsers: 0, stalled: true });
+  });
+
+  it("treats a visual-bible run as interrupted no earlier than its own threshold", () => {
+    expect(SWEEP_STALE_AFTER_MS).toBeGreaterThanOrEqual(VISUAL_BIBLE_STALE_AFTER_MS);
   });
 });
 
@@ -748,13 +812,14 @@ describe("createMaintenanceDeps", () => {
     analyses: 1,
     stories: 0,
     episodes: 2,
+    visual_bible: 4,
     media: 3,
     oldest_at: "2026-10-03T11:00:00.000Z",
   };
 
   beforeEach(() => {
     prod.rpc.mockResolvedValue({ data: [ROW], error: null });
-    for (const settle of [prod.settleAnalyzer, prod.settleStories, prod.settleEpisodes, prod.settleMedia]) {
+    for (const settle of [prod.settleAnalyzer, prod.settleStories, prod.settleEpisodes, prod.settleVisualBible, prod.settleMedia]) {
       settle.mockResolvedValue(undefined);
     }
     prod.drainMediaTombstones.mockResolvedValue({ removed: 0, failed: false });
@@ -825,7 +890,7 @@ describe("createMaintenanceDeps", () => {
     }
   });
 
-  it("reads ops_unsettled_users by name, including the media count", async () => {
+  it("reads ops_unsettled_users by name, including the visual-bible and media counts", async () => {
     const deps = createMaintenanceDeps();
     const staleBefore = new Date("2026-10-03T11:54:00.000Z");
 
@@ -838,7 +903,7 @@ describe("createMaintenanceDeps", () => {
       p_after_user: userId(9),
     });
     expect(users).toEqual([
-      { userId: userId(1), analyses: 1, stories: 0, episodes: 2, media: 3, oldestAt: "2026-10-03T11:00:00.000Z" },
+      { userId: userId(1), analyses: 1, stories: 0, episodes: 2, visualBible: 4, media: 3, oldestAt: "2026-10-03T11:00:00.000Z" },
     ]);
 
     prod.rpc.mockResolvedValueOnce({ data: null, error: new Error("rpc failed") });
@@ -855,16 +920,18 @@ describe("createMaintenanceDeps", () => {
     await deps.settle.analyzer(userId(2));
     await deps.settle.stories(userId(3));
     await deps.settle.episodes(userId(4));
+    await deps.settle.visual_bible(userId(5));
     expect(prod.settleAnalyzer).toHaveBeenCalledWith(userId(2));
     expect(prod.settleStories).toHaveBeenCalledWith(userId(3));
     expect(prod.settleEpisodes).toHaveBeenCalledWith(userId(4));
+    expect(prod.settleVisualBible).toHaveBeenCalledWith(userId(5));
     expect(prod.settleMedia).toHaveBeenCalledTimes(1);
-    expect(Object.keys(deps.settle).sort()).toEqual(["analyzer", "episodes", "media", "stories"]);
+    expect(Object.keys(deps.settle).sort()).toEqual(["analyzer", "episodes", "media", "stories", "visual_bible"]);
   });
 
   it("runs a whole sweep over the production wiring: a media-only user is settled by the media service", async () => {
     // The first lookup lists the user; after settling, nobody is left.
-    prod.rpc.mockResolvedValueOnce({ data: [{ ...ROW, analyses: 0, episodes: 0 }], error: null });
+    prod.rpc.mockResolvedValueOnce({ data: [{ ...ROW, analyses: 0, episodes: 0, visual_bible: 0 }], error: null });
     prod.rpc.mockResolvedValue({ data: [], error: null });
     prod.pruneRateLimits.mockResolvedValue(0);
 
@@ -872,7 +939,22 @@ describe("createMaintenanceDeps", () => {
 
     expect(prod.settleMedia).toHaveBeenCalledWith(userId(1));
     expect(prod.settleAnalyzer).not.toHaveBeenCalled();
+    expect(prod.settleVisualBible).not.toHaveBeenCalled();
     expect(summary.ok).toBe(true);
     expect(summary.settlement).toMatchObject({ users: 1, runsFound: { media: 3 }, progressedUsers: 1 });
+  });
+
+  it("runs a whole sweep over the production wiring: a visual-bible-only user is settled by the visual-bible service", async () => {
+    prod.rpc.mockResolvedValueOnce({ data: [{ ...ROW, analyses: 0, episodes: 0, media: 0, visual_bible: 2 }], error: null });
+    prod.rpc.mockResolvedValue({ data: [], error: null });
+    prod.pruneRateLimits.mockResolvedValue(0);
+
+    const summary = await runMaintenance(createMaintenanceDeps(), SMALL);
+
+    expect(prod.settleVisualBible).toHaveBeenCalledWith(userId(1));
+    expect(prod.settleMedia).not.toHaveBeenCalled();
+    expect(prod.settleEpisodes).not.toHaveBeenCalled();
+    expect(summary.ok).toBe(true);
+    expect(summary.settlement).toMatchObject({ users: 1, runsFound: { visualBible: 2, media: 0 }, progressedUsers: 1 });
   });
 });

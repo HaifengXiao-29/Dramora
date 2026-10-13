@@ -6,6 +6,7 @@ import { getAnalyzerService } from "@/lib/analyzer/service";
 import { ANALYSIS_STALE_AFTER_MS } from "@/lib/config/analyzer";
 import { EPISODE_GENERATION_STALE_AFTER_MS } from "@/lib/config/episodes";
 import { STORY_GENERATION_STALE_AFTER_MS } from "@/lib/config/stories";
+import { VISUAL_BIBLE_STALE_AFTER_MS } from "@/lib/config/visual-bible";
 import { getEpisodeService } from "@/lib/episodes/service";
 import { logger } from "@/lib/logger";
 import { getMediaRetention } from "@/lib/media/config";
@@ -17,6 +18,7 @@ import { drainMediaTombstones, type TombstoneDrain } from "@/lib/media/tombstone
 import { pruneRateLimits } from "@/lib/rate-limit";
 import { getStoryService } from "@/lib/stories/service";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getVisualBibleService } from "@/lib/visual-bible/service";
 
 /**
  * The global maintenance sweep (app/api/cron/maintenance, run by Vercel Cron).
@@ -24,8 +26,9 @@ import { createAdminClient } from "@/lib/supabase/admin";
  * Interrupted AI runs (processing past the stale threshold) and refunds that
  * didn't go through (failed, not refunded) otherwise settle only when the same
  * user comes back to that tool. The sweep finds those users across all paid
- * tools — the three text tools and media jobs (ops_unsettled_users,
- * service-role) — and calls each tool's own settleUnfinished(userId): the
+ * tools — the text tools (the analyzer, stories, episodes and the visual
+ * bible) and media jobs (ops_unsettled_users, service-role) — and calls each
+ * tool's own settleUnfinished(userId): the
  * exact code a page visit runs, so a run is failed and refunded once,
  * idempotently, through the credit service. Nothing here touches runs, jobs
  * or the ledger directly.
@@ -90,7 +93,7 @@ export type MaintenanceLimits = {
 
 /**
  * A run is treated as interrupted once it is stale for every text tool (all
- * three thresholds are 6 minutes today). Each service applies its own
+ * four thresholds are 6 minutes today). Each service applies its own
  * threshold again, so the sweep never settles a run its tool considers still
  * running. Media jobs have their own criteria (ops_unsettled_users), not this.
  */
@@ -98,11 +101,12 @@ export const SWEEP_STALE_AFTER_MS = Math.max(
   ANALYSIS_STALE_AFTER_MS,
   STORY_GENERATION_STALE_AFTER_MS,
   EPISODE_GENERATION_STALE_AFTER_MS,
+  VISUAL_BIBLE_STALE_AFTER_MS,
 );
 
-export type Tool = "analyzer" | "stories" | "episodes" | "media";
-/** Settled in this order for each user: the cheap text tools first, media last. */
-const TOOLS: readonly Tool[] = ["analyzer", "stories", "episodes", "media"];
+export type Tool = "analyzer" | "stories" | "episodes" | "visual_bible" | "media";
+/** Settled in this order for each user: the cheap text tools first (the visual bible after episodes), media last. */
+const TOOLS: readonly Tool[] = ["analyzer", "stories", "episodes", "visual_bible", "media"];
 
 export type UnsettledUser = {
   userId: string;
@@ -110,6 +114,8 @@ export type UnsettledUser = {
   analyses: number;
   stories: number;
   episodes: number;
+  /** Visual-bible runs to settle (interrupted, pending refunds). */
+  visualBible: number;
   /** Media jobs to settle (stale claims, pending refunds). */
   media: number;
   /** updated_at of the user's oldest run to settle (the paging key, with userId). */
@@ -141,7 +147,7 @@ export type MaintenanceSummary = {
     /** Users whose runs were settled (attempted) in this run. */
     users: number;
     /** Runs to settle those users had, per tool (found, not necessarily settled). */
-    runsFound: { analyses: number; stories: number; episodes: number; media: number };
+    runsFound: { analyses: number; stories: number; episodes: number; visualBible: number; media: number };
     /** settleUnfinished calls that threw. */
     failedCalls: number;
     /** ops_unsettled_users calls made to find the users (the recount not included). */
@@ -164,14 +170,15 @@ export type MaintenanceSummary = {
   mediaTombstones: { removed: number | null; failed: boolean };
 };
 
-const TOOL_COUNT: Record<Tool, keyof Pick<UnsettledUser, "analyses" | "stories" | "episodes" | "media">> = {
+const TOOL_COUNT: Record<Tool, keyof Pick<UnsettledUser, "analyses" | "stories" | "episodes" | "visualBible" | "media">> = {
   analyzer: "analyses",
   stories: "stories",
   episodes: "episodes",
+  visual_bible: "visualBible",
   media: "media",
 };
 
-const runCount = (user: UnsettledUser) => user.analyses + user.stories + user.episodes + user.media;
+const runCount = (user: UnsettledUser) => user.analyses + user.stories + user.episodes + user.visualBible + user.media;
 
 /** Runs `worker` over `items` with at most `concurrency` at a time. */
 async function runPool<T>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<void>): Promise<void> {
@@ -289,7 +296,7 @@ export async function runMaintenance(
   const settlement: MaintenanceSummary["settlement"] = {
     usersFound: found.users.size,
     users: 0,
-    runsFound: { analyses: 0, stories: 0, episodes: 0, media: 0 },
+    runsFound: { analyses: 0, stories: 0, episodes: 0, visualBible: 0, media: 0 },
     failedCalls: 0,
     batches: found.calls,
     stoppedEarly: !found.complete && !found.failed,
@@ -396,6 +403,7 @@ export function createMaintenanceDeps(): MaintenanceDeps {
         analyses: row.analyses,
         stories: row.stories,
         episodes: row.episodes,
+        visualBible: row.visual_bible,
         media: row.media,
         oldestAt: row.oldest_at,
       }));
@@ -404,6 +412,7 @@ export function createMaintenanceDeps(): MaintenanceDeps {
       analyzer: (userId) => getAnalyzerService().settleUnfinished(userId),
       stories: (userId) => getStoryService().settleUnfinished(userId),
       episodes: (userId) => getEpisodeService().settleUnfinished(userId),
+      visual_bible: (userId) => getVisualBibleService().settleUnfinished(userId),
       // Database-only: refund retries and stale claims; never a provider call.
       media: (userId) => getMediaService().settleUnfinished(userId),
     },

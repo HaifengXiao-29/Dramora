@@ -75,3 +75,18 @@ export function loadSaved(saved: ProfileSnapshot): ProfileFormState {
 export function editField(state: ProfileFormState, field: keyof ProfileFields, value: string): ProfileFormState {
   return { ...state, draft: { ...state.draft, [field]: value } };
 }
+
+/**
+ * The user moved an AI suggestion (review item R-15) into the form: the
+ * given fields are edits like any typed ones — the form becomes dirty and
+ * nothing is saved until the user's own Save (with the revision the form
+ * started from, so a description saved meanwhile is never overwritten).
+ */
+export function applySuggestion(state: ProfileFormState, fields: Partial<ProfileFields>): ProfileFormState {
+  let next = state;
+  for (const key of ["appearance", "wardrobe", "consistentTraits"] as const) {
+    const value = fields[key];
+    if (value !== undefined) next = editField(next, key, value);
+  }
+  return next;
+}
