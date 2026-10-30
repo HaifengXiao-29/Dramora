@@ -23,7 +23,10 @@
     "bench:dry": "vitest run --config vitest.bench.config.mts benchmarks/cli/run.task.ts",
     "bench:demo": "BENCH_DEMO=true vitest run --config vitest.bench.config.mts benchmarks/cli/run.task.ts",
     "bench:live": "BENCH_LIVE=true vitest run --config vitest.bench.config.mts benchmarks/cli/run.task.ts",
-    "bench:compile-check": "vitest run --config vitest.bench.config.mts benchmarks/cli/compile-check.task.ts"
+    "bench:compile-check": "vitest run --config vitest.bench.config.mts benchmarks/cli/compile-check.task.ts",
+    "bench:continuity:dry": "vitest run --config vitest.bench.config.mts benchmarks/cli/continuity.task.ts",
+    "bench:continuity:live": "BENCH_LIVE=true vitest run --config vitest.bench.config.mts benchmarks/cli/continuity.task.ts",
+    "bench:continuity:rescore": "vitest run --config vitest.bench.config.mts benchmarks/cli/continuity-rescore.task.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.131.0",

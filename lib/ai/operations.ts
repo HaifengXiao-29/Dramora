@@ -248,6 +248,57 @@ export const AI_OPERATIONS = {
     deadlineMs: DEADLINE_MS,
     maxAttempts: 2,
   },
+  /**
+   * Script Doctor V2 (lib/continuity/*, lib/ai/prompts/continuity.ts): finds
+   * continuity contradictions across a season, answering with refs and exact
+   * quotes the server checks. Not a product operation yet — no route, no
+   * credits, no database; only the benchmark (benchmarks/continuity/) calls
+   * it, within its spending cap and only after its provider schema passed the
+   * max_tokens: 1 compile check (benchmarks/compile-checks.json). Large: a
+   * whole season goes in, up to 30 issues with quotes come out.
+   */
+  detectContinuity: {
+    promptVersion: "continuity-detect-v1",
+    schemaVersion: "continuity-detect-v1",
+    maxOutputTokens: 16_000,
+    temperature: null,
+    effort: LOW_EFFORT,
+    timeoutMs: LARGE_TIMEOUT_MS,
+    deadlineMs: DEADLINE_MS,
+    maxAttempts: 2,
+  },
+  /**
+   * Script Doctor V2: local patches (exact original → replacement at one ref)
+   * for detected issues. Same status as detectContinuity. v2 (2026-10-30
+   * findings): the prompt asks for every place of the wrong fact in the
+   * episode, no deletions and no new facts; up to six patches per issue (the
+   * provider schema is unchanged).
+   */
+  repairContinuity: {
+    promptVersion: "continuity-repair-v2",
+    schemaVersion: "continuity-repair-v2",
+    maxOutputTokens: 6_000,
+    temperature: null,
+    effort: LOW_EFFORT,
+    timeoutMs: SMALL_TIMEOUT_MS,
+    deadlineMs: DEADLINE_MS,
+    maxAttempts: 2,
+  },
+  /**
+   * Script Doctor V2: an independent model (never the one that detected or
+   * repaired) audits the issues, the applied patches and the issues found
+   * after the repairs. Benchmark only, like detectContinuity.
+   */
+  evaluateContinuity: {
+    promptVersion: "continuity-eval-v1",
+    schemaVersion: "continuity-eval-v1",
+    maxOutputTokens: 16_000,
+    temperature: null,
+    effort: LOW_EFFORT,
+    timeoutMs: LARGE_TIMEOUT_MS,
+    deadlineMs: DEADLINE_MS,
+    maxAttempts: 2,
+  },
 } as const satisfies Record<string, AIOperationConfig & { creditCost?: number }>;
 
 export type AIOperationName = keyof typeof AI_OPERATIONS;

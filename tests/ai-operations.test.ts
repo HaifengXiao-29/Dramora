@@ -43,6 +43,8 @@ const LARGE: AIOperationName[] = [
   "generateEpisodeScript",
   "draftCastLooks",
   "extractLocations",
+  "detectContinuity",
+  "evaluateContinuity",
 ];
 const SMALL: AIOperationName[] = [
   "regenerateStoryCharacter",
@@ -51,6 +53,7 @@ const SMALL: AIOperationName[] = [
   "regenerateEpisodeDialogue",
   "redraftCharacterLook",
   "judgeBenchmarkSeason",
+  "repairContinuity",
 ];
 
 describe("AI operation time budgets", () => {

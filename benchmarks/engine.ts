@@ -1,7 +1,6 @@
 import { z } from "zod";
 
 import { BudgetExhaustedError, BudgetGuard, ConcurrencyLimiter, costUsd, estimateTokens, worstCaseUsd } from "@/benchmarks/budget";
-import type { BenchStage } from "@/benchmarks/config";
 import type { SupportedModel } from "@/lib/ai/config";
 import { isAIError, type AIErrorCode } from "@/lib/ai/errors";
 import { AI_OPERATIONS, type AIOperationName } from "@/lib/ai/operations";
@@ -19,9 +18,12 @@ import type { AIProvider } from "@/lib/ai/provider";
 /** What can end a request: success, an AI failure, a refused budget or a bug. */
 export type CallOutcome = "ok" | AIErrorCode | "BUDGET" | "INTERNAL";
 
+/** A stage name: the season benchmark's (BenchStage) or the Script Doctor's ("detect", "repair", "verify", "evaluate"). */
+export type StageName = string;
+
 export type CallRecord = {
   datasetId: string;
-  stage: BenchStage;
+  stage: StageName;
   /** Which episode, for scripts; null otherwise. */
   episode: number | null;
   model: SupportedModel;
@@ -43,7 +45,7 @@ export type CallRecord = {
 
 export type CallRequest<T> = {
   datasetId: string;
-  stage: BenchStage;
+  stage: StageName;
   episode?: number | null;
   model: SupportedModel;
   operation: AIOperationName;
@@ -61,7 +63,7 @@ export type EngineDeps = {
   limiter: ConcurrencyLimiter;
   now: () => Date;
   /** Lower output caps per stage (never above the operation's own). */
-  outputCaps: Partial<Record<BenchStage, number>>;
+  outputCaps: Partial<Record<StageName, number>>;
   /** Called once per finished request (the runner appends it to the spend ledger). */
   onRecord?: (record: CallRecord) => void;
 };

@@ -168,6 +168,12 @@ const VERIFIED: Record<AIOperationName, Shape> = {
     arrays: 2,
     unions: 0,
   },
+  // Script Doctor V2 (benchmark only; 2026-10-29). PROVISIONAL until `npm run bench:compile-check`
+  // records an accepted max_tokens: 1 check of these exact schemas (benchmarks/compile-checks.json);
+  // the benchmark refuses to call them before that.
+  detectContinuity: { bytes: 2175, sha256: "d79ccf5d93c09eaf8bc1dd99007955a5fae9e9b30af4f3eea5d003f61054a22e", objects: 3, properties: 12, optional: 0, arrays: 2, unions: 0 },
+  repairContinuity: { bytes: 1899, sha256: "f0e262bc2b2a14c83f3bd57ea1d9a79ca5b9f453bf6bb8fc158900029933f66c", objects: 3, properties: 11, optional: 0, arrays: 3, unions: 0 },
+  evaluateContinuity: { bytes: 2719, sha256: "3cfab885e629288a3023efaaa68e8c14b2fa1f24c5ba8f9fbe6d757c7083a106", objects: 5, properties: 19, optional: 0, arrays: 4, unions: 0 },
 };
 
 /**

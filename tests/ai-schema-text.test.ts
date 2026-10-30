@@ -277,6 +277,11 @@ describe("schema versions", () => {
       redraftCharacterLook: "character-look-v1",
       // The benchmark judge (not a product operation): introduced with storable strings.
       judgeBenchmarkSeason: "bench-judge-v1",
+      // Script Doctor V2 (benchmark only): introduced with storable strings.
+      detectContinuity: "continuity-detect-v1",
+      // v2: up to six patches per issue (validation only; the provider schema is v1's).
+      repairContinuity: "continuity-repair-v2",
+      evaluateContinuity: "continuity-eval-v1",
       // Introduced with storable strings (R-15 phase 2): locations keyed by group and location numbers.
       extractLocations: "locations-v1",
     });

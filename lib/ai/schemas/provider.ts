@@ -2,6 +2,7 @@ import type { z } from "zod";
 
 import type { AIOperationName } from "@/lib/ai/operations";
 import { seasonJudgeSchema } from "@/lib/ai/schemas/benchmark";
+import { continuityDetectionSchema, continuityEvaluationSchema, continuityRepairSchema } from "@/lib/ai/schemas/continuity";
 import { dramaAnalysisProviderSchema } from "@/lib/ai/schemas/drama-analysis";
 import { dialogueRegenerationSchema, episodeScriptSchema, sceneRegenerationSchema } from "@/lib/ai/schemas/episode";
 import {
@@ -44,4 +45,8 @@ export const PROVIDER_SCHEMAS = {
   extractLocations: locationExtractionSchema,
   // The benchmark judge (benchmarks/, not a product operation): scores, transitions and issues; all fields required.
   judgeBenchmarkSeason: seasonJudgeSchema,
+  // Script Doctor V2 (benchmark only so far): refs, quotes and enums; all fields required, no union.
+  detectContinuity: continuityDetectionSchema,
+  repairContinuity: continuityRepairSchema,
+  evaluateContinuity: continuityEvaluationSchema,
 } as const satisfies Record<AIOperationName, z.ZodType>;
