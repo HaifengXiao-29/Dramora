@@ -16,6 +16,9 @@ import { renderScreenplay } from "@/lib/episodes/screenplay";
 
 export const LINE_KINDS = ["action", "dialogue"] as const;
 
+/** The most characters a scene lists (sceneSchema), its speakers included (withSpeakersInCast). */
+export const SCENE_CHARACTERS_MAX = 8;
+
 export const scriptLineSchema = z.object({
   kind: z.enum(LINE_KINDS),
   /** The speaking character (dialogue only; null for action). */
@@ -29,7 +32,7 @@ export const sceneSchema = z.object({
   number: z.number().int().min(1).max(EPISODE_LIMITS.scenesMax),
   location: text(120),
   timeOfDay: z.enum(TIMES_OF_DAY.map((t) => t.value) as [string, ...string[]]),
-  characters: z.array(text(80)).min(1).max(8),
+  characters: z.array(text(80)).min(1).max(SCENE_CHARACTERS_MAX),
   summary: text(300),
   lines: z.array(scriptLineSchema).min(1).max(EPISODE_LIMITS.linesPerSceneMax),
   visualDirection: text(400).describe("Camera, framing and what the viewer sees."),
@@ -66,17 +69,45 @@ function checkLines(lines: ScriptLine[], ctx: z.RefinementCtx, path: (string | n
 }
 
 /**
+ * A scene whose cast lists everyone who speaks in it: a dialogue speaker the
+ * model left out of `characters` (the 2026-10-28 test round found two) is
+ * appended, in order of their first line, while the cast has room
+ * (SCENE_CHARACTERS_MAX — a scene already full keeps its list, so no script,
+ * stored or new, is ever refused for it). The production breakdown and the
+ * shot form read the cast from `characters`. Names match exactly after
+ * trimming; nothing else changes.
+ */
+export function withSpeakersInCast(scene: Scene): Scene {
+  const listed = new Set(scene.characters.map((name) => name.trim()));
+  const missing: string[] = [];
+  for (const line of scene.lines) {
+    const speaker = line.kind === "dialogue" ? line.character?.trim() : undefined;
+    if (speaker && !listed.has(speaker) && scene.characters.length + missing.length < SCENE_CHARACTERS_MAX) {
+      listed.add(speaker);
+      missing.push(speaker);
+    }
+  }
+  return missing.length === 0 ? scene : { ...scene, characters: [...scene.characters, ...missing] };
+}
+
+/**
  * The longest screenplay a script may render to: the stored limit, less room
  * for the episode heading added when it is stored.
  */
 export const SCREENPLAY_MAX = EPISODE_LIMITS.scriptTextMax - 200;
 
 /**
- * A script's scenes are numbered 1…n in order, with well-formed lines, and
- * its screenplay fits the stored limit (the schema's maximums alone allow more).
+ * A script's scenes are numbered 1…n in order, with well-formed lines, each
+ * listing everyone who speaks in it (withSpeakersInCast adds a missing
+ * speaker), and its screenplay fits the stored limit (the schema's maximums
+ * alone allow more).
+ * Every script goes through here — a generation, a merged scene or dialogue
+ * rewrite, a free edit and a stored script on read — so the rule holds for
+ * scripts stored before it, too.
  */
 export function parseEpisodeScript(value: unknown) {
   return episodeScriptSchema
+    .transform((script) => ({ ...script, scenes: script.scenes.map(withSpeakersInCast) }))
     .superRefine((script, ctx) => {
       script.scenes.forEach((scene, index) => {
         if (scene.number !== index + 1) {

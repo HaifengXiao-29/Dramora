@@ -266,9 +266,10 @@ describe("schema versions", () => {
       regenerateStoryCharacter: "story-character-v2",
       regenerateOutlineEpisode: "outline-episode-v2",
       // v3: every scene lists everyone who speaks in it (withSpeakersInCast); the provider schema is v2's.
-      generateEpisodeScript: "episode-script-v2",
+      // v3: every scene lists everyone who speaks in it (withSpeakersInCast); the provider schema is v2's.
+      generateEpisodeScript: "episode-script-v3",
       // A scene regeneration stores the whole script: the same schema.
-      regenerateEpisodeScene: "episode-script-v2",
+      regenerateEpisodeScene: "episode-script-v3",
       // Introduced with storable strings: the model answers only the rewritten lines.
       regenerateEpisodeDialogue: "episode-dialogue-v1",
       // Introduced with storable strings (R-15): looks keyed by the character's number.

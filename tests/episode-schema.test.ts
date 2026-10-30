@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import {
   LINE_KINDS,
+  SCENE_CHARACTERS_MAX,
   SCREENPLAY_MAX,
   dialogueLineIndices,
   dialogueRegenerationSchema,
@@ -18,6 +19,7 @@ import {
   type EpisodeScript,
   type Scene,
   type ScriptLine,
+  withSpeakersInCast,
 } from "@/lib/ai/schemas/episode";
 import { EPISODE_LIMITS, TIMES_OF_DAY } from "@/lib/config/episodes";
 import { renderScreenplay } from "@/lib/episodes/screenplay";
@@ -374,6 +376,43 @@ describe("parseSceneInScript", () => {
     const result = parseSceneInScript({ scene: rewritten(2) }, swapped, 2);
     expect(pathsOf(result)).toEqual(["scene.number", "scene"]);
     expect(result.error?.issues[1].message).toBe("Doesn't fit the rest of the episode's script.");
+  });
+});
+
+describe("every scene lists everyone who speaks in it (withSpeakersInCast)", () => {
+  /** Scene 2 with Vivian speaking but not listed (the 2026-10-28 test round's case). */
+  const unlisted = (): Scene => ({ ...sampleScene(2), lines: [...sampleScene(2).lines, dialogue("Vivian Cole", "Admiring our cars?")] });
+
+  it("appends a missing speaker, once, in order of their first line, and changes nothing else", () => {
+    const scene: Scene = { ...unlisted(), lines: [...unlisted().lines, dialogue(" 死者 ", "账本在船厂。"), dialogue("Vivian Cole", "Well?")] };
+    expect(withSpeakersInCast(scene)).toEqual({ ...scene, characters: ["Mara Quinn", "Elias Venn", "Vivian Cole", "死者"] });
+    const listed = sampleScene(1);
+    expect(withSpeakersInCast(listed)).toBe(listed);
+  });
+
+  it("holds for a generated script, a regenerated scene, rewritten dialogue and a stored script", () => {
+    const script = sampleEpisodeScript(3);
+    const withUnlisted = { ...script, scenes: [script.scenes[0], unlisted(), script.scenes[2]] };
+    const expected = ["Mara Quinn", "Elias Venn", "Vivian Cole"];
+
+    expect(parseEpisodeScript(withUnlisted).data?.scenes[1].characters).toEqual(expected);
+    expect(parseStoredEpisodeScript(withUnlisted).data?.scenes[1].characters).toEqual(expected);
+    expect(parseSceneInScript({ scene: unlisted() }, script, 2).data?.scenes[1].characters).toEqual(expected);
+    const rewritten = parseDialogueInScript(
+      { dialogue: [entry(1), entry(2), entry(3)] },
+      { ...script, scenes: [script.scenes[0], { ...unlisted(), characters: ["Mara Quinn", "Elias Venn"] }, script.scenes[2]] },
+      2,
+    );
+    expect(rewritten.data?.scenes[1].characters).toEqual(expected);
+  });
+
+  it("adds speakers only while the cast has room: a full scene keeps its list and is never refused", () => {
+    const full = Array.from({ length: SCENE_CHARACTERS_MAX }, (_, index) => `Extra ${index + 1}`);
+    const crowded: Scene = { ...sampleScene(2), characters: full };
+    expect(withSpeakersInCast(crowded)).toBe(crowded);
+    expect(parseEpisodeScript(scriptWith((script) => (script.scenes[1] = crowded))).data?.scenes[1].characters).toEqual(full);
+    const almost: Scene = { ...sampleScene(2), characters: full.slice(0, SCENE_CHARACTERS_MAX - 1) };
+    expect(withSpeakersInCast(almost).characters).toEqual([...full.slice(0, SCENE_CHARACTERS_MAX - 1), "Mara Quinn"]);
   });
 });
 

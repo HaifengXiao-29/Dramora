@@ -682,6 +682,15 @@ describe("the Characters & locations section", () => {
     expect(part).toContain("Remove<span> Town archive</span>");
   });
 
+  it("quotes the location's name once in the Chinese Merge and Remove dialogs", () => {
+    const part = locationsPart(render(section(populated(), { i18n: ZH_APP }), "zh-CN"));
+    expect(part).toContain(`<h2 data-slot="dialog-title">将「Town archive」合并到另一个场景？</h2>`);
+    expect(part).toContain("它的场次会移到你选择的场景，「Town archive」会被删除。");
+    expect(part).toContain(`<h2 data-slot="dialog-title">删除「Town archive」？</h2>`);
+    expect(part).toContain("（将「Town archive」合并到另一个场景）");
+    expect(part).not.toContain("「「");
+  });
+
   it("disables Add location at the story's limit, saying why", () => {
     const many = Array.from({ length: VISUAL_BIBLE_LOCATION_LIMITS.perStory }, (_, index) =>
       locationOf(`00000000-0000-4000-8000-0000000009${String(index).padStart(2, "0")}`, `Place ${index}`),

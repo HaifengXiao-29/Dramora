@@ -264,8 +264,8 @@ export function MergeLocationDialog({
       </DialogTrigger>
       <DialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{t(m.mergeDialog.title, { name: quotedName(name, i18n) })}</DialogTitle>
-          <DialogDescription>{t(m.mergeDialog.description, { name: quotedName(name, i18n) })}</DialogDescription>
+          <DialogTitle>{t(m.mergeDialog.title, { name })}</DialogTitle>
+          <DialogDescription>{t(m.mergeDialog.description, { name })}</DialogDescription>
         </DialogHeader>
         <form
           onSubmit={async (event) => {
@@ -356,7 +356,7 @@ export function RemoveLocationDialog({
       </DialogTrigger>
       <DialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{t(m.removeDialog.title, { name: quotedName(name, i18n) })}</DialogTitle>
+          <DialogTitle>{t(m.removeDialog.title, { name })}</DialogTitle>
           <DialogDescription>{m.removeDialog.description}</DialogDescription>
         </DialogHeader>
         <form
