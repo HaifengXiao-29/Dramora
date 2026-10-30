@@ -1,6 +1,7 @@
 import type { z } from "zod";
 
 import type { AIOperationName } from "@/lib/ai/operations";
+import { seasonJudgeSchema } from "@/lib/ai/schemas/benchmark";
 import { dramaAnalysisProviderSchema } from "@/lib/ai/schemas/drama-analysis";
 import { dialogueRegenerationSchema, episodeScriptSchema, sceneRegenerationSchema } from "@/lib/ai/schemas/episode";
 import {
@@ -41,4 +42,6 @@ export const PROVIDER_SCHEMAS = {
   redraftCharacterLook: castLooksSchema,
   // The visual bible's locations (R-15 phase 2, 2026-10-18): groups and saved locations by number, all fields required, no union.
   extractLocations: locationExtractionSchema,
+  // The benchmark judge (benchmarks/, not a product operation): scores, transitions and issues; all fields required.
+  judgeBenchmarkSeason: seasonJudgeSchema,
 } as const satisfies Record<AIOperationName, z.ZodType>;

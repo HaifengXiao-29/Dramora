@@ -231,6 +231,23 @@ export const AI_OPERATIONS = {
     deadlineMs: DEADLINE_MS,
     maxAttempts: 2,
   },
+  /**
+   * The benchmark judge (benchmarks/, lib/ai/prompts/benchmark.ts): an
+   * independent model scores a generated season. Not a product operation —
+   * no route, no credits, no database; the benchmark runner calls it only
+   * within its spending cap, and only after its provider schema passed the
+   * max_tokens: 1 compile check (benchmarks/compile-check.ts).
+   */
+  judgeBenchmarkSeason: {
+    promptVersion: "bench-judge-v1",
+    schemaVersion: "bench-judge-v1",
+    maxOutputTokens: 6_000,
+    temperature: null,
+    effort: LOW_EFFORT,
+    timeoutMs: SMALL_TIMEOUT_MS,
+    deadlineMs: DEADLINE_MS,
+    maxAttempts: 2,
+  },
 } as const satisfies Record<string, AIOperationConfig & { creditCost?: number }>;
 
 export type AIOperationName = keyof typeof AI_OPERATIONS;

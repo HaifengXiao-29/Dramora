@@ -1,0 +1,28 @@
+{
+  "checks": [
+    {
+      "operation": "judgeBenchmarkSeason",
+      "sha256": "cb0de5a11e87aaf63795ca0d58d052002c9b9491788b6d650c811dad9cd7c771",
+      "model": "claude-sonnet-5-5",
+      "result": "accepted",
+      "detail": null,
+      "checkedAt": "2026-10-29T02:28:49.637Z"
+    },
+    {
+      "operation": "judgeBenchmarkSeason",
+      "sha256": "cb0de5a11e87aaf63795ca0d58d052002c9b9491788b6d650c811dad9cd7c771",
+      "model": "claude-opus-5-5",
+      "result": "accepted",
+      "detail": null,
+      "checkedAt": "2026-10-29T02:28:50.852Z"
+    },
+    {
+      "operation": "judgeBenchmarkSeason",
+      "sha256": "cb0de5a11e87aaf63795ca0d58d052002c9b9491788b6d650c811dad9cd7c771",
+      "model": "claude-fable-5-1",
+      "result": "accepted",
+      "detail": null,
+      "checkedAt": "2026-10-29T02:28:51.615Z"
+    }
+  ]
+}

@@ -19,7 +19,11 @@
     "test:integration": "vitest run --config vitest.integration.config.mts",
     "db:types:local": "supabase gen types typescript --local > types/database.ts",
     "test:db:docker": "docker run --rm -u postgres -e PG_BIN=/usr/lib/postgresql/17/bin -v \"$PWD\":/repo:ro -w /repo postgres:17 bash scripts/test-db.sh",
-    "stripe:setup": "node scripts/stripe-setup.mts"
+    "stripe:setup": "node scripts/stripe-setup.mts",
+    "bench:dry": "vitest run --config vitest.bench.config.mts benchmarks/cli/run.task.ts",
+    "bench:demo": "BENCH_DEMO=true vitest run --config vitest.bench.config.mts benchmarks/cli/run.task.ts",
+    "bench:live": "BENCH_LIVE=true vitest run --config vitest.bench.config.mts benchmarks/cli/run.task.ts",
+    "bench:compile-check": "vitest run --config vitest.bench.config.mts benchmarks/cli/compile-check.task.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.131.0",

@@ -275,6 +275,8 @@ describe("schema versions", () => {
       // Introduced with storable strings (R-15): looks keyed by the character's number.
       draftCastLooks: "cast-looks-v1",
       redraftCharacterLook: "character-look-v1",
+      // The benchmark judge (not a product operation): introduced with storable strings.
+      judgeBenchmarkSeason: "bench-judge-v1",
       // Introduced with storable strings (R-15 phase 2): locations keyed by group and location numbers.
       extractLocations: "locations-v1",
     });

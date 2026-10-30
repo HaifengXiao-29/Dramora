@@ -50,6 +50,7 @@ const SMALL: AIOperationName[] = [
   "regenerateEpisodeScene",
   "regenerateEpisodeDialogue",
   "redraftCharacterLook",
+  "judgeBenchmarkSeason",
 ];
 
 describe("AI operation time budgets", () => {

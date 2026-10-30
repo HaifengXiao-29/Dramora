@@ -156,6 +156,18 @@ const VERIFIED: Record<AIOperationName, Shape> = {
     arrays: 3,
     unions: 0,
   },
+  // The benchmark judge (benchmarks/; not a product operation). Compile-checked 2026-10-29 on every
+  // supported model with `npm run bench:compile-check` (benchmarks/compile-checks.ts), all accepted; the
+  // runner calls the judge only while benchmarks/compile-checks.json records a pass for this exact hash.
+  judgeBenchmarkSeason: {
+    bytes: 2196,
+    sha256: "cb0de5a11e87aaf63795ca0d58d052002c9b9491788b6d650c811dad9cd7c771",
+    objects: 8,
+    properties: 24,
+    optional: 0,
+    arrays: 2,
+    unions: 0,
+  },
 };
 
 /**
