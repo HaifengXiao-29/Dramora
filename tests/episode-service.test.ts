@@ -599,6 +599,24 @@ describe("generate — episode script", () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
+  it("saves the script with its Chinese punctuation made full-width, in the content and the screenplay", async () => {
+    const { service, store, provider } = setup();
+    const story = store.seedStory();
+    const script = sampleEpisodeScript(3);
+    script.openingHook = "门被推开,雨声灌进来";
+    script.scenes[0].lines[1] = { kind: "dialogue", character: "Mara Quinn", text: "你是谁?", direction: "低声,警惕" };
+    provider.respondWith(script);
+
+    const outcome = await service.generate(store.generation(story));
+
+    const saved = store.versions.get(outcome.versionId)!;
+    const content = saved.content as typeof script;
+    expect(content.openingHook).toBe("门被推开，雨声灌进来");
+    expect(content.scenes[0].lines[1]).toMatchObject({ text: "你是谁？", direction: "低声，警惕" });
+    expect(saved.script_text).toContain("你是谁？");
+    expect(saved.script_text).not.toContain("你是谁?");
+  });
+
   it("records the request with the server's cost, provider, model, versions and the story version it was written from", async () => {
     const { service, store, provider } = setup();
     const story = store.seedStory();

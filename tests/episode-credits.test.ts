@@ -48,7 +48,8 @@ describe("Episode Generator AI operations", () => {
     expect(AI_OPERATIONS.regenerateEpisodeScene.schemaVersion).toBe(AI_OPERATIONS.generateEpisodeScript.schemaVersion);
     // The dialogue rewrite answers in its own (smaller) contract, merged into the package on the server.
     expect(AI_OPERATIONS.regenerateEpisodeDialogue.promptVersion).toBe("episode-dialogue-v1");
-    expect(AI_OPERATIONS.regenerateEpisodeDialogue.schemaVersion).toBe("episode-dialogue-v1");
+    // v2: the rewritten lines' Chinese punctuation is made full-width before validation.
+    expect(AI_OPERATIONS.regenerateEpisodeDialogue.schemaVersion).toBe("episode-dialogue-v2");
   });
 
   it("gives the dialogue rewrite the scene regeneration's size and time class", () => {

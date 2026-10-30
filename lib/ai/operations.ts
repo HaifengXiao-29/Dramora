@@ -127,10 +127,12 @@ export const AI_OPERATIONS = {
    * An episode script with its production breakdown (scenes, lines,
    * visual/audio direction). v3: every scene lists everyone who speaks in it
    * (withSpeakersInCast, lib/ai/schemas/episode.ts); the provider schema is v2's.
+   * v4: the half-width punctuation of Chinese text is made full-width before
+   * validation (parseGeneratedEpisodeScript); the provider schema is unchanged.
    */
   generateEpisodeScript: {
     promptVersion: "episode-script-v4",
-    schemaVersion: "episode-script-v3",
+    schemaVersion: "episode-script-v4",
     maxOutputTokens: 16_000,
     temperature: null,
     effort: LOW_EFFORT,
@@ -141,7 +143,7 @@ export const AI_OPERATIONS = {
   /** One scene of an episode script, rewritten in the context of the rest. */
   regenerateEpisodeScene: {
     promptVersion: "episode-scene-v2",
-    schemaVersion: "episode-script-v3",
+    schemaVersion: "episode-script-v4",
     maxOutputTokens: 6_000,
     temperature: null,
     effort: LOW_EFFORT,
@@ -165,7 +167,8 @@ export const AI_OPERATIONS = {
    */
   regenerateEpisodeDialogue: {
     promptVersion: "episode-dialogue-v1",
-    schemaVersion: "episode-dialogue-v1",
+    // v2: the rewritten lines' Chinese punctuation is made full-width (parseDialogueInScript).
+    schemaVersion: "episode-dialogue-v2",
     maxOutputTokens: 6_000,
     temperature: null,
     effort: LOW_EFFORT,

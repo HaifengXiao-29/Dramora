@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { withFullWidthPunctuation } from "@/lib/ai/schemas/cjk-punctuation";
 import { optionalText, text } from "@/lib/ai/schemas/text";
 import { EPISODE_LIMITS, TIMES_OF_DAY } from "@/lib/config/episodes";
 import { renderScreenplay } from "@/lib/episodes/screenplay";
@@ -129,6 +130,16 @@ export function parseEpisodeScript(value: unknown) {
     .safeParse(value);
 }
 
+/**
+ * A newly generated script (generateEpisodeScript): the model's answer with
+ * the half-width punctuation of its Chinese text made full-width
+ * (lib/ai/schemas/cjk-punctuation.ts), then parseEpisodeScript. Only for the
+ * model's answers — stored scripts and a user's edits are never rewritten.
+ */
+export function parseGeneratedEpisodeScript(value: unknown) {
+  return parseEpisodeScript(withFullWidthPunctuation(value));
+}
+
 /** A regenerated scene keeps its number and has well-formed lines. */
 export function parseSceneRegeneration(value: unknown, number: number) {
   return sceneRegenerationSchema
@@ -168,7 +179,8 @@ function toSceneIssue(issue: z.core.$ZodIssue, index: number): z.core.$ZodIssue 
  * retry's correction note points at the scene it wrote, not at the script.
  */
 export function parseSceneInScript(value: unknown, script: EpisodeScript, number: number): z.ZodSafeParseResult<EpisodeScript> {
-  const regenerated = parseSceneRegeneration(value, number);
+  // The model's answer only (as parseGeneratedEpisodeScript): the rest of the stored script stays as it is.
+  const regenerated = parseSceneRegeneration(withFullWidthPunctuation(value), number);
   if (!regenerated.success) return { success: false, error: new z.ZodError(regenerated.error.issues) as z.ZodError<EpisodeScript> };
   const index = script.scenes.findIndex((scene) => scene.number === number);
   const merged = parseEpisodeScript({
@@ -304,7 +316,8 @@ export function parseDialogueInScript(value: unknown, script: EpisodeScript, num
     const issue: z.core.$ZodIssue = { code: "custom", path: [], message: `Scene ${number} isn't in the script.` };
     return { success: false, error: new z.ZodError([issue]) as z.ZodError<EpisodeScript> };
   }
-  const rewritten = parseDialogueRegeneration(value, dialogueLineIndices(scene));
+  // The model's answer only (as parseGeneratedEpisodeScript): the rest of the stored script stays as it is.
+  const rewritten = parseDialogueRegeneration(withFullWidthPunctuation(value), dialogueLineIndices(scene));
   if (!rewritten.success) return { success: false, error: new z.ZodError(rewritten.error.issues) as z.ZodError<EpisodeScript> };
   const merged = parseEpisodeScript({
     ...script,

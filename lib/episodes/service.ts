@@ -18,7 +18,7 @@ import { getAIQuota } from "@/lib/ai/quota";
 import {
   dialogueLineIndices,
   parseDialogueInScript,
-  parseEpisodeScript,
+  parseGeneratedEpisodeScript,
   parseSceneInScript,
   parseStoredEpisodeScript,
   type EpisodeScript,
@@ -296,7 +296,7 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
           direction,
         }),
         schema: PROVIDER_SCHEMAS.generateEpisodeScript,
-        validate: parseEpisodeScript,
+        validate: parseGeneratedEpisodeScript,
       };
     } else {
       if (!current || !storyContent) throw new EpisodeError("NOT_READY");

@@ -266,12 +266,12 @@ describe("schema versions", () => {
       regenerateStoryCharacter: "story-character-v2",
       regenerateOutlineEpisode: "outline-episode-v2",
       // v3: every scene lists everyone who speaks in it (withSpeakersInCast); the provider schema is v2's.
-      // v3: every scene lists everyone who speaks in it (withSpeakersInCast); the provider schema is v2's.
-      generateEpisodeScript: "episode-script-v3",
+      // v4: Chinese text's half-width punctuation is made full-width before validation.
+      generateEpisodeScript: "episode-script-v4",
       // A scene regeneration stores the whole script: the same schema.
-      regenerateEpisodeScene: "episode-script-v3",
-      // Introduced with storable strings: the model answers only the rewritten lines.
-      regenerateEpisodeDialogue: "episode-dialogue-v1",
+      regenerateEpisodeScene: "episode-script-v4",
+      // Introduced with storable strings: the model answers only the rewritten lines. v2: full-width punctuation.
+      regenerateEpisodeDialogue: "episode-dialogue-v2",
       // Introduced with storable strings (R-15): looks keyed by the character's number.
       draftCastLooks: "cast-looks-v1",
       redraftCharacterLook: "character-look-v1",
