@@ -33,7 +33,7 @@ import type { StoryRecord } from "@/lib/stories/repository";
 import type { SavedLook } from "@/lib/visual-bible/digest";
 import { VISUAL_BIBLE_ERROR_MESSAGES, VisualBibleError, type VisualBibleErrorCode } from "@/lib/visual-bible/errors";
 import type { LocationSceneRow } from "@/lib/visual-bible/locations";
-import type { LookRunQueries, LookRunRecord } from "@/lib/visual-bible/look-words";
+import { latestLookWords, type LookRunQueries, type LookRunRecord } from "@/lib/visual-bible/look-words";
 import {
   VISUAL_BIBLE_BUSY,
   type LocationRepository,
@@ -1931,6 +1931,117 @@ describe("a redraft of a character the current story makes a minor (V-4)", () =>
       runId: earlier.id,
       replayed: true,
     });
+  });
+});
+
+describe("the minors backstop (lib/visual-bible/minors.ts)", () => {
+  /** The sample story with Juno Park (cast number 3) made seventeen by the bible. */
+  function minorJuno(): StoryContent {
+    const content = withOutline(3);
+    const characters = content.bible.characters.map((character) =>
+      character.name === "Juno Park" ? { ...character, personality: "Seventeen, cheerful, nosy, fiercely loyal." } : character,
+    );
+    return { ...content, bible: { ...content.bible, characters } };
+  }
+
+  const youngLook = (number: number) => ({
+    number,
+    appearance: "十八九岁的年轻女性，身形纤细，圆脸，大眼睛。",
+    wardrobe: "蓝白色校服外套，白色运动鞋。",
+    consistentTraits: "蓝色双肩书包。",
+  });
+
+  it("refuses a redraft of a character the bible makes a minor before anything is claimed or charged", async () => {
+    const context = setup();
+    const story = context.store.seedStory(minorJuno());
+
+    await expectVisualBibleError(context.service.generate(lookRequest(story, "Juno Park")), "CHARACTER_SKIPPED_MINOR");
+
+    expect(context.provider.requests).toHaveLength(0);
+    expect(context.credits.deduct).not.toHaveBeenCalled();
+    expect(context.store.runs.size).toBe(0);
+    expect(vi.mocked(logger.info).mock.calls).toContainEqual(["visual_bible.redraft_refused_minor", { userId: USER, storyId: story.id, reason: "stated_age" }]);
+  });
+
+  it("skips a character the bible makes a minor even when the model drafted a look for them", async () => {
+    const context = setup();
+    const story = context.store.seedStory(minorJuno());
+    context.provider.respondWith(answer(3));
+
+    const outcome = await context.service.generate(castRequest(story));
+
+    expect(outcome).toMatchObject({ status: "completed", skippedCount: 1 });
+    const result = context.store.runs.get(outcome.runId)!.result as { characters: { name: string }[]; skipped: { name: string }[] };
+    expect(result.characters.map((character) => character.name)).toEqual(["Mara Quinn", "Elias Venn"]);
+    expect(result.skipped.map((character) => character.name)).toEqual(["Juno Park"]);
+    expect(context.credits.balance(USER)).toBe(BALANCE - CAST_COST);
+    expect(vi.mocked(logger.warn).mock.calls).toContainEqual(["visual_bible.minor_guard", { runId: outcome.runId, kind: "cast_looks", forced: 1, dropped: 0 }]);
+  });
+
+  it("drops a look that reads as a minor redrawn as an adult, without recording a skip", async () => {
+    const context = setup();
+    const story = context.store.seedStory();
+    const drafted = answer(3);
+    context.provider.respondWith({ ...drafted, characters: drafted.characters.map((look) => (look.number === 3 ? youngLook(3) : look)) });
+
+    const outcome = await context.service.generate(castRequest(story));
+
+    expect(outcome).toMatchObject({ status: "completed", skippedCount: 0 });
+    const result = context.store.runs.get(outcome.runId)!.result as { characters: { name: string }[]; skipped: unknown[] };
+    expect(result.characters.map((character) => character.name)).toEqual(["Mara Quinn", "Elias Venn"]);
+    expect(result.skipped).toEqual([]);
+    expect(vi.mocked(logger.warn).mock.calls).toContainEqual(["visual_bible.minor_guard", { runId: outcome.runId, kind: "cast_looks", forced: 0, dropped: 1 }]);
+  });
+
+  it("settles a redraft whose only look is dropped as REFUSED, refunded", async () => {
+    const context = setup();
+    const story = context.store.seedStory();
+    context.provider.respondWith({ characters: [youngLook(1)], skipped: [] });
+
+    await expectVisualBibleError(context.service.generate(lookRequest(story, "Juno Park")), "REFUSED");
+
+    const [run] = context.store.runs.values();
+    expect(run).toMatchObject({ status: "failed", error_code: "REFUSED", credits_refunded: true });
+    expect(context.credits.balance(USER)).toBe(BALANCE);
+  });
+
+  it("never shows a stored look that reads as a minor, and skips what the bible makes a minor whatever the runs say", () => {
+    const castRun = (result: unknown, completedAt: string): LookRunRecord => ({
+      id: randomUUID(),
+      user_id: USER,
+      story_id: randomUUID(),
+      kind: "cast_looks",
+      target_name_key: null,
+      story_version_id: "v-current",
+      status: "completed",
+      result,
+      error_code: null,
+      credits_charged: CAST_COST,
+      credits_refunded: false,
+      created_at: completedAt,
+      updated_at: completedAt,
+      completed_at: completedAt,
+    });
+    const drafted = answer(3);
+    const older = castRun(toVisualBibleResult(answer(3), SAMPLE_CAST), new Date(START).toISOString());
+    const newer = castRun(
+      toVisualBibleResult({ ...drafted, characters: drafted.characters.map((look) => (look.number === 2 ? youngLook(2) : look)) }, SAMPLE_CAST),
+      new Date(START + MINUTE).toISOString(),
+    );
+
+    const words = latestLookWords([older, newer], "v-current", { userId: USER }, new Map([["mara quinn", "Mara Quinn"]]));
+
+    // Elias's newest look reads as a minor: hidden, and the older look isn't brought back.
+    expect(Object.keys(words.drafts)).toEqual(["juno park"]);
+    expect(words.skipped["mara quinn"]).toEqual({
+      nameKey: "mara quinn",
+      name: "Mara Quinn",
+      runId: newer.id,
+      storyVersionId: "v-current",
+      fromCurrentStoryVersion: true,
+    });
+    expect(Object.hasOwn(words.skipped, "elias venn")).toBe(false);
+    expect(loggedEvents("warn")).toContain("visual_bible.stored_draft_hidden");
   });
 });
 

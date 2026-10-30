@@ -2333,7 +2333,8 @@ describe("the cast's drafted looks on the story page (R-15; new renders)", () =>
 
   it("reads them with the references only: the current version's cast, media available", async () => {
     await looksPage(lookDrafts());
-    expect(looks.getStoryLookDrafts).toHaveBeenCalledWith(STORY_ID, V1);
+    // With the characters the current bible makes minors (lib/visual-bible/minors.ts): none in the sample bible.
+    expect(looks.getStoryLookDrafts).toHaveBeenCalledWith(STORY_ID, V1, new Map());
 
     looks.getStoryLookDrafts.mockClear();
     mocks.getAvailability.mockResolvedValue({ available: false, reason: "no_access" });

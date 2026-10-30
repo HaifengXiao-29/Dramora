@@ -11,11 +11,12 @@ import { MEDIA_LIMITS } from "@/lib/config/media";
 import { RATE_LIMITS } from "@/lib/config/rate-limits";
 import { logger } from "@/lib/logger";
 import { MEDIA_TIMINGS, getMediaConfig, type MediaConfig } from "@/lib/media/config";
-import { MediaError, type MediaErrorCode } from "@/lib/media/errors";
+import { MEDIA_ERROR_MESSAGES, MediaError, type MediaErrorCode } from "@/lib/media/errors";
 import { imageJobInputSchema, videoJobInputSchema } from "@/lib/media/job-input";
 import { MediaRuleError, STORY_BUSY, type MediaAssetRow, type MediaCharacterRow } from "@/lib/media/repository";
 import { mediaCreditReference } from "@/lib/media/settlement";
 import { createMediaService, productionVideoTermsConfirmed } from "@/lib/media/service";
+import { sampleStoryBible } from "@/tests/support/fake-ai";
 import { FAKE_IMAGE_PRICES, FAKE_VIDEO_PRICES_PER_SECOND, FakeImageProvider, FakeVideoProvider } from "@/tests/support/fake-media";
 import { OTHER_USER, ROOMY_CAPS, USER, createMediaHarness, type MediaHarness } from "@/tests/support/media-harness";
 
@@ -1278,6 +1279,70 @@ describe("starting a character reference: the shown profile and a described appe
     expect(h.repo.callsOf("claimJob")).toHaveLength(0);
     expect(h.ledger.deductCalls).toHaveLength(0);
     expect(h.counters.used("mediaAttempts", USER)).toBe(0);
+  });
+
+  describe("the minors backstop (MINOR_CHARACTER, lib/visual-bible/minors.ts)", () => {
+    /** The sample bible with Juno Park made seventeen. */
+    const minorJunoBible = () => {
+      const bible = sampleStoryBible();
+      return {
+        ...bible,
+        characters: bible.characters.map((character) =>
+          character.name === "Juno Park" ? { ...character, personality: "Seventeen, cheerful, nosy, fiercely loyal." } : character,
+        ),
+      };
+    };
+
+    const expectNothingStarted = (h: MediaHarness) => {
+      expect(h.repo.callsOf("claimJob")).toHaveLength(0);
+      expect(h.repo.reservations.size).toBe(0);
+      expect(h.ledger.deductCalls).toHaveLength(0);
+      expect(h.counters.used("mediaAttempts", USER)).toBe(0);
+    };
+
+    it("refuses a reference of a character the story's bible makes a minor, before claiming", async () => {
+      const h = createMediaHarness();
+      const story = h.seedStory(USER, minorJunoBible());
+      const juno = h.seedCharacter(USER, story, "Juno Park");
+
+      await expectMediaError(h.start({ kind: "character_reference", subjectId: juno.id }), "MINOR_CHARACTER");
+      expectNothingStarted(h);
+      expect(vi.mocked(logger.warn).mock.calls).toContainEqual([
+        "media.minor_refused",
+        { userId: USER, kind: "character_reference", characterId: juno.id, reason: "stated_age" },
+      ]);
+      // An adult of the same story is unaffected.
+      const mara = h.seedCharacter(USER, story, "Mara Quinn");
+      await expect(h.start({ kind: "character_reference", subjectId: mara.id })).resolves.toMatchObject({ replayed: false });
+    });
+
+    it("refuses a reference whose saved description describes a minor, whatever the bible says", async () => {
+      const h = createMediaHarness();
+      const story = h.seedStory();
+      const student = h.repo.seedCharacter({ userId: USER, storyId: story.id, name: "Juno Park", appearance: "17岁高中生，扎马尾。" });
+      const uniform = h.repo.seedCharacter({ userId: USER, storyId: story.id, name: "Mara Quinn", appearance: "Late twenties.", wardrobe: "A navy school uniform." });
+
+      await expectMediaError(h.start({ kind: "character_reference", subjectId: student.id }), "MINOR_CHARACTER");
+      await expectMediaError(h.start({ kind: "character_reference", subjectId: uniform.id }), "MINOR_CHARACTER");
+      expectNothingStarted(h);
+    });
+
+    it("refuses a keyframe or clip of a shot with such a character, before claiming", async () => {
+      const h = createMediaHarness();
+      const story = h.seedStory(USER, minorJunoBible());
+      const juno = h.seedCharacter(USER, story, "Juno Park");
+      await h.approvedReference(juno);
+      const shot = await h.seedShot({ characters: [juno], keyframe: true });
+
+      await expectMediaError(h.start({ kind: "keyframe", subjectId: shot.id }), "MINOR_CHARACTER");
+      await expectMediaError(h.start({ kind: "video_clip", subjectId: shot.id }), "MINOR_CHARACTER");
+      expectNothingStarted(h);
+    });
+
+    it("is a refusal that started nothing (not tracked) with a message that says nothing was charged", () => {
+      expect(MEDIA_ERROR_MESSAGES.MINOR_CHARACTER).toMatch(/under 18/);
+      expect(MEDIA_ERROR_MESSAGES.MINOR_CHARACTER).toMatch(/haven't been charged/);
+    });
   });
 
   it("checks again right after the claim: a save that landed meanwhile undoes the claim, nothing charged", async () => {

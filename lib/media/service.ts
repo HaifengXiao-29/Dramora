@@ -50,6 +50,7 @@ import { getMediaQuota, type MediaQuota } from "@/lib/media/quota";
 import { mediaCreditReference, mediaSettlement } from "@/lib/media/settlement";
 import { createStoryRepository, type StoryRepository } from "@/lib/stories/repository";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { bibleMakesMinor, profileSuggestsMinor } from "@/lib/visual-bible/minors";
 import {
   characterProfileSchema,
   createShotSchema,
@@ -446,6 +447,33 @@ export function createMediaService(deps: MediaServiceDeps) {
     const user = requireUser(userId);
     await requireMedia(user, "image");
     return ensureProfile(user, storyId, name);
+  }
+
+  /**
+   * The minors backstop (content rule D-21; lib/visual-bible/minors.ts):
+   * never an image or clip of a character the story's current bible makes a
+   * minor, or whose saved description describes one (an age under 18, teen
+   * words, school clothes) — whatever the prompt says. Refused before
+   * anything is claimed or charged (MINOR_CHARACTER). A bible that can't be
+   * read leaves the description check.
+   */
+  async function refuseMinors(user: string, kind: MediaJobKind, storyId: string, characters: readonly MediaCharacterRow[]): Promise<void> {
+    if (characters.length === 0) return;
+    const record = await deps.stories.findStory(user, storyId);
+    const parsed = record?.current_version_id
+      ? parseStoryContent(await deps.stories.findVersionContent(user, record.id, record.current_version_id))
+      : null;
+    const bible = parsed?.success ? parsed.data.bible : null;
+    for (const character of characters) {
+      const inBible = bible?.characters.find((candidate) => nameKey(candidate.name) === character.name_key) ?? null;
+      const reason =
+        (bible && inBible ? bibleMakesMinor(bible, inBible) : null) ??
+        profileSuggestsMinor({ appearance: character.appearance, wardrobe: character.wardrobe, consistentTraits: character.consistent_traits });
+      if (reason) {
+        logger.warn("media.minor_refused", { userId: user, kind, characterId: character.id, reason });
+        throw new MediaError("MINOR_CHARACTER");
+      }
+    }
   }
 
   /** ensureCharacterProfile without the gate (the caller passed it). */
@@ -1027,6 +1055,9 @@ export function createMediaService(deps: MediaServiceDeps) {
     }
     // A keyframe or clip of the direction the page showed (not one edited in another tab since).
     if (shot && shot.revision !== shotRevision) throw new MediaError("SHOT_CHANGED");
+    // Never an image or clip of a character the story or their description makes a minor.
+    if (character) await refuseMinors(user, kind, character.story_id, [character]);
+    if (shot) await refuseMinors(user, kind, shot.story_id, await repo.findCharacters(user, await repo.findShotCharacterIds(user, shot.id)));
 
     const plan =
       kind === "character_reference"

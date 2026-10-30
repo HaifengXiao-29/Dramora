@@ -11,7 +11,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { parseStoryContent, type StoryContent } from "@/lib/ai/schemas/story";
+import { parseStoryContent, type StoryBible, type StoryContent } from "@/lib/ai/schemas/story";
 import { RATE_LIMITS } from "@/lib/config/rate-limits";
 import type { MediaConfig, MediaSpendCaps } from "@/lib/media/config";
 import { createMediaQuota, type MediaQuotaCounters } from "@/lib/media/quota";
@@ -111,7 +111,7 @@ export function createMediaHarness(
   // Stories: the user's story with the sample bible as its current version.
   const stories = new Map<string, StoryRecord>();
   const storyContent = new Map<string, { storyId: string; userId: string; content: StoryContent }>();
-  function seedStory(userId = USER): StoryRecord {
+  function seedStory(userId = USER, bible: StoryBible = sampleStoryBible()): StoryRecord {
     const versionId = randomUUID();
     const story: StoryRecord = {
       id: randomUUID(),
@@ -128,7 +128,7 @@ export function createMediaHarness(
       current_version_id: versionId,
     };
     stories.set(story.id, story);
-    const content = parseStoryContent({ bible: sampleStoryBible(), outline: null });
+    const content = parseStoryContent({ bible, outline: null });
     if (!content.success) throw new Error("sample bible invalid");
     storyContent.set(versionId, { storyId: story.id, userId, content: content.data });
     return story;

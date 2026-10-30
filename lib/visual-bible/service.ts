@@ -17,8 +17,9 @@ import type { AIProvider } from "@/lib/ai/provider";
 import { getAIQuota } from "@/lib/ai/quota";
 import { parseStoredEpisodeScript, type Scene } from "@/lib/ai/schemas/episode";
 import { PROVIDER_SCHEMAS } from "@/lib/ai/schemas/provider";
-import { parseStoryContent, type StoryContent } from "@/lib/ai/schemas/story";
+import { parseStoryContent, type StoryBible, type StoryContent } from "@/lib/ai/schemas/story";
 import {
+  lookNameKey,
   parseCastLooks,
   parseCharacterLook,
   parseLocationExtraction,
@@ -55,6 +56,7 @@ import {
   planLocationExtraction,
 } from "@/lib/visual-bible/locations";
 import { readLookWords, type LookRunQueries } from "@/lib/visual-bible/look-words";
+import { bibleMakesMinor, bibleMinors, lookSuggestsMinor } from "@/lib/visual-bible/minors";
 import {
   VISUAL_BIBLE_BUSY,
   createLocationRepository,
@@ -262,6 +264,39 @@ type LookPlan = {
   validate: (output: unknown) => z.ZodSafeParseResult<CastLooksAnswer>;
 };
 
+/**
+ * The minors backstop on an answer (lib/visual-bible/minors.ts; content rule
+ * D-22): a character the bible makes a minor is skipped whatever the model
+ * drafted, and a look that reads as a minor redrawn as an adult (an age
+ * range under 20, teen words, school clothes) is dropped — no suggestion, no
+ * skip (a false positive must not block a redraft). Logged as counts only.
+ */
+export function guardMinors(
+  answer: CastLooksAnswer,
+  cast: readonly CastMember[],
+  bible: StoryBible,
+  context: Record<string, unknown>,
+): CastLooksAnswer {
+  const byNumber = new Map(cast.map((member) => [member.number, member]));
+  const skipped = new Set(answer.skipped);
+  const characters: CastLooksAnswer["characters"] = [];
+  let forced = 0;
+  let dropped = 0;
+  for (const look of answer.characters) {
+    const member = byNumber.get(look.number);
+    if (member && bibleMakesMinor(bible, member.character)) {
+      skipped.add(look.number);
+      forced += 1;
+    } else if (lookSuggestsMinor(look)) {
+      dropped += 1;
+    } else {
+      characters.push(look);
+    }
+  }
+  if (forced > 0 || dropped > 0) logger.warn("visual_bible.minor_guard", { ...context, forced, dropped });
+  return { characters, skipped: [...skipped] };
+}
+
 export function createVisualBibleService(deps: VisualBibleServiceDeps) {
   const { repo } = deps;
   const { refund, settleFailure, settleSaveFailure } = createSettlement({
@@ -406,8 +441,15 @@ export function createVisualBibleService(deps: VisualBibleServiceDeps) {
    * the skip clears it and a skip read on an earlier story version doesn't
    * refuse (the story may have changed).
    */
-  async function refuseSkippedMinor(userId: string, storyId: string, storyVersionId: string, nameKey: string): Promise<void> {
-    const words = await readLookWords(deps.lookRuns(userId, storyId), storyVersionId, { userId, storyId });
+  async function refuseSkippedMinor(userId: string, storyId: string, storyVersionId: string, target: CastMember, bible: StoryBible): Promise<void> {
+    // The bible itself says so (lib/visual-bible/minors.ts): refused whatever the runs say.
+    const reason = bibleMakesMinor(bible, target.character);
+    if (reason) {
+      logger.info("visual_bible.redraft_refused_minor", { userId, storyId, reason });
+      throw new VisualBibleError("CHARACTER_SKIPPED_MINOR");
+    }
+    const nameKey = target.nameKey;
+    const words = await readLookWords(deps.lookRuns(userId, storyId), storyVersionId, { userId, storyId }, bibleMinors(bible, lookNameKey));
     const skip = Object.hasOwn(words.skipped, nameKey) ? words.skipped[nameKey] : null;
     if (skip?.fromCurrentStoryVersion) {
       logger.info("visual_bible.redraft_refused_minor", { userId, storyId, runId: skip.runId });
@@ -443,7 +485,7 @@ export function createVisualBibleService(deps: VisualBibleServiceDeps) {
       deps.listSavedLooks(request.userId, story.id),
     ]);
     const look = plan(request, content, scripts, savedLooks);
-    if (request.kind === "character_look") await refuseSkippedMinor(request.userId, story.id, storyVersionId, look.cast[0].nameKey);
+    if (request.kind === "character_look") await refuseSkippedMinor(request.userId, story.id, storyVersionId, look.cast[0], content.bible);
     const { name, config } = OPERATION_CONFIG[request.kind];
     const cost = visualBibleOperationCost(request.kind);
     const targetNameKey = request.kind === "character_look" ? look.cast[0].nameKey : null;
@@ -543,7 +585,8 @@ export function createVisualBibleService(deps: VisualBibleServiceDeps) {
     }
 
     const latencyMs = deps.now().getTime() - startedAt;
-    const answer = generated.output;
+    // The minors backstop: what the bible makes a minor is skipped, a minor redrawn as an adult dropped.
+    const answer = guardMinors(generated.output, look.cast, content.bible, { runId, kind: request.kind });
     // No look at all (only characters the story makes minors): the user isn't charged for nothing.
     // A content outcome of this request: one answer, not retried, counted toward the failure budget.
     if (answer.characters.length === 0) {

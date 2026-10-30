@@ -3,6 +3,7 @@ import "server-only";
 import { parseVisualBibleResult } from "@/lib/ai/schemas/visual-bible";
 import { VISUAL_BIBLE_LIMITS } from "@/lib/config/visual-bible";
 import { logger } from "@/lib/logger";
+import { lookSuggestsMinor } from "@/lib/visual-bible/minors";
 import type { LookDraft, LookRunKind, SkippedCharacter } from "@/lib/visual-bible/types";
 
 /**
@@ -80,11 +81,18 @@ export const runCompletedAt = (row: Pick<LookRunRecord, "completed_at" | "update
  * whole-cast draft that left them out, a skip (an older look of a character
  * the story now makes a minor is never shown). A result that doesn't
  * validate is skipped (logged), never trusted.
+ *
+ * The minors backstop (lib/visual-bible/minors.ts): a stored look that reads
+ * as a minor redrawn as an adult is never shown (no draft, no skip: a redraft
+ * stays possible), and every character in `minors` — those the current
+ * bible makes minors, keyed by name key — is a skip read on the current
+ * story version whatever the runs say.
  */
 export function latestLookWords(
   rows: readonly LookRunRecord[],
   currentStoryVersionId: string | null,
   context: Record<string, unknown>,
+  minors: ReadonlyMap<string, string> = new Map(),
 ): Pick<LookWords, "drafts" | "skipped"> {
   // Maps, made into plain objects at the end: a key like "__proto__" stays an own property.
   const drafts = new Map<string, LookDraft>();
@@ -100,14 +108,19 @@ export function latestLookWords(
     for (const character of parsed.data.characters) {
       if (decided.has(character.nameKey)) continue;
       decided.add(character.nameKey);
+      const look = {
+        appearance: character.appearance,
+        wardrobe: character.wardrobe,
+        consistentTraits: character.consistentTraits,
+      };
+      if (lookSuggestsMinor(look)) {
+        logger.warn("visual_bible.stored_draft_hidden", { ...context, runId: row.id });
+        continue;
+      }
       drafts.set(character.nameKey, {
         nameKey: character.nameKey,
         name: character.name,
-        look: {
-          appearance: character.appearance,
-          wardrobe: character.wardrobe,
-          consistentTraits: character.consistentTraits,
-        },
+        look,
         runId: row.id,
         kind,
         storyVersionId: row.story_version_id,
@@ -127,6 +140,13 @@ export function latestLookWords(
       });
     }
   }
+  for (const [nameKey, name] of minors) {
+    const decidedBy = drafts.get(nameKey)?.runId ?? skipped.get(nameKey)?.runId ?? null;
+    drafts.delete(nameKey);
+    if (currentStoryVersionId !== null) {
+      skipped.set(nameKey, { nameKey, name, runId: decidedBy, storyVersionId: currentStoryVersionId, fromCurrentStoryVersion: true });
+    }
+  }
   return { drafts: Object.fromEntries(drafts), skipped: Object.fromEntries(skipped) };
 }
 
@@ -142,6 +162,7 @@ export async function readLookWords(
   queries: LookRunQueries,
   currentStoryVersionId: string | null,
   context: Record<string, unknown>,
+  minors: ReadonlyMap<string, string> = new Map(),
 ): Promise<LookWords> {
   const window = await queries.recent(VISUAL_BIBLE_LIMITS.pageRunsRead);
   const recent = window.filter((row) => LOOK_KINDS.has(row.kind));
@@ -165,5 +186,5 @@ export async function readLookWords(
     }
   }
 
-  return { recent, ...latestLookWords(completed, currentStoryVersionId, context) };
+  return { recent, ...latestLookWords(completed, currentStoryVersionId, context, minors) };
 }

@@ -22,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { isAIConfigured } from "@/lib/ai/config";
 import type { StoryContent } from "@/lib/ai/schemas/story";
+import { lookNameKey } from "@/lib/ai/schemas/visual-bible";
 import { requireUser } from "@/lib/auth/session";
 import { getCreditTopUpPath } from "@/lib/billing/credit-path.server";
 import { VISUAL_BIBLE_CREDIT_COSTS } from "@/lib/config/credits";
@@ -51,6 +52,7 @@ import { logger } from "@/lib/logger";
 import { getMediaService, type MediaAvailability } from "@/lib/media/service";
 import { getStoryService } from "@/lib/stories/service";
 import { storyIdSchema } from "@/lib/validation/story";
+import { bibleMinors } from "@/lib/visual-bible/minors";
 import { getVisualBibleService } from "@/lib/visual-bible/service";
 import type { StoryLocations, StoryLookDrafts } from "@/lib/visual-bible/types";
 
@@ -142,9 +144,13 @@ async function loadCharacterMedia(storyId: string): Promise<CharacterMedia[] | n
  * through RLS), or null when unreadable — the section then says so and
  * offers no drafting.
  */
-async function loadLookDrafts(storyId: string, currentVersionId: string | null): Promise<StoryLookDrafts | null> {
+async function loadLookDrafts(
+  storyId: string,
+  currentVersionId: string | null,
+  minors: ReadonlyMap<string, string>,
+): Promise<StoryLookDrafts | null> {
   try {
-    return await getStoryLookDrafts(storyId, currentVersionId);
+    return await getStoryLookDrafts(storyId, currentVersionId, minors);
   } catch (error) {
     logger.warn("visual_bible.detail_drafts_failed", { error });
     return null;
@@ -290,7 +296,8 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
   const [characterMedia, lookDrafts, storyLocations] = referenceCast
     ? await Promise.all([
         loadCharacterMedia(story.id),
-        loadLookDrafts(story.id, story.currentVersionId),
+        // The characters the current bible makes minors (lib/visual-bible/minors.ts): no suggestion is ever shown for them.
+        loadLookDrafts(story.id, story.currentVersionId, currentVersion?.content ? bibleMinors(currentVersion.content.bible, lookNameKey) : new Map()),
         loadLocations(story.id, outlineEpisodeNumbers),
       ])
     : [null, null, null];

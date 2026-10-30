@@ -47,7 +47,8 @@ export type LookDraft = {
 export type SkippedCharacter = {
   nameKey: string;
   name: string;
-  runId: string;
+  /** The run that skipped them; null when only the bible does (lib/visual-bible/minors.ts) and no run covered them. */
+  runId: string | null;
   /** The story version whose bible the run read. */
   storyVersionId: string;
   /** False when the story has changed since: the skip may no longer hold (the page offers a draft again). */

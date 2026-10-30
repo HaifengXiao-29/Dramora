@@ -15,6 +15,11 @@ export const MEDIA_ERROR_MESSAGES = {
   NO_MEDIA_ACCESS: "Media generation is invite-only for now.",
   /** The character's profile revision isn't the one the page showed (saved in another tab). */
   PROFILE_CHANGED: "This character's description changed (another tab?). Reload to see the latest, then try again.",
+  /**
+   * The character is a minor in the story, or their description describes one (lib/visual-bible/minors.ts):
+   * no image or clip of them is generated (content rule D-21). Checked before anything is claimed or charged.
+   */
+  MINOR_CHARACTER: "Images of characters under 18 aren't generated: the story or this description makes the character a minor. You haven't been charged.",
   /** A reference image needs a described appearance (generating from the name alone is refused). */
   APPEARANCE_REQUIRED: "Describe how the character looks before generating a reference.",
   /** Only a ready reference image generated for this character can become its approved reference. */

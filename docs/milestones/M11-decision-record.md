@@ -707,6 +707,22 @@ and Kling fact is documented only, until the separately approved paid tests
 - Not built: an in-app "AI-generated" label (Kling ToS §4.5; Google's
   SynthID is in every Gemini image), age or consent guidance on the profile
   form, or a check for real people's names — all part of the PO decision.
+- **Amended 2026-10-28 (test round, Layer 1 of the minors fix, PO-approved):**
+  a real whole-cast looks draft redrew a character the bible made seventeen
+  as "十八九岁" in a school uniform, and the old suggestion stayed usable
+  after a redraft was refused. Deterministic backstops now hold whatever a
+  model writes (`lib/visual-bible/minors.ts`, precision first — a flashback
+  age or a relative's age never counts): the looks service skips a
+  character the bible states is under 18 and drops a look that reads as a
+  minor (an age range under 20, teen words, school clothes); the latest-word
+  rule hides such stored looks; and the media service refuses a reference,
+  keyframe or clip of such a character, or of a saved description that
+  describes a minor, before anything is claimed (`MINOR_CHARACTER`). No
+  prompt or schema changed. Still open for the PO (§4 item 20): a schema
+  field that makes the model state each character's age, voiding a
+  suggestion after a refused redraft, and an adult-confirmation on the
+  profile form.
+
 ### D-22 Visual bible looks (review item R-15 Phase 1, 2026-10-13; plan approved by the PO, prices and content rule provisional)
 - **What:** two paid text operations on the story page's "Character
   references" section (Anthropic through `AIProvider`, not a media

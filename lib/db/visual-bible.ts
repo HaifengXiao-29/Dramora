@@ -116,10 +116,13 @@ function failureOf(
  * another one is flagged `fromCurrentStoryVersion: false`). Null when the
  * runs couldn't be read (logged): the page then shows the section without
  * drafts. Look drafts up with Object.hasOwn (keys are bible name keys).
+ * `minors`: the characters the current bible makes minors, by name key
+ * (lib/visual-bible/minors.ts) — skipped whatever the runs say.
  */
 export async function getStoryLookDrafts(
   storyId: string,
   currentStoryVersionId: string | null,
+  minors: ReadonlyMap<string, string> = new Map(),
 ): Promise<StoryLookDrafts | null> {
   if (!storyIdSchema.safeParse(storyId).success) return null;
   const { supabase, user } = await requireUser();
@@ -127,7 +130,7 @@ export async function getStoryLookDrafts(
 
   try {
     // Each character's latest word (the rule the redraft's refusal shares: lib/visual-bible/look-words.ts).
-    const { recent: rows, drafts, skipped } = await readLookWords(lookRunQueries(supabase, user.id, storyId), currentStoryVersionId, context);
+    const { recent: rows, drafts, skipped } = await readLookWords(lookRunQueries(supabase, user.id, storyId), currentStoryVersionId, context, minors);
 
     // At most one run is processing per story (unique index). One past the stale
     // threshold was interrupted: the next run (or the sweep) settles it, so it doesn't block the page.
