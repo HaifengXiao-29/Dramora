@@ -163,7 +163,9 @@ const disabled = (tag: string) => tag.includes('disabled=""');
 describe("character references section", () => {
   it("shows a card per character of the current bible, with the cost from config", () => {
     const html = render();
-    expect(html).toContain('<h2 id="character-references-heading" class="text-lg font-semibold">Character references</h2>');
+    // R-15 phase 2: the section is "Characters & locations"; the cast is its "Characters" subsection.
+    expect(html).toContain('<h2 id="character-references-heading" class="text-lg font-semibold">Characters & locations</h2>');
+    expect(html).toContain('<h3 id="character-references-cast-heading" class="text-base font-semibold">Characters</h3>');
     expect(html).toContain(`generate reference images (${COST} each)`);
     expect(card(html, "Mara")).toContain("Protagonist");
     expect(card(html, "Jonah")).toContain("Antagonist");

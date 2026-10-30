@@ -29,6 +29,18 @@
 #      insert nothing and raise nothing, and hold off that claim's delete
 #      until they end (the replay check locks the job it finds FOR KEY SHARE,
 #      20261011182658_media_story_in_flight_replay.sql).
+#   8. 8 location inserts for one story at once, with 36 saved, never take it
+#      past 40 locations: exactly 4 fit (the insert guard counts under the
+#      story's advisory lock, 20261018220708_media_locations.sql).
+#   9. A merge of location A and a rename of A at once, while an extraction
+#      holds A (FOR KEY SHARE), never deadlock: the rename wins and the merge
+#      is refused as stale (media_location_changed). A rename locks its row
+#      before the story's advisory lock, so media_merge_locations takes no
+#      advisory lock and locks its two rows in id order.
+#  10. An extraction that reuses the name of a location being removed waits
+#      for the removal and then makes a new location for its scenes, instead
+#      of failing the scene rows' foreign key (media_apply_location_extraction
+#      locks the location its name lookup finds FOR KEY SHARE).
 #
 # The fixtures put every subject whose job stays in progress on a story of its
 # own, so they never meet that per-story limit (tests 6 and 7 are about it).
@@ -472,3 +484,115 @@ wait "$LATE_PID" || fail "the late delete failed: $(cat "$OUT/replay-late")"
 [[ "$(q "select count(*) from public.media_jobs where id = '$X2'")" == "0" ]] || fail "the late delete didn't delete the claim"
 [[ "$(full_in_progress)" == "2" ]] || fail "the full story has $(full_in_progress) jobs in progress (want 2)"
 echo "  PASS a request id reused on a full story while its claim is deleted is counted and refused (still 2); replays of live claims insert nothing, raise nothing and hold off the claim's delete"
+
+# --- 8. Eight location inserts for one story at once: never past 40 ---------
+# (20261018220708_media_locations.sql) A fresh user's story with 36 saved
+# locations; each racer adds one, as the repository's createLocation does.
+# Without the guard's lock every racer would count 36 and all 8 would insert.
+U6=$(new_user media-locations)
+STORY6=$(q "insert into public.stories (user_id, request_id, title, premise, episode_count, episode_length_seconds)
+            values ('$U6', gen_random_uuid(), 'Location cap', repeat('l', 20), 5, 90) returning id" | head -1)
+q "insert into public.media_locations (user_id, story_id, name)
+   select '$U6', '$STORY6', 'Place ' || g from generate_series(1, 36) g" >/dev/null
+[[ "$(q "select count(*) from public.media_locations where story_id = '$STORY6'")" == "36" ]] || fail "fixture: 36 locations"
+statements=()
+for n in 1 2 3 4 5 6 7 8; do
+  statements+=("insert into public.media_locations (user_id, story_id, name) values ('$U6', '$STORY6', 'Racer $n') returning id;")
+done
+race media_locations locations "${statements[@]}"
+# The racers' output: a new location's id, or the cap's refusal (ERROR, HINT and CONTEXT lines).
+only_lines locations '^[0-9a-f-]{36}$|^ERROR:  location limit reached \(40 per story\)$|^HINT:  media_location_limit$|^CONTEXT:  PL/pgSQL function public\.media_locations_guard\(\) line [0-9]+ at RAISE$'
+WON=$(cat "$OUT"/locations-* | grep -cE '^[0-9a-f-]{36}$' || true)
+REFUSED=$(cat "$OUT"/locations-* | grep -c '^HINT:  media_location_limit$' || true)
+[[ "$WON" == "4" && "$REFUSED" == "4" ]] || fail "8 location inserts at 36: $WON added, $REFUSED refused (want 4 and 4)"
+[[ "$(q "select count(*) from public.media_locations where story_id = '$STORY6'")" == "40" ]] \
+  || fail "the story has $(q "select count(*) from public.media_locations where story_id = '$STORY6'") locations (want 40)"
+echo "  PASS 8 location inserts for one story at once with 36 saved: exactly 4 fit (40, never more)"
+
+# --- 9. A merge and a rename of its source at once: no deadlock --------------
+# (20261018220708_media_locations.sql) G holds a KEY SHARE lock on A, as an
+# extraction mapping scenes to A does; the merge of A into B waits for it,
+# then the rename of A starts. A rename locks its row and then takes the
+# story's advisory lock: a merge that held that lock while waiting for A
+# would deadlock with it once G ends.
+U7=$(new_user media-merge)
+STORY7=$(q "insert into public.stories (user_id, request_id, title, premise, episode_count, episode_length_seconds)
+            values ('$U7', gen_random_uuid(), 'Merge race', repeat('m', 20), 5, 90) returning id" | head -1)
+A7=$(q "insert into public.media_locations (user_id, story_id, name) values ('$U7', '$STORY7', 'Hall A') returning id" | head -1)
+B7=$(q "insert into public.media_locations (user_id, story_id, name) values ('$U7', '$STORY7', 'Hall B') returning id" | head -1)
+"${PSQL[@]}" -At -c "begin; select 1 from public.media_locations where id = '$A7' for key share /* merge-gate */; select pg_sleep(4); commit;" \
+  >"$OUT/merge-gate" 2>&1 &
+G_PID=$!
+wait_for "the extraction's lock on A" "$(sleeping merge-gate)"
+"${PSQL[@]}" -At -v ON_ERROR_STOP=0 -c "set role service_role; select public.media_merge_locations('$U7', '$A7', '$B7', 1) /* merge-a-into-b */;" \
+  >"$OUT/merge-m" 2>&1 &
+M_PID=$!
+wait_for "the merge to wait for A" "$(blocked merge-a-into-b)"
+"${PSQL[@]}" -At -v ON_ERROR_STOP=0 -c "set role service_role; update public.media_locations set name = 'Hall A2' where id = '$A7' /* rename-a */;" \
+  >"$OUT/merge-r" 2>&1 &
+R_PID=$!
+wait_for "the rename to wait" "$(blocked rename-a)"
+[[ "$(q "$(sleeping merge-gate)")" == "1" ]] || fail "fixture timing: the extraction's lock ended before the rename was seen waiting"
+wait "$G_PID" "$M_PID" "$R_PID" || true
+if grep -q 'deadlock' "$OUT/merge-m" "$OUT/merge-r"; then
+  fail "a merge and a rename of its source deadlocked: $(cat "$OUT/merge-m" "$OUT/merge-r")"
+fi
+[[ "$(cat "$OUT/merge-gate")" == "1" ]] || fail "the extraction's lock failed: $(cat "$OUT/merge-gate")"
+[[ -z "$(cat "$OUT/merge-r")" ]] || fail "the rename failed: $(cat "$OUT/merge-r")"
+grep -q '^HINT:  media_location_changed$' "$OUT/merge-m" || fail "the merge of a renamed location wasn't refused as stale: $(cat "$OUT/merge-m")"
+[[ "$(q "select name || ' ' || revision from public.media_locations where id = '$A7'")" == "Hall A2 2" ]] \
+  || fail "the renamed location: $(q "select name || ' ' || revision from public.media_locations where id = '$A7'")"
+[[ "$(q "select count(*) from public.media_locations where story_id = '$STORY7'")" == "2" ]] || fail "the stale merge removed a location"
+echo "  PASS a merge and a rename of its source at once don't deadlock: the rename wins, the merge is refused as stale"
+
+# --- 10. An extraction reuses the name of a location being removed -----------
+# (20261018220708_media_locations.sql) D removes "Harbor" and holds its
+# transaction while the extraction's answer names a new "Harbor": the
+# extraction waits for D, then makes a new Harbor for the scene. Without the
+# name lookup's lock it would map the scene to the removed one and fail
+# (23503 on media_location_scenes_location_fk), losing the whole answer.
+U8=$(new_user media-apply)
+STORY8=$(q "insert into public.stories (user_id, request_id, title, premise, episode_count, episode_length_seconds)
+            values ('$U8', gen_random_uuid(), 'Apply race', repeat('a', 20), 5, 90) returning id" | head -1)
+SV8=$(q "insert into public.story_versions (story_id, user_id, request_id, kind, brief, prompt_version, schema_version)
+         values ('$STORY8', '$U8', gen_random_uuid(), 'story', '{}', 'v1', 'v1') returning id" | head -1)
+q "update public.story_versions set status = 'completed', content = '{\"bible\": {}, \"outline\": {\"episodes\": []}}'
+    where id = '$SV8'" >/dev/null
+E8=$(q "insert into public.episodes (user_id, story_id, episode_number) values ('$U8', '$STORY8', 1) returning id" | head -1)
+EV8=$(q "insert into public.episode_versions
+           (episode_id, user_id, request_id, kind, credits_charged, provider, model, prompt_version, schema_version)
+         values ('$E8', '$U8', gen_random_uuid(), 'episode', 0, 'fake', 'm', 'v1', 'v1') returning id" | head -1)
+q "update public.episode_versions set status = 'completed', script_text = 'EPISODE',
+     content = '{\"title\": \"e\", \"scenes\": [{\"number\": 1, \"location\": \"Harbor\", \"timeOfDay\": \"night\"}]}'
+    where id = '$EV8'" >/dev/null
+H8=$(q "insert into public.media_locations (user_id, story_id, name, description) values ('$U8', '$STORY8', 'Harbor', 'Old.') returning id" | head -1)
+RUN8=$(q "insert into public.visual_bible_runs
+            (user_id, story_id, request_id, kind, story_version_id, episode_versions, credits_charged, provider, model,
+             prompt_version, schema_version)
+          values ('$U8', '$STORY8', gen_random_uuid(), 'locations', '$SV8',
+                  jsonb_build_array(jsonb_build_object('episodeNumber', 1, 'episodeId', '$E8', 'episodeVersionId', '$EV8')),
+                  10, 'fake', 'm', 'locations-v1', 'locations-v1') returning id" | head -1)
+[[ "$RUN8" =~ ^[0-9a-f-]{36}$ ]] || fail "fixture: the locations run"
+"${PSQL[@]}" -At -c "set role service_role; begin; delete from public.media_locations where id = '$H8' /* harbor-delete */; select pg_sleep(4); commit;" \
+  >"$OUT/apply-d" 2>&1 &
+D_PID=$!
+wait_for "the removal to hold its transaction" "$(sleeping harbor-delete)"
+"${PSQL[@]}" -At -v ON_ERROR_STOP=0 -c "set role service_role; select public.media_apply_location_extraction('$U8', '$RUN8',
+   '[{\"name\": \"Harbor\", \"description\": \"New.\", \"dayNotes\": \"\", \"nightNotes\": \"\"}]',
+   '[{\"episodeVersionId\": \"$EV8\", \"sceneNumber\": 1, \"newLocationIndex\": 0}]', 0, null, 1, 1, 1) /* apply-harbor */;" \
+  >"$OUT/apply-a" 2>&1 &
+A_PID=$!
+wait_for "the extraction to wait for the removal" "$(blocked apply-harbor)"
+[[ "$(q "$(sleeping harbor-delete)")" == "1" ]] || fail "fixture timing: the removal committed before the extraction was seen waiting"
+wait "$D_PID" "$A_PID" || true
+[[ -z "$(cat "$OUT/apply-d")" ]] || fail "the removal failed: $(cat "$OUT/apply-d")"
+if grep -q '^ERROR' "$OUT/apply-a"; then
+  fail "an extraction reusing a removed location's name failed: $(cat "$OUT/apply-a")"
+fi
+NEW8=$(q "select id from public.media_locations where story_id = '$STORY8' and name = 'Harbor' and description = 'New.'")
+[[ "$NEW8" =~ ^[0-9a-f-]{36}$ && "$NEW8" != "$H8" ]] || fail "the extraction made no new Harbor"
+[[ "$(q "select count(*) from public.media_locations where story_id = '$STORY8'")" == "1" ]] || fail "the old Harbor is still there"
+[[ "$(q "select location_id || ' ' || assigned_by from public.media_location_scenes where episode_version_id = '$EV8' and scene_number = 1")" \
+   == "$NEW8 ai" ]] || fail "the scene isn't mapped to the new Harbor"
+[[ "$(q "select status from public.visual_bible_runs where id = '$RUN8'")" == "completed" ]] || fail "the extraction's run didn't complete"
+echo "  PASS an extraction reusing the name of a location being removed waits for it and makes a new one for its scenes"

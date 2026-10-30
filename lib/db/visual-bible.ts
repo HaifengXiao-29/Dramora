@@ -1,14 +1,33 @@
 import "server-only";
 
 import { requireUser } from "@/lib/auth/session";
-import { parseVisualBibleResult } from "@/lib/ai/schemas/visual-bible";
-import { VISUAL_BIBLE_LIMITS, VISUAL_BIBLE_STALE_AFTER_MS } from "@/lib/config/visual-bible";
+import { EPISODE_LIMITS, type EpisodeVersionKind } from "@/lib/config/episodes";
+import { STORY_LIMITS } from "@/lib/config/stories";
+import { VISUAL_BIBLE_LOCATION_LIMITS, VISUAL_BIBLE_STALE_AFTER_MS } from "@/lib/config/visual-bible";
+import { EPISODE_VERSION_CHAIN_MAX, type EpisodeVersionLink } from "@/lib/episodes/ancestor";
 import { logger } from "@/lib/logger";
 import { storyIdSchema } from "@/lib/validation/story";
+import {
+  SCENE_ROWS_VERSIONS_MAX,
+  loadLocationInputs,
+  loadLocationScripts,
+  type LocationStateReads,
+} from "@/lib/visual-bible/location-state";
+import { groupLocationScenes, locationSceneStatuses, normalizeLocation, summarizeLocationScenes } from "@/lib/visual-bible/locations";
+import {
+  LOOK_RUN_COLUMNS,
+  readLookWords,
+  runCompletedAt,
+  type LookRunQueries,
+  type LookRunRecord,
+} from "@/lib/visual-bible/look-words";
 import type {
   FailedLookRun,
-  LookDraft,
-  SkippedCharacter,
+  LocationAssignedBy,
+  LocationOrigin,
+  LocationScene,
+  StoryLocation,
+  StoryLocations,
   StoryLookDrafts,
   VisualBibleRunKind,
 } from "@/lib/visual-bible/types";
@@ -32,96 +51,54 @@ import type {
  * user's own save (saveCharacterProfile) is the only way into a profile.
  */
 
-// Granted to authenticated. Never select "*".
-const RUN_COLUMNS =
-  "id, user_id, story_id, kind, target_name_key, story_version_id, status, result, error_code, credits_charged, credits_refunded, created_at, updated_at, completed_at" as const;
-
-type RunRow = {
-  id: string;
-  user_id: string;
-  story_id: string;
-  kind: string;
-  target_name_key: string | null;
-  story_version_id: string;
-  status: string;
-  result: unknown;
-  error_code: string | null;
-  credits_charged: number;
-  credits_refunded: boolean;
-  created_at: string;
-  updated_at: string;
-  completed_at: string | null;
-};
-
-const KINDS: ReadonlySet<string> = new Set<VisualBibleRunKind>(["cast_looks", "character_look"]);
-
 /** A fresh signal: the read is never served from Next.js request memoization. */
 const fresh = () => new AbortController().signal;
 
-/** Newer first: by a timestamp, then id (a stable order for equal times). */
-function newerFirst(at: (row: RunRow) => string) {
-  return (a: RunRow, b: RunRow) => {
-    const diff = Date.parse(at(b)) - Date.parse(at(a));
-    if (diff !== 0 && !Number.isNaN(diff)) return diff;
-    return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+type Client = Awaited<ReturnType<typeof requireUser>>["supabase"];
+
+/** The look rule's queries (lib/visual-bible/look-words.ts) over the user's RLS client: their runs of the story. */
+function lookRunQueries(supabase: Client, userId: string, storyId: string): LookRunQueries {
+  const runs = () => supabase.from("visual_bible_runs").select(LOOK_RUN_COLUMNS).eq("user_id", userId).eq("story_id", storyId);
+  return {
+    async recent(limit) {
+      const { data, error } = await runs()
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(limit)
+        .abortSignal(fresh());
+      if (error) throw error;
+      return (data ?? []) as LookRunRecord[];
+    },
+    async latestCompletedCast() {
+      const { data, error } = await runs()
+        .eq("kind", "cast_looks")
+        .eq("status", "completed")
+        .order("completed_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(1)
+        .abortSignal(fresh());
+      if (error) throw error;
+      return ((data ?? []) as LookRunRecord[])[0] ?? null;
+    },
+    async latestRedraftAfter(nameKey, after) {
+      const { data, error } = await runs()
+        .eq("kind", "character_look")
+        .eq("status", "completed")
+        .eq("target_name_key", nameKey)
+        .gt("completed_at", after)
+        .order("completed_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(1)
+        .abortSignal(fresh());
+      if (error) throw error;
+      return ((data ?? []) as LookRunRecord[])[0] ?? null;
+    },
   };
 }
 
-const completedAt = (row: RunRow) => row.completed_at ?? row.updated_at;
-
-/**
- * Each name key's latest word, from completed runs newest first: the newest
- * run that covers a character decides — its look (a draft), or, for a
- * whole-cast draft that left them out, a skip (an older look of a character
- * the story now makes a minor is never shown). A result that doesn't
- * validate is skipped (logged), never trusted.
- */
-function latestPerName(rows: RunRow[], currentStoryVersionId: string | null, context: Record<string, unknown>) {
-  // Maps, made into plain objects at the end: a key like "__proto__" stays an own property.
-  const drafts = new Map<string, LookDraft>();
-  const skipped = new Map<string, SkippedCharacter>();
-  const decided = new Set<string>();
-  for (const row of [...rows].sort(newerFirst(completedAt))) {
-    const kind = row.kind as VisualBibleRunKind;
-    const parsed = parseVisualBibleResult(row.result, kind);
-    if (!parsed.success) {
-      logger.error("visual_bible.stored_result_invalid", { ...context, runId: row.id });
-      continue;
-    }
-    for (const character of parsed.data.characters) {
-      if (decided.has(character.nameKey)) continue;
-      decided.add(character.nameKey);
-      drafts.set(character.nameKey, {
-        nameKey: character.nameKey,
-        name: character.name,
-        look: {
-          appearance: character.appearance,
-          wardrobe: character.wardrobe,
-          consistentTraits: character.consistentTraits,
-        },
-        runId: row.id,
-        kind,
-        storyVersionId: row.story_version_id,
-        completedAt: completedAt(row),
-        fromCurrentStoryVersion: row.story_version_id === currentStoryVersionId,
-      });
-    }
-    for (const character of parsed.data.skipped) {
-      if (decided.has(character.nameKey)) continue;
-      decided.add(character.nameKey);
-      skipped.set(character.nameKey, {
-        nameKey: character.nameKey,
-        name: character.name,
-        runId: row.id,
-        storyVersionId: row.story_version_id,
-        fromCurrentStoryVersion: row.story_version_id === currentStoryVersionId,
-      });
-    }
-  }
-  return { drafts: Object.fromEntries(drafts), skipped: Object.fromEntries(skipped) };
-}
-
-function failureOf(row: RunRow): FailedLookRun {
+function failureOf(
+  row: Pick<LookRunRecord, "id" | "kind" | "target_name_key" | "error_code" | "credits_charged" | "credits_refunded" | "updated_at" | "completed_at">,
+): FailedLookRun {
   return {
     runId: row.id,
     kind: row.kind as VisualBibleRunKind,
@@ -129,7 +106,7 @@ function failureOf(row: RunRow): FailedLookRun {
     errorCode: row.error_code ?? "INTERNAL",
     creditsCharged: row.credits_charged,
     refunded: row.credits_refunded,
-    at: completedAt(row),
+    at: runCompletedAt(row),
   };
 }
 
@@ -147,61 +124,10 @@ export async function getStoryLookDrafts(
   if (!storyIdSchema.safeParse(storyId).success) return null;
   const { supabase, user } = await requireUser();
   const context = { userId: user.id, storyId };
-  const runs = () =>
-    supabase.from("visual_bible_runs").select(RUN_COLUMNS).eq("user_id", user.id).eq("story_id", storyId);
 
   try {
-    const recent = await runs()
-      .order("created_at", { ascending: false })
-      .order("id", { ascending: false })
-      .limit(VISUAL_BIBLE_LIMITS.pageRunsRead)
-      .abortSignal(fresh());
-    if (recent.error) throw recent.error;
-    const rows = ((recent.data ?? []) as RunRow[]).filter((row) => KINDS.has(row.kind));
-    const completed = rows.filter((row) => row.status === "completed");
-
-    // The latest whole-cast draft covers every character: read it even when more recent runs pushed it out.
-    const full = (recent.data ?? []).length >= VISUAL_BIBLE_LIMITS.pageRunsRead;
-    if (full && !completed.some((row) => row.kind === "cast_looks")) {
-      const cast = await runs()
-        .eq("kind", "cast_looks")
-        .eq("status", "completed")
-        .order("completed_at", { ascending: false })
-        .order("id", { ascending: false })
-        .limit(1)
-        .abortSignal(fresh());
-      if (cast.error) throw cast.error;
-      const castRun = ((cast.data ?? []) as RunRow[])[0];
-      if (castRun) {
-        completed.push(castRun);
-        // A redraft that completed after that draft but before the recent window is newer for its character:
-        // read each such character's newest one (at most the cast's size, and only when the window is full).
-        const covered = new Set(completed.filter((row) => row.kind === "character_look").map((row) => row.target_name_key));
-        const parsed = parseVisualBibleResult(castRun.result, "cast_looks");
-        const keys = parsed.success
-          ? [...parsed.data.characters, ...parsed.data.skipped].map((character) => character.nameKey).filter((key) => !covered.has(key))
-          : [];
-        const redrafts = await Promise.all(
-          keys.map((key) =>
-            runs()
-              .eq("kind", "character_look")
-              .eq("status", "completed")
-              .eq("target_name_key", key)
-              .gt("completed_at", completedAt(castRun))
-              .order("completed_at", { ascending: false })
-              .order("id", { ascending: false })
-              .limit(1)
-              .abortSignal(fresh()),
-          ),
-        );
-        for (const redraft of redrafts) {
-          if (redraft.error) throw redraft.error;
-          completed.push(...((redraft.data ?? []) as RunRow[]));
-        }
-      }
-    }
-
-    const { drafts, skipped } = latestPerName(completed, currentStoryVersionId, context);
+    // Each character's latest word (the rule the redraft's refusal shares: lib/visual-bible/look-words.ts).
+    const { recent: rows, drafts, skipped } = await readLookWords(lookRunQueries(supabase, user.id, storyId), currentStoryVersionId, context);
 
     // At most one run is processing per story (unique index). One past the stale
     // threshold was interrupted: the next run (or the sweep) settles it, so it doesn't block the page.
@@ -223,6 +149,225 @@ export async function getStoryLookDrafts(
     return { drafts, skipped, processing, lastFailure };
   } catch (error) {
     logger.error("visual_bible.read_drafts_failed", { ...context, error });
+    return null;
+  }
+}
+
+// ------------------------------------------------------------- locations (phase 2)
+
+/** Granted to authenticated (supabase/migrations/20261018220708_media_locations.sql). Never "*". */
+const LOCATION_COLUMNS = "id, user_id, story_id, name, description, day_notes, night_notes, origin, revision, created_at, updated_at" as const;
+const SCENE_COLUMNS = "episode_version_id, scene_number, source_location, source_time_of_day, location_id, assigned_by" as const;
+/** The run columns the Locations header reads (granted; never the inputs or the result). */
+const LOCATION_RUN_COLUMNS = "id, kind, target_name_key, status, error_code, credits_charged, credits_refunded, created_at, updated_at, completed_at" as const;
+
+type LocationRecord = {
+  id: string;
+  name: string;
+  description: string;
+  day_notes: string;
+  night_notes: string;
+  origin: LocationOrigin;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+};
+
+type SceneRecord = {
+  episode_version_id: string;
+  scene_number: number;
+  source_location: string;
+  source_time_of_day: string;
+  location_id: string | null;
+  assigned_by: LocationAssignedBy;
+};
+
+type LocationRunRecord = Pick<
+  LookRunRecord,
+  "id" | "kind" | "target_name_key" | "status" | "error_code" | "credits_charged" | "credits_refunded" | "created_at" | "updated_at" | "completed_at"
+>;
+
+/** The location reads (lib/visual-bible/location-state.ts) over the user's RLS client: their rows of the story. */
+function locationStateReads(supabase: Client, userId: string, storyId: string): LocationStateReads {
+  return {
+    async listEpisodes() {
+      const { data, error } = await supabase
+        .from("episodes")
+        .select("id, episode_number, current_version_id")
+        .eq("user_id", userId)
+        .eq("story_id", storyId)
+        .order("episode_number", { ascending: true })
+        .limit(STORY_LIMITS.episodesMax)
+        .abortSignal(fresh());
+      if (error) throw error;
+      return ((data ?? []) as { id: string; episode_number: number; current_version_id: string | null }[]).map((row) => ({
+        id: row.id,
+        episodeNumber: row.episode_number,
+        currentVersionId: row.current_version_id,
+      }));
+    },
+    async listVersionLinks(episodeId) {
+      const { data, error } = await supabase
+        .from("episode_versions")
+        .select("id, kind, base_version_id, status")
+        .eq("user_id", userId)
+        .eq("episode_id", episodeId)
+        .eq("status", "completed")
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(EPISODE_VERSION_CHAIN_MAX)
+        .abortSignal(fresh());
+      if (error) throw error;
+      return (
+        (data ?? []) as { id: string; kind: EpisodeVersionKind; base_version_id: string | null; status: EpisodeVersionLink["status"] }[]
+      ).map((row) => ({ id: row.id, kind: row.kind, baseVersionId: row.base_version_id, status: row.status }));
+    },
+    async findVersionContent(episodeId, versionId) {
+      const { data, error } = await supabase
+        .from("episode_versions")
+        .select("content")
+        .eq("user_id", userId)
+        .eq("episode_id", episodeId)
+        .eq("id", versionId)
+        .eq("status", "completed")
+        .abortSignal(fresh())
+        .maybeSingle();
+      if (error) throw error;
+      return (data as { content: unknown } | null)?.content ?? null;
+    },
+    async listSceneRows(versionIds) {
+      if (versionIds.length === 0) return [];
+      const { data, error } = await supabase
+        .from("media_location_scenes")
+        .select(SCENE_COLUMNS)
+        .eq("user_id", userId)
+        .in("episode_version_id", [...versionIds])
+        .limit(Math.min(versionIds.length, SCENE_ROWS_VERSIONS_MAX) * EPISODE_LIMITS.scenesMax)
+        .abortSignal(fresh());
+      if (error) throw error;
+      return ((data ?? []) as SceneRecord[]).map((row) => ({
+        episodeVersionId: row.episode_version_id,
+        sceneNumber: row.scene_number,
+        sourceLocation: row.source_location,
+        sourceTimeOfDay: row.source_time_of_day,
+        locationId: row.location_id,
+        assignedBy: row.assigned_by,
+      }));
+    },
+  };
+}
+
+const toLocation = (row: LocationRecord): StoryLocation => ({
+  id: row.id,
+  name: row.name,
+  description: row.description,
+  dayNotes: row.day_notes,
+  nightNotes: row.night_notes,
+  origin: row.origin,
+  revision: row.revision,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+});
+
+/**
+ * The page's order of the locations: oldest first, and those made together
+ * (one extraction adds its locations in the same instant) by name
+ * (normalized), then id — the same order on every read.
+ */
+function inPageOrder(locations: StoryLocation[]): StoryLocation[] {
+  const keyed = locations.map((location) => ({ location, at: Date.parse(location.createdAt), name: normalizeLocation(location.name) }));
+  keyed.sort((a, b) => a.at - b.at || (a.name < b.name ? -1 : a.name > b.name ? 1 : a.location.id < b.location.id ? -1 : 1));
+  return keyed.map(({ location }) => location);
+}
+
+/**
+ * A scene whose location isn't among the locations read (removed, or made,
+ * between the reads) is listed as not mapped — with that status, so the page
+ * can rely on it and the summary counts it as unmapped (it corrects itself on
+ * the next read).
+ */
+function withoutDangling(scenes: readonly LocationScene[], locations: readonly StoryLocation[]): LocationScene[] {
+  const ids = new Set(locations.map((location) => location.id));
+  return scenes.map((scene) =>
+    scene.locationId !== null && !ids.has(scene.locationId) ? { ...scene, status: "not_mapped", locationId: null, earlier: null } : scene,
+  );
+}
+
+/**
+ * What the story page shows about the story's locations (R-15 phase 2;
+ * decision S-2): the story's locations (with the revision an edit names),
+ * each with its current scenes and the scenes an earlier script mapped to it
+ * ("based on an earlier script", never current), the scenes under "No
+ * location" and the scenes not mapped, the counts the extract button shows,
+ * and the visual-bible run in progress (any kind: one per story) and the
+ * newest locations extraction when it failed. `outlineEpisodeNumbers` are the
+ * episodes of the current story version's outline (the episodes an
+ * extraction reads: each one's current generated script, an edit's generated
+ * ancestor — lib/visual-bible/location-state.ts, the reads an extraction
+ * makes too).
+ *
+ * The user's own rows through RLS, granted columns only, bounded (at most
+ * VISUAL_BIBLE_LOCATION_LIMITS.perStory locations; the mappings of the
+ * current scripts and of each episode's most recent other mapped script),
+ * never memoized. Run the carry-over first (getVisualBibleService()
+ * .carryLocationScenes): the counts then say what an extraction would map.
+ * Null when it couldn't be read (logged): the page then offers nothing.
+ */
+export async function getStoryLocations(
+  storyId: string,
+  outlineEpisodeNumbers: readonly number[],
+): Promise<StoryLocations | null> {
+  if (!storyIdSchema.safeParse(storyId).success) return null;
+  const { supabase, user } = await requireUser();
+  const context = { userId: user.id, storyId };
+  const reads = locationStateReads(supabase, user.id, storyId);
+  const runs = () => supabase.from("visual_bible_runs").select(LOCATION_RUN_COLUMNS).eq("user_id", user.id).eq("story_id", storyId);
+
+  try {
+    const scripts = await loadLocationScripts(reads, outlineEpisodeNumbers, context);
+    const [inputs, locationRows, running, settled] = await Promise.all([
+      loadLocationInputs(reads, scripts),
+      supabase
+        .from("media_locations")
+        .select(LOCATION_COLUMNS)
+        .eq("user_id", user.id)
+        .eq("story_id", storyId)
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true })
+        .limit(VISUAL_BIBLE_LOCATION_LIMITS.perStory)
+        .abortSignal(fresh()),
+      // At most one run is processing per story, of any kind (unique index).
+      runs().eq("status", "processing").order("created_at", { ascending: false }).limit(1).abortSignal(fresh()),
+      // The newest settled extraction: shown when it failed, until a later one completes.
+      runs()
+        .eq("kind", "locations")
+        .neq("status", "processing")
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(1)
+        .abortSignal(fresh()),
+    ]);
+    if (locationRows.error) throw locationRows.error;
+    if (running.error) throw running.error;
+    if (settled.error) throw settled.error;
+
+    const locations = inPageOrder(((locationRows.data ?? []) as LocationRecord[]).map(toLocation));
+    const scenes = withoutDangling(locationSceneStatuses(inputs), locations);
+    const grouped = groupLocationScenes(locations, scenes);
+
+    // One past the stale threshold was interrupted: the next run (or the sweep) settles it, so it doesn't block the page.
+    const staleBefore = Date.now() - VISUAL_BIBLE_STALE_AFTER_MS;
+    const run = ((running.data ?? []) as LocationRunRecord[]).find((row) => Date.parse(row.updated_at) >= staleBefore);
+    const last = ((settled.data ?? []) as LocationRunRecord[])[0];
+
+    return {
+      ...grouped,
+      summary: summarizeLocationScenes(scenes),
+      processing: run ? { runId: run.id, kind: run.kind as VisualBibleRunKind, startedAt: run.created_at } : null,
+      lastFailure: last?.status === "failed" ? failureOf(last) : null,
+    };
+  } catch (error) {
+    logger.error("visual_bible.read_locations_failed", { ...context, error });
     return null;
   }
 }

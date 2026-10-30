@@ -40,6 +40,13 @@ export const RATE_LIMITS = {
   /** Free screenplay edits saved per user per day. */
   episodeEdits: { limit: 300, windowSeconds: 24 * 60 * 60 },
   /**
+   * Free location edits per user per day (R-15 phase 2, decision S-8): adding,
+   * saving, moving a scene, merging and removing locations together. Like the
+   * other free edits it fails open; the per-story cap and the revision
+   * compare-and-swap bound what an edit can do.
+   */
+  locationEdits: { limit: 300, windowSeconds: 24 * 60 * 60 },
+  /**
    * Product-analytics rows (analytics_events) stored per user per day — a
    * backstop so no loop (e.g. creating and deleting projects) can grow the
    * table without bound. Well above a heavy day of real use (a run records 2–3

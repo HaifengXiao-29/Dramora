@@ -13,7 +13,7 @@ import {
   parseStoryBible,
 } from "@/lib/ai/schemas/story";
 import { STORABLE_TEXT_MESSAGE, isStorableText, optionalText, text } from "@/lib/ai/schemas/text";
-import { parseCastLooks, parseVisualBibleResult } from "@/lib/ai/schemas/visual-bible";
+import { parseCastLooks, parseLocationExtraction, parseVisualBibleResult } from "@/lib/ai/schemas/visual-bible";
 import {
   sampleAnalysis,
   sampleCharacter,
@@ -120,6 +120,41 @@ const OUTPUTS: [string, Parse, () => unknown, (string | number)[]][] = [
       skipped: [{ nameKey: "elias venn", name: "Elias Venn" }],
     }),
     ["characters", 0, "appearance"],
+  ],
+  [
+    // R-15 phase 2: an existing entry's (empty, ignored) fields must be storable too.
+    "location extraction",
+    (value) => parseLocationExtraction(value, { groupCount: 3, existingCount: 1, existingNames: ["Town archive"], maxNew: 20 }),
+    () => ({
+      locations: [
+        { existing: 1, name: "", description: "", dayNotes: "", nightNotes: "", groups: [2] },
+        {
+          existing: 0,
+          name: "Lighthouse stairwell",
+          description: "A narrow cast-iron stairwell spiralling up a whitewashed tower, salt-stained walls, brass handrail.",
+          dayNotes: "Grey daylight through slit windows.",
+          nightNotes: "One caged bulb on each landing.",
+          groups: [1, 3],
+        },
+      ],
+      unplaced: [],
+    }),
+    ["locations", 1, "description"],
+  ],
+  [
+    "stored locations result",
+    (value) => parseVisualBibleResult(value, "locations"),
+    () => ({
+      newLocations: [
+        { id: "0f8fad5b-d9cb-469f-a165-70867728950e", name: "Lighthouse stairwell" },
+        { id: "7c9e6679-7425-40de-944b-e07fc1f90ae7", name: "Town archive" },
+        { id: "c56a4180-65aa-42ec-a945-5fd21dec0538", name: "Harbour office" },
+      ],
+      mappedScenes: 5,
+      unplacedScenes: 1,
+      keptScenes: 0,
+    }),
+    ["newLocations", 1, "name"],
   ],
 ];
 
@@ -230,6 +265,7 @@ describe("schema versions", () => {
       generateEpisodeOutline: "episode-outline-v2",
       regenerateStoryCharacter: "story-character-v2",
       regenerateOutlineEpisode: "outline-episode-v2",
+      // v3: every scene lists everyone who speaks in it (withSpeakersInCast); the provider schema is v2's.
       generateEpisodeScript: "episode-script-v2",
       // A scene regeneration stores the whole script: the same schema.
       regenerateEpisodeScene: "episode-script-v2",
@@ -238,6 +274,8 @@ describe("schema versions", () => {
       // Introduced with storable strings (R-15): looks keyed by the character's number.
       draftCastLooks: "cast-looks-v1",
       redraftCharacterLook: "character-look-v1",
+      // Introduced with storable strings (R-15 phase 2): locations keyed by group and location numbers.
+      extractLocations: "locations-v1",
     });
   });
 });
@@ -267,6 +305,8 @@ describe("the provider's JSON schema", () => {
       dialogueRegeneration: episode.dialogueRegenerationSchema,
       castLooks: visualBible.castLooksSchema,
       visualBibleResult: visualBible.visualBibleResultSchema,
+      locationExtraction: visualBible.locationExtractionSchema,
+      locationsRunResult: visualBible.locationsRunResultSchema,
     };
     return Object.fromEntries(
       Object.entries(schemas).map(([name, schema]) => [name, { provider: zodOutputFormat(schema).schema, zod: z.toJSONSchema(schema) }]),
@@ -292,7 +332,7 @@ describe("the provider's JSON schema", () => {
     withNul.overview.title = `A${NUL}B`;
     expect(unrefined.parseDramaAnalysis(withNul).success).toBe(true);
 
-    expect(Object.keys(refined)).toHaveLength(12);
+    expect(Object.keys(refined)).toHaveLength(14);
     expect(refined).toEqual(plain);
     // Sanity: the comparison sees the strings' limits.
     expect(JSON.stringify(refined.characterRegeneration.zod)).toContain('"maxLength":80');

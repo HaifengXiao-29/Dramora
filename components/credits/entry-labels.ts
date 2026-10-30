@@ -43,10 +43,12 @@ export const STORED_DESCRIPTIONS: Readonly<Record<string, readonly [CreditTransa
   "Video clip": ["generation", "videoClip"],
   "Cast looks draft": ["generation", "castLooks"],
   "Character look redraft": ["generation", "characterLook"],
+  "Location extraction": ["generation", "locations"],
   "Refund: drama analysis did not complete": ["refund", "analysisRefund"],
   "Refund: story generation did not complete": ["refund", "storyRefund"],
   "Refund: episode script did not complete": ["refund", "episodeRefund"],
   "Refund: media generation failed": ["refund", "mediaRefund"],
+  // Every visual-bible run's refund (looks and locations alike).
   "Refund: visual bible draft did not complete": ["refund", "lookRefund"],
 };
 

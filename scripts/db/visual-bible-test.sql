@@ -3,7 +3,8 @@
 --   * insert: a run starts processing (no result, error, refund or completion
 --     a writer passes), pins a completed version of its own story (hint
 --     visual_bible_run_story_version), belongs to the story's owner
---   * integrity checks: kinds (no 'locations' before phase 2), target ⇔
+--   * integrity checks: kinds (cast_looks, character_look and, since phase 2
+--     (20261018220708_media_locations.sql), locations), target ⇔
 --     character_look and its bounds, direction, the episode-versions pin
 --     (shape, ≤ 20 entries, size), versions, telemetry bounds
 --   * the request id is unique per user, and a retried claim (ON CONFLICT on
@@ -272,11 +273,12 @@ declare
 begin
   for c in
     select * from (values
-      ('kind', $v$'locations'$v$, 'visual_bible_runs_kind_check'),
       ('kind', $v$'other'$v$, 'visual_bible_runs_kind_check'),
+      ('kind', $v$'location'$v$, 'visual_bible_runs_kind_check'),
       ('kind', $v$''$v$, 'visual_bible_runs_kind_check'),
       ('kind, target_name_key', $v$'cast_looks', 'mei'$v$, 'visual_bible_runs_target_matches_kind'),
       ('kind, target_name_key', $v$'character_look', null$v$, 'visual_bible_runs_target_matches_kind'),
+      ('kind, target_name_key', $v$'locations', 'mei'$v$, 'visual_bible_runs_target_matches_kind'),
       ('kind, target_name_key', $v$'character_look', ''$v$, 'visual_bible_runs_target_name_key_check'),
       ('kind, target_name_key', $v$'character_look', '   '$v$, 'visual_bible_runs_target_name_key_check'),
       ('kind, target_name_key', $v$'character_look', repeat('k', 161)$v$, 'visual_bible_runs_target_name_key_check'),
@@ -352,6 +354,8 @@ begin
       ('kind, target_name_key', $v$'character_look', '林美'$v$),
       ('kind, target_name_key, direction', $v$'character_look', 'mei', repeat('方', 500)$v$),
       ('kind, direction', $v$'cast_looks', null$v$),
+      ('kind', $v$'locations'$v$),
+      ('kind, target_name_key, episode_versions', $v$'locations', null, pg_temp.episode_pin(20)$v$),
       ('kind, episode_versions', $v$'cast_looks', '[]'$v$),
       ('kind, episode_versions', $v$'cast_looks', pg_temp.episode_pin(20)$v$),
       ('kind, episode_versions',
@@ -365,7 +369,7 @@ begin
     delete from public.visual_bible_runs where id = v;
   end loop;
   assert (select pg_column_size(pg_temp.episode_pin(20))) <= 8192, 'twenty entries fit the pin''s size bound';
-  raise notice 'PASS kind, target, direction, script-version pin, version and telemetry checks (no locations yet)';
+  raise notice 'PASS kind (locations included), target, direction, script-version pin, version and telemetry checks';
 end $$;
 
 
@@ -425,6 +429,10 @@ begin
     '23505', null, 'visual_bible_runs_one_processing_idx');
   perform pg_temp.expect_error('a second cast draft', $s$select pg_temp.new_run(
       'a0000000-0000-4000-8000-0000000005a1', 'a0000000-0000-4000-8000-0000000051a1')$s$,
+    '23505', null, 'visual_bible_runs_one_processing_idx');
+  -- Phase 2's location extraction too (20261018220708_media_locations.sql).
+  perform pg_temp.expect_error('a location extraction while a cast draft runs', $s$select pg_temp.new_run(
+      'a0000000-0000-4000-8000-0000000005a1', 'a0000000-0000-4000-8000-0000000051a2', 'locations')$s$,
     '23505', null, 'visual_bible_runs_one_processing_idx');
   -- Another story isn't affected (whatever its own story generation does).
   other_story := pg_temp.new_run('a0000000-0000-4000-8000-0000000005a2', 'a0000000-0000-4000-8000-0000000051a3',

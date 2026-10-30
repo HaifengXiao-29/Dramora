@@ -126,7 +126,16 @@ vi.mock("@/lib/media/actions", () => ({
 }));
 // R-15: the looks' paid actions (the section's provider calls them; new cases below).
 const looksActions = vi.hoisted(() => ({ draftCastLooksAction: vi.fn(), redraftCharacterLookAction: vi.fn() }));
-vi.mock("@/lib/visual-bible/actions", () => looksActions);
+// R-15 phase 2: the locations' extraction and free edits (new cases below).
+const locationActions = vi.hoisted(() => ({
+  extractLocationsAction: vi.fn(),
+  createLocationAction: vi.fn(),
+  updateLocationAction: vi.fn(),
+  moveSceneAction: vi.fn(),
+  mergeLocationsAction: vi.fn(),
+  removeLocationAction: vi.fn(),
+}));
+vi.mock("@/lib/visual-bible/actions", () => ({ ...looksActions, ...locationActions }));
 
 import { AddShotForm, type AddShotFormProps } from "@/components/media/add-shot-form";
 import { CharacterReferenceCard, type CharacterReferenceCardProps } from "@/components/media/character-reference-card";
@@ -146,9 +155,27 @@ import { VideoShots, type VideoShotsProps } from "@/components/media/video-shots
 import * as lookLabels from "@/components/media/look-labels";
 import { LookRunProvider, useLookRun, type LookRunProviderProps } from "@/components/media/look-run";
 import { applySuggestion } from "@/components/media/profile-form";
+import { AddLocationForm } from "@/components/media/location-add-form";
+import { LocationCard } from "@/components/media/location-card";
+import { editLocationField, initialLocationForm } from "@/components/media/location-form";
+import * as locationLabels from "@/components/media/location-labels";
+import { LocationRunProvider, useLocationRun, type LocationRunProviderProps } from "@/components/media/location-run";
+import { LocationSection } from "@/components/media/location-section";
 import type { AppI18n } from "@/lib/i18n/app";
-import { describeLookFailure } from "@/lib/visual-bible/errors";
-import type { FailedLookRun, LookDraft, StoryLookDrafts, VisualBibleActionResult } from "@/lib/visual-bible/types";
+import { describeLocationFailure, describeLookFailure } from "@/lib/visual-bible/errors";
+import { groupLocationScenes, summarizeLocationScenes } from "@/lib/visual-bible/locations";
+import type {
+  ExtractLocationsActionResult,
+  FailedLookRun,
+  LocationEditActionResult,
+  LocationScene,
+  LocationSceneSummary,
+  LookDraft,
+  StoryLocation,
+  StoryLocations,
+  StoryLookDrafts,
+  VisualBibleActionResult,
+} from "@/lib/visual-bible/types";
 import { CHARACTER_ROLES } from "@/lib/ai/schemas/story";
 import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { MEDIA_LIMITS } from "@/lib/config/media";
@@ -1841,6 +1868,410 @@ const LOOK_TOAST_CASES: [string, (locale: "en" | "zh-CN") => void][] = [
   ],
 ];
 
+// ---------------------------------------------------------------- R-15 phase 2: the story's locations (new keys)
+
+const LOC_A = "00000000-0000-4000-8000-0000000008a1";
+const LOC_B = "00000000-0000-4000-8000-0000000008a2";
+const LOC_RUN = "00000000-0000-4000-8000-0000000008b1";
+const EPISODE_1 = { episodeId: "00000000-0000-4000-8000-000000000101", episodeNumber: 1, episodeVersionId: "00000000-0000-4000-8000-000000000801" };
+const EPISODE_2 = { episodeId: "00000000-0000-4000-8000-000000000102", episodeNumber: 2, episodeVersionId: "00000000-0000-4000-8000-000000000802" };
+
+function locationOf(id: string, name: string, extra: Partial<StoryLocation> = {}): StoryLocation {
+  return {
+    id,
+    name,
+    description: "",
+    dayNotes: "",
+    nightNotes: "",
+    origin: "extracted",
+    revision: 1,
+    createdAt: "2026-10-12T09:00:00.000Z",
+    updatedAt: "2026-10-12T09:00:00.000Z",
+    ...extra,
+  };
+}
+
+const ARCHIVE = locationOf(LOC_A, "Town archive", {
+  description: "A low stone reading room from the 1890s: oak shelves, green lamps, dust in the light.",
+  dayNotes: "Pale light from the high windows.",
+  nightNotes: "Only the green lamps.",
+  revision: 2,
+});
+const QUAY = locationOf(LOC_B, "Harbor quay", { origin: "user" });
+
+function sceneOf(
+  episode: typeof EPISODE_1,
+  sceneNumber: number,
+  location: string,
+  timeOfDay: string,
+  status: LocationScene["status"],
+  locationId: string | null = null,
+  earlier: LocationScene["earlier"] = null,
+): LocationScene {
+  return { ...episode, sceneNumber, location, timeOfDay, status, locationId, earlier };
+}
+
+const LOCATION_SCENES: LocationScene[] = [
+  sceneOf(EPISODE_1, 1, "Town archive", "day", "mapped", LOC_A),
+  sceneOf(EPISODE_1, 2, "Harbor quay", "night", "carried", LOC_B),
+  sceneOf(EPISODE_1, 3, "Lighthouse stairs", "dusk", "no_location"),
+  sceneOf(EPISODE_2, 1, "The town archive", "continuous", "outdated", LOC_A, {
+    episodeVersionId: "00000000-0000-4000-8000-000000000892",
+    location: "Town archive",
+    timeOfDay: "night",
+  }),
+  sceneOf(EPISODE_2, 2, "Ferry deck", "dawn", "not_mapped"),
+];
+
+function locationsOf(locations: StoryLocation[], scenes: LocationScene[], extra: Partial<StoryLocations> = {}): StoryLocations {
+  return { ...groupLocationScenes(locations, scenes), summary: summarizeLocationScenes(scenes), processing: null, lastFailure: null, ...extra };
+}
+
+const populatedLocationData = (extra: Partial<StoryLocations> = {}) => locationsOf([ARCHIVE, QUAY], LOCATION_SCENES, extra);
+const firstRunLocationData = () =>
+  locationsOf(
+    [],
+    [sceneOf(EPISODE_1, 1, "Town archive", "day", "not_mapped"), sceneOf(EPISODE_1, 2, "Harbor quay", "night", "not_mapped")],
+  );
+
+function locationFailureOf(extra: Partial<FailedLookRun> = {}): FailedLookRun {
+  return {
+    runId: "00000000-0000-4000-8000-0000000008f1",
+    kind: "locations",
+    targetNameKey: null,
+    errorCode: "TIMEOUT",
+    creditsCharged: 10,
+    refunded: true,
+    at: "2026-10-12T10:00:00.000Z",
+    ...extra,
+  };
+}
+
+const locationProviderProps = (extra: Partial<LocationRunProviderProps> = {}): Omit<LocationRunProviderProps, "children"> => ({
+  storyId: STORY,
+  baseStoryVersionId: VERSION,
+  balance: 100,
+  creditPath: UPGRADE,
+  cost: 10,
+  blockedReason: null,
+  processing: null,
+  ...extra,
+});
+
+/** The Locations subsection as the story page renders it: inside its provider. */
+function locationSectionEl(data: StoryLocations, provider: Partial<LocationRunProviderProps> = {}, poll = true): ReactElement {
+  return createElement(
+    LocationRunProvider,
+    locationProviderProps({ processing: data.processing, ...provider }) as LocationRunProviderProps,
+    createElement(LocationSection, { data, poll }),
+  );
+}
+
+/** One location card, inside the provider. */
+function locationCardEl(location = ARCHIVE): ReactElement {
+  const data = populatedLocationData();
+  const card = data.locations.find((entry) => entry.id === location.id) ?? { ...location, scenes: [], earlierScenes: [] };
+  return createElement(
+    LocationRunProvider,
+    locationProviderProps() as LocationRunProviderProps,
+    createElement(LocationCard, {
+      location: { ...card, ...location },
+      locations: data.locations.map(({ id, name }) => ({ id, name })),
+      busyReason: null,
+      busyId: "location-busy",
+    }),
+  );
+}
+
+/** The archive's form after an edit of the shown location (revision 2): unsaved changes. */
+const dirtyLocation = () =>
+  editLocationField(
+    initialLocationForm({ revision: 2, name: ARCHIVE.name, description: ARCHIVE.description, dayNotes: ARCHIVE.dayNotes, nightNotes: ARCHIVE.nightNotes }),
+    "nightNotes",
+    "Only the green lamps, and rain on the windows.",
+  );
+/** Edits of revision 1 while the page now shows revision 2 (saved in another tab). */
+const staleLocation = () =>
+  editLocationField(
+    initialLocationForm({ revision: 1, name: ARCHIVE.name, description: "", dayNotes: "", nightNotes: "" }),
+    "description",
+    "A cold stone room.",
+  );
+
+type LocationCase = { name: string; element: (i18n: AppI18n) => ReactElement; hooks?: () => Partial<HookState> };
+
+const LOCATION_CASES: LocationCase[] = [
+  { name: "locations-first-run.html", element: () => locationSectionEl(firstRunLocationData()) },
+  { name: "locations-populated.html", element: () => locationSectionEl(populatedLocationData()) },
+  { name: "locations-no-scripts.html", element: () => locationSectionEl(locationsOf([], [])) },
+  {
+    name: "locations-processing.html",
+    element: () => locationSectionEl(populatedLocationData({ processing: { runId: LOC_RUN, kind: "locations", startedAt: "2026-10-13T11:59:00.000Z" } })),
+  },
+  {
+    name: "locations-looks-processing.html",
+    element: () => locationSectionEl(firstRunLocationData(), { processing: { runId: LOC_RUN, kind: "character_look", startedAt: "2026-10-13T11:59:00.000Z" } }),
+  },
+  { name: "locations-failed-refunded.html", element: () => locationSectionEl(populatedLocationData({ lastFailure: locationFailureOf() })) },
+  {
+    name: "locations-failed-pending.html",
+    element: () => locationSectionEl(populatedLocationData({ lastFailure: locationFailureOf({ errorCode: "SAVE_FAILED", refunded: false }) })),
+  },
+  {
+    name: "locations-failed-not-charged.html",
+    element: () => locationSectionEl(populatedLocationData({ lastFailure: locationFailureOf({ errorCode: "CREDITS_FAILED", creditsCharged: 0 }) })),
+  },
+  // The page words its reason in its language.
+  { name: "locations-blocked.html", element: (i18n) => locationSectionEl(firstRunLocationData(), { blockedReason: i18n.m.media.locations.gate.aiUnavailable }) },
+  { name: "locations-low-balance.html", element: () => locationSectionEl(firstRunLocationData(), { balance: 4, creditPath: { kind: "manage" } }) },
+  { name: "locations-balance-unknown.html", element: () => locationSectionEl(firstRunLocationData(), { balance: null }) },
+  { name: "location-card.html", element: () => locationCardEl() },
+  { name: "location-card-dirty.html", element: () => locationCardEl(), hooks: () => ({ staleForm: dirtyLocation() }) },
+  { name: "location-card-stale-edits.html", element: () => locationCardEl(), hooks: () => ({ staleForm: staleLocation() }) },
+  { name: "location-card-no-scenes.html", element: () => locationCardEl(locationOf("00000000-0000-4000-8000-0000000008a9", "Empty lot")) },
+  {
+    name: "location-add-form-limit.html",
+    element: () =>
+      createElement(
+        LocationRunProvider,
+        locationProviderProps() as LocationRunProviderProps,
+        createElement(AddLocationForm, { locationCount: 40, busyReason: null, busyId: "location-busy" }),
+      ),
+  },
+];
+
+const SUMMARY = (extra: Partial<LocationSceneSummary> = {}): LocationSceneSummary => ({
+  scenes: 5,
+  mapped: 2,
+  carried: 1,
+  noLocation: 0,
+  outdated: 1,
+  notMapped: 1,
+  unmapped: 2,
+  ...extra,
+});
+
+/** The location helpers' outputs, every branch. */
+function locationLabelsOutputs(i18n: AppI18n = getAppI18n("en")) {
+  const gate = (input: Partial<Parameters<typeof locationLabels.locationExtractGate>[0]>) =>
+    locationLabels.locationExtractGate(
+      { blockedReason: null, runningHere: false, processing: null, summary: SUMMARY(), locationCount: 3, balance: 100, cost: 10, ...input },
+      i18n,
+    );
+  const choices = [
+    { id: LOC_A, name: "Town archive" },
+    { id: LOC_B, name: "Harbor quay" },
+  ];
+  const failures = Object.fromEntries(
+    [
+      ["refunded", { creditsCharged: 10, refunded: true }],
+      ["pending", { creditsCharged: 10, refunded: false }],
+      ["not-charged", { creditsCharged: 0, refunded: true }],
+    ].flatMap(([label, credits]) =>
+      ["TIMEOUT", "REFUSED", "INVALID_OUTPUT", "SAVE_FAILED", "INTERRUPTED", "SOMETHING_ELSE"].map((errorCode) => [
+        `${String(label)}:${errorCode}`,
+        locationLabels.locationFailureCopy(locationFailureOf({ errorCode, ...(credits as object) }), i18n),
+      ]),
+    ),
+  );
+  const extracted = (summary: Extract<ExtractLocationsActionResult, { status: "ok" }>["summary"]) =>
+    locationLabels.extractOutcomeMessage({ status: "ok", outcome: "extracted", replayed: false, summary }, i18n);
+  const edited = (outcome: Extract<LocationEditActionResult, { status: "ok" }>["outcome"], changed = true) =>
+    locationLabels.editOutcomeMessage({ status: "ok", outcome, changed }, i18n);
+  const scene = LOCATION_SCENES[3];
+  return {
+    extractLabel: [false, true].map((has) => locationLabels.extractLabel(has, i18n)),
+    extractDialogCopy: [false, true].map((has) => locationLabels.extractDialogCopy(has, i18n)),
+    summary: {
+      noScenes: locationLabels.locationSummaryLines(SUMMARY({ scenes: 0, mapped: 0, carried: 0, outdated: 0, notMapped: 0, unmapped: 0 }), i18n),
+      oneNotMapped: locationLabels.locationSummaryLines(SUMMARY({ outdated: 0, unmapped: 1 }), i18n),
+      both: locationLabels.locationSummaryLines(SUMMARY({ notMapped: 3, outdated: 2, unmapped: 5 }), i18n),
+      outdatedOnly: locationLabels.locationSummaryLines(SUMMARY({ notMapped: 0, unmapped: 1 }), i18n),
+      allMapped: locationLabels.locationSummaryLines(SUMMARY({ notMapped: 0, outdated: 0, unmapped: 0 }), i18n),
+    },
+    gate: {
+      open: gate({}),
+      blocked: gate({ blockedReason: "The page's reason.", runningHere: true, processing: "locations" }),
+      runningHere: gate({ runningHere: true, processing: "locations" }),
+      processing: gate({ processing: "locations" }),
+      looksProcessing: gate({ processing: "cast_looks" }),
+      noScenes: gate({ summary: SUMMARY({ scenes: 0, unmapped: 0 }) }),
+      allMapped: gate({ summary: SUMMARY({ unmapped: 0 }) }),
+      limit: gate({ locationCount: 40 }),
+      insufficient: gate({ balance: 9 }),
+      exact: gate({ balance: 10 }),
+      balanceUnknown: gate({ balance: null }),
+    },
+    looksBlockedReason: {
+      page: locationLabels.looksBlockedReason("The page's reason.", { extractingHere: true, locationsProcessing: true }, i18n),
+      extractingHere: locationLabels.looksBlockedReason(null, { extractingHere: true, locationsProcessing: false }, i18n),
+      processing: locationLabels.looksBlockedReason(null, { extractingHere: false, locationsProcessing: true }, i18n),
+      none: locationLabels.looksBlockedReason(null, { extractingHere: false, locationsProcessing: false }, i18n),
+    },
+    sceneLabel: locationLabels.locationSceneLabel(scene, i18n),
+    sceneDetail: {
+      current: locationLabels.locationSceneDetail(scene, i18n),
+      earlier: locationLabels.locationSceneDetail(scene, i18n, true),
+      unknownTime: locationLabels.locationSceneDetail({ ...scene, timeOfDay: "golden_hour" }, i18n),
+    },
+    moveOptions: {
+      underArchive: locationLabels.moveOptions({ kind: "location", locationId: LOC_A }, choices, i18n),
+      noLocation: locationLabels.moveOptions({ kind: "none" }, choices, i18n),
+      unmapped: locationLabels.moveOptions({ kind: "unmapped" }, choices, i18n),
+      noLocations: locationLabels.moveOptions({ kind: "unmapped" }, [], i18n),
+    },
+    moveTarget: [locationLabels.moveTarget(LOC_A), locationLabels.moveTarget(locationLabels.NO_LOCATION_VALUE)],
+    mergeTargets: locationLabels.mergeTargets(LOC_A, choices),
+    failures,
+    extractOutcome: {
+      replay: extracted(null),
+      placedAll: extracted({ newLocations: 3, mappedScenes: 9, unplacedScenes: 0, keptScenes: 1 }),
+      oneUnplaced: extracted({ newLocations: 20, mappedScenes: 9, unplacedScenes: 1, keptScenes: 0 }),
+      unplaced: extracted({ newLocations: 20, mappedScenes: 9, unplacedScenes: 4, keptScenes: 0 }),
+    },
+    editOutcome: {
+      created: edited("location_created"),
+      saved: edited("location_saved"),
+      moved: edited("scene_moved"),
+      merged: edited("locations_merged"),
+      removed: edited("location_removed"),
+      unchanged: edited("location_saved", false),
+    },
+  };
+}
+
+/** The provider's value, as its dialogs and cards use it (a render captures it; the handlers then run as a click would). */
+function LocationRunProbe({ onValue }: { onValue: (value: ReturnType<typeof useLocationRun>) => void }) {
+  onValue(useLocationRun());
+  return null;
+}
+
+function mountLocationRun(locale: "en" | "zh-CN" = "en") {
+  const values: ReturnType<typeof useLocationRun>[] = [];
+  renderHtml(
+    createElement(
+      LocationRunProvider,
+      locationProviderProps() as LocationRunProviderProps,
+      createElement(LocationRunProbe, { onValue: (value) => values.push(value) }),
+    ),
+    locale,
+  );
+  if (values.length === 0) throw new Error("no provider value");
+  return values[0];
+}
+
+const editOk = (outcome: Extract<LocationEditActionResult, { status: "ok" }>["outcome"], changed = true): LocationEditActionResult => ({
+  status: "ok",
+  outcome,
+  changed,
+});
+const refused: LocationEditActionResult = { status: "error", code: "LOCATION_CHANGED", message: "The server's message.", retryable: false };
+
+const LOCATION_TOAST_CASES: [string, (locale: "en" | "zh-CN") => Promise<unknown> | void][] = [
+  [
+    "extract: extracted",
+    (locale) => {
+      locationActions.extractLocationsAction.mockResolvedValueOnce({
+        status: "ok",
+        outcome: "extracted",
+        replayed: false,
+        summary: { newLocations: 4, mappedScenes: 12, unplacedScenes: 0, keptScenes: 0 },
+      });
+      mountLocationRun(locale).extract();
+    },
+  ],
+  [
+    "extract: extracted, scenes left unplaced",
+    (locale) => {
+      locationActions.extractLocationsAction.mockResolvedValueOnce({
+        status: "ok",
+        outcome: "extracted",
+        replayed: false,
+        summary: { newLocations: 20, mappedScenes: 30, unplacedScenes: 2, keptScenes: 0 },
+      });
+      mountLocationRun(locale).extract();
+    },
+  ],
+  [
+    "extract: refused while its dialog was closed",
+    (locale) => {
+      locationActions.extractLocationsAction.mockResolvedValueOnce({ status: "error", code: "NOTHING_TO_EXTRACT", message: "The server's message.", retryable: false });
+      mountLocationRun(locale).extract();
+    },
+  ],
+  [
+    "extract: connection dropped",
+    (locale) => {
+      locationActions.extractLocationsAction.mockRejectedValueOnce(dropped());
+      mountLocationRun(locale).extract();
+    },
+  ],
+  [
+    "edit: location added",
+    (locale) => {
+      locationActions.createLocationAction.mockResolvedValueOnce(editOk("location_created"));
+      return mountLocationRun(locale).edit("create", () => locationActions.createLocationAction());
+    },
+  ],
+  [
+    "edit: location saved",
+    (locale) => {
+      locationActions.updateLocationAction.mockResolvedValueOnce(editOk("location_saved"));
+      return mountLocationRun(locale).edit("save", () => locationActions.updateLocationAction());
+    },
+  ],
+  [
+    "edit: saved with nothing changed",
+    (locale) => {
+      locationActions.updateLocationAction.mockResolvedValueOnce(editOk("location_saved", false));
+      return mountLocationRun(locale).edit("save", () => locationActions.updateLocationAction());
+    },
+  ],
+  [
+    "edit: refused (a stale revision)",
+    (locale) => {
+      locationActions.updateLocationAction.mockResolvedValueOnce(refused);
+      return mountLocationRun(locale).edit("save", () => locationActions.updateLocationAction());
+    },
+  ],
+  [
+    "edit: scene moved",
+    (locale) => {
+      locationActions.moveSceneAction.mockResolvedValueOnce(editOk("scene_moved"));
+      return mountLocationRun(locale).edit("move", () => locationActions.moveSceneAction());
+    },
+  ],
+  [
+    "edit: locations merged",
+    (locale) => {
+      locationActions.mergeLocationsAction.mockResolvedValueOnce(editOk("locations_merged"));
+      return mountLocationRun(locale).edit("merge", () => locationActions.mergeLocationsAction());
+    },
+  ],
+  [
+    "edit: location removed",
+    (locale) => {
+      locationActions.removeLocationAction.mockResolvedValueOnce(editOk("location_removed"));
+      return mountLocationRun(locale).edit("remove", () => locationActions.removeLocationAction());
+    },
+  ],
+  [
+    "edit: connection dropped (the shared message)",
+    (locale) => {
+      locationActions.moveSceneAction.mockRejectedValueOnce(dropped());
+      return mountLocationRun(locale).edit("move", () => locationActions.moveSceneAction());
+    },
+  ],
+  [
+    "edit: connection dropped while saving (the card's message)",
+    (locale) => {
+      locationActions.updateLocationAction.mockRejectedValueOnce(dropped());
+      const run = mountLocationRun(locale);
+      return run.edit("save", () => locationActions.updateLocationAction(), getAppI18n(locale).m.media.locations.card.saveConnectionError);
+    },
+  ],
+];
+
 // ---------------------------------------------------------------- the comparison
 
 beforeAll(() => {
@@ -1898,6 +2329,36 @@ describe("English renders of the cast's drafted looks (R-15; new keys)", () => {
   it("covers every case once (unique golden names, none shared with the cases above)", () => {
     const names = [...LOOK_CASES.map((testCase) => testCase.name), "look-labels.json", "looks-toasts.json"];
     const earlier = new Set([...COMPONENT_CASES.map((testCase) => testCase.name), ...LABEL_CASES.map(([name]) => name), "toasts.json"]);
+    expect(new Set(names).size).toBe(names.length);
+    expect(names.filter((name) => earlier.has(name))).toEqual([]);
+  });
+});
+
+describe("English renders of the story's locations (R-15 phase 2; new keys)", () => {
+  it.each(LOCATION_CASES)("$name", (testCase) => {
+    golden(AREA, testCase.name, withHooks(testCase.hooks?.(), () => renderHtml(testCase.element(getAppI18n("en")))));
+  });
+
+  it("location-labels.json", () => {
+    golden(AREA, "location-labels.json", json(locationLabelsOutputs()));
+  });
+
+  it("location-toasts.json", async () => {
+    const outcomes: Record<string, unknown> = {};
+    for (const [name, scenario] of LOCATION_TOAST_CASES) outcomes[name] = await toastsOf(async () => void (await scenario("en")));
+    golden(AREA, "location-toasts.json", json(outcomes));
+  });
+
+  it("covers every case once (unique golden names, none shared with the cases above)", () => {
+    const names = [...LOCATION_CASES.map((testCase) => testCase.name), "location-labels.json", "location-toasts.json"];
+    const earlier = new Set([
+      ...COMPONENT_CASES.map((testCase) => testCase.name),
+      ...LABEL_CASES.map(([name]) => name),
+      "toasts.json",
+      ...LOOK_CASES.map((testCase) => testCase.name),
+      "look-labels.json",
+      "looks-toasts.json",
+    ]);
     expect(new Set(names).size).toBe(names.length);
     expect(names.filter((name) => earlier.has(name))).toEqual([]);
   });
@@ -2062,6 +2523,54 @@ describe("zh-CN", () => {
     }
     for (const [name, scenario] of LOOK_TOAST_CASES) {
       const { toasts } = await toastsOf(() => scenario("zh-CN"));
+      expect(toasts.length, name).toBe(1);
+      const [, message] = toasts[0];
+      // The server's refusal stays as it arrives (phase 3 translates it); everything else is the dictionary's Chinese.
+      if (message !== "The server's message.") expect(String(message), name).toMatch(CJK);
+    }
+  });
+
+  it.each(LOCATION_CASES)("$name (R-15 locations)", (testCase) => {
+    const html = withHooks(testCase.hooks?.(), () => renderHtml(testCase.element(ZH), "zh-CN"));
+    const text = visibleText(html);
+    const allowed = [
+      ...ALLOWED,
+      ...[ARCHIVE, QUAY].flatMap((location) => [location.name, location.description, location.dayNotes, location.nightNotes]),
+      ...LOCATION_SCENES.flatMap((scene) => [scene.location, scene.earlier?.location ?? ""]),
+      "Empty lot",
+      "Only the green lamps, and rain on the windows.",
+      "A cold stone room.",
+      ...["TIMEOUT", "SAVE_FAILED", "CREDITS_FAILED"].map((code) => describeLocationFailure(code)),
+    ].filter(Boolean);
+    expect(text, "renders Chinese").toMatch(CJK);
+    expect(text, "names are quoted once").not.toContain("「「");
+    expect(englishLeaks(text, allowed), "English copy in the text").toEqual([]);
+    expect(englishLeaks(attributeText(html), allowed), "English copy in accessible names").toEqual([]);
+  });
+
+  it("location helpers and the locations' toasts speak Chinese", async () => {
+    const values: string[] = [];
+    const add = (value: unknown) => {
+      if (typeof value === "string") values.push(value);
+      else if (value && typeof value === "object") Object.values(value).forEach(add);
+    };
+    // Ids, location names (data) and a time of day the app doesn't know (shown as stored) aren't copy.
+    const { moveTarget, mergeTargets, moveOptions, gate, looksBlockedReason, sceneDetail, ...outputs } = locationLabelsOutputs(ZH);
+    expect(moveTarget).toEqual([LOC_A, null]);
+    expect(mergeTargets).toEqual([{ value: LOC_B, label: "Harbor quay" }]);
+    expect(moveOptions.noLocation.map((option) => option.value)).toEqual([LOC_A, LOC_B]);
+    add(outputs);
+    add({ ...gate, blocked: null });
+    add({ ...looksBlockedReason, page: null });
+    add([sceneDetail.current, sceneDetail.earlier]);
+    add([moveOptions.underArchive.at(-1)?.label, moveOptions.unmapped.at(-1)?.label, moveOptions.noLocations.at(-1)?.label]);
+    const failures = ["TIMEOUT", "REFUSED", "INVALID_OUTPUT", "SAVE_FAILED", "INTERRUPTED", "SOMETHING_ELSE"].map((code) => describeLocationFailure(code));
+    for (const value of values) {
+      expect(value, "Chinese").toMatch(CJK);
+      expect(englishLeaks(value, [...failures, "Town archive", "The town archive", "Harbor quay"]), value).toEqual([]);
+    }
+    for (const [name, scenario] of LOCATION_TOAST_CASES) {
+      const { toasts } = await toastsOf(async () => void (await scenario("zh-CN")));
       expect(toasts.length, name).toBe(1);
       const [, message] = toasts[0];
       // The server's refusal stays as it arrives (phase 3 translates it); everything else is the dictionary's Chinese.

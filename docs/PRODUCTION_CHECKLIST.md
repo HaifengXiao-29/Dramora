@@ -207,11 +207,13 @@ npx supabase migration list                      # every local migration now has
 - [ ] Never run `supabase db reset --linked` or
       `supabase migration down --linked` against production: they reset or
       roll back the linked remote database.
-- [ ] History shows 26 migrations, `20261002213000` … `20261013183208`
+- [ ] History shows 27 migrations, `20261002213000` … `20261018220708`
       (`20261012030306_profile_locale`: the interface-language column, R-14;
       additive, deploy it before the i18n code;
       `20261013183208_visual_bible_runs`: the AI look drafts' runs, R-15
-      Phase 1; additive, deploy it before the visual-bible code). In the SQL
+      Phase 1; additive, deploy it before the visual-bible code;
+      `20261018220708_media_locations`: locations and scene mappings, R-15
+      Phase 2; additive, deploy it before the locations code). In the SQL
       editor:
       `select version from supabase_migrations.schema_migrations order by version;`
 - [ ] No CHECK constraint was left `NOT VALID`. `20261009120000_hardening`
@@ -227,11 +229,13 @@ npx supabase migration list                      # every local migration now has
       prints a WARNING (and still passes) when the native server isn't
       PostgreSQL 17; `npm run test:db:docker` is the PostgreSQL 17 gate (the
       inactive CI workflow runs the same).
-- [ ] Database → Advisors → Performance lists 16 `auth_rls_initplan`
+- [ ] Database → Advisors → Performance lists 18 `auth_rls_initplan`
       warnings, one per "Anonymous sessions have no access" policy (10 from
       `20261009150000_anonymous_guard`, 5 on the media tables from
       `20261010134700_media`, 1 on `visual_bible_runs` from
-      `20261013183208_visual_bible_runs`). They are expected: the policy
+      `20261013183208_visual_bible_runs`, 2 on `media_locations` and
+      `media_location_scenes` from `20261018220708_media_locations`). They
+      are expected: the policy
       already wraps the check in a `select`, which Postgres evaluates once per
       query, but the linter doesn't recognize that form. Don't edit the
       policies in the dashboard — `scripts/db/privileges-test.sql` requires
@@ -476,6 +480,7 @@ except runs processing at once, which are counted from the runs themselves):
 | AI runs that failed (refunded, but the provider still bills) | 15 per day |
 | AI runs processing at once | 3 |
 | Free screenplay edits | 300 per day |
+| Free location edits (add, save, move a scene, merge, remove) | 300 per day |
 | Stories created | 100 per day |
 | Sign-in | 10 per client + email and 50 per client, per 10 min |
 | Sign-up | 10 per client per hour |
@@ -502,7 +507,7 @@ Timeouts (`lib/ai/operations.ts`):
 
 | Setting | Value |
 | --- | --- |
-| Per attempt — analysis, story bible, outline, episode script, the cast's looks (≤ 16,000 output tokens); covers the whole call, response body included | 180 s |
+| Per attempt — analysis, story bible, outline, episode script, the cast's looks, a location extraction (≤ 16,000 output tokens); covers the whole call, response body included | 180 s |
 | Per attempt — character, outline entry, scene, a scene's dialogue, one character's look (≤ 6,000 output tokens) | 110 s |
 | Deadline for all attempts (at most 2; retry only on invalid output or provider unavailable; SDK retries off) | 240 s |
 | `maxDuration` of the four AI pages (`/dashboard/analyzer`, `/dashboard/stories/new`, `/dashboard/stories/[id]`, `/dashboard/stories/[id]/episodes/[number]`) | 300 s |
@@ -541,13 +546,16 @@ tokens only, at $10 per million — not expected values:
 | Scene / a scene's dialogue | 3 | 12,000 | $0.12 | $0.040 |
 | Cast looks (every character; provisional, `VISUAL_BIBLE_CREDIT_COSTS`) | 10 | 32,000 | $0.32 | $0.032 |
 | One character's look redrafted (provisional) | 3 | 12,000 | $0.12 | $0.040 |
+| Location extraction (provisional) | 10 | 32,000 | $0.32 | $0.032 |
 
 Plan revenue per credit before Stripe fees: Creator $19 / 1,000 = $0.019,
 Pro $49 / 3,000 ≈ $0.016, Studio $99 / 7,500 ≈ $0.013; the 100 free signup
 credits earn nothing. Input tokens add $2 per million on top (analysis sources
 up to 30,000 characters; regenerations send the surrounding story; a look
 draft's prompt — the whole bible plus a script digest — stays under 80,000
-characters). Failed runs
+characters; a location extraction's does too for the worst CJK stories, but
+text made mostly of characters JSON escapes can exceed it, decision record
+D-23). Failed runs
 are refunded but still billed by the provider, up to 15 per user per day.
 
 - [ ] **PO** Measure real usage on staging (token columns, §9) and decide
@@ -656,6 +664,16 @@ No real Gemini call has been made: the facts below are documented by Google
       get no look; a run that drafts none is refunded as `REFUSED`;
       `tests/visual-bible-prompts.test.ts`) — part of the content-policy
       decision above.
+- [ ] Locations (review item R-15 Phase 2, decision record D-23) follow the
+      same gate: "Extract locations" (10 credits, provisional,
+      `VISUAL_BIBLE_CREDIT_COSTS`) and the free location edits (add, save,
+      move a scene, merge, remove; 300 a day) are refused exactly when the
+      media section is hidden. The extraction is an Anthropic text run like
+      the looks (§4), not a media job; it never changes a saved location and
+      a scene placed by hand always wins. Its prompt carries a content rule
+      for places (no person at all, no real person or identifiable private
+      place; `tests/visual-bible-location-prompts.test.ts`) — part of the
+      content-policy decision above.
 - [ ] **PO** Public copy before `MEDIA_ENABLED=true` with invited users in
       production (§4 item 21): the public pages say the product doesn't
       generate images or video (`lib/content/tools.ts`, the FAQ, the episodes
@@ -1304,6 +1322,7 @@ Database:
 | `20261011182658_media_story_in_flight_replay` | Replaces `media_jobs_story_in_flight()` (`create or replace`: same trigger, limit and refusal): the replay check locks the job it finds (`FOR KEY SHARE`), so a request id reused on a full story while the claim that had it is being deleted is counted (and refused) instead of slipping in uncounted | No (function body only; no table, column or row changes). A replay of a live claim now holds off that claim's delete until the replay's statement ends; the worker's status and lease updates never wait for it. Code from before or after it is unaffected. |
 | `20261012030306_profile_locale` | Adds `profiles.locale` (nullable, `en` or `zh-CN`; the interface language a user chose, R-14) and a column-level UPDATE grant to `authenticated` (the owner's row only, through RLS) | No (nullable, no default, no backfill). Code from before it ignores the column; the i18n code reads and writes it, so apply it first. |
 | `20261013183208_visual_bible_runs` | New `visual_bible_runs` table (the AI look drafts' runs, R-15 Phase 1: read-own RLS on granted columns, `service_role` grants, the anonymous-session guard, a lifecycle guard trigger, one processing run per story); drops and re-creates `ops_unsettled_users()` (same arguments, grants and other tools' behaviour, plus a `visual_bible` column); replaces `ops_unsettled_runs` and `ops_ai_failures_daily` (`create or replace`, same columns and grants) with the tool `visual_bible` | No (a new table; no existing table, column or row changes). A maintenance run during the migration waits or fails its lookup once (`ops.unsettled_lookup_failed`). Code from before it reads the extra column harmlessly; the visual-bible code needs the table, so apply it first. |
+| `20261018220708_media_locations` | Replaces `visual_bible_runs_kind_check` with a wider one (adds the kind `locations`; drop and re-add, validated: a scan of `visual_bible_runs`); new `media_locations` and `media_location_scenes` tables (locations and scene mappings, R-15 Phase 2: read-own RLS on granted columns, `service_role` grants, the anonymous-session guard, guard triggers, at most 40 locations per story) and two service-role functions, `media_apply_location_extraction()` and `media_merge_locations()` | No: every existing run is `cast_looks` or `character_look`, which the new check allows; the tables are new and empty. Code from before it never writes the new kind or reads the new tables; the locations code needs them, so apply it first. |
 
 None of them should fail on a database built from the earlier migrations; they
 would only fail if objects with the same names had been created by hand. Run

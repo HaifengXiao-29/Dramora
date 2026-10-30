@@ -166,7 +166,7 @@ select pg_temp.expect_none('authenticated can read exactly the intended tables',
     ('profiles'), ('projects'), ('credit_balances'), ('credit_transactions'), ('subscriptions'),
     ('drama_analyses'), ('stories'), ('story_versions'), ('episodes'), ('episode_versions'),
     ('media_characters'), ('media_shots'), ('media_shot_characters'), ('media_jobs'), ('media_assets'),
-    ('visual_bible_runs')
+    ('visual_bible_runs'), ('media_locations'), ('media_location_scenes')
   )
   (select 'unexpected ' || tbl from actual except select 'unexpected ' || tbl from intended)
   union all
@@ -226,7 +226,13 @@ select pg_temp.expect_none('authenticated can read exactly the intended columns'
                                'created_at']),
         ('visual_bible_runs', array['id', 'user_id', 'story_id', 'kind', 'target_name_key', 'story_version_id',
                                     'status', 'result', 'error_code', 'credits_charged', 'credits_refunded',
-                                    'created_at', 'updated_at', 'completed_at'])
+                                    'created_at', 'updated_at', 'completed_at']),
+        ('media_locations', array['id', 'user_id', 'story_id', 'name', 'name_key', 'description', 'day_notes',
+                                  'night_notes', 'origin', 'extracted_by_run_id', 'revision', 'created_at',
+                                  'updated_at']),
+        ('media_location_scenes', array['user_id', 'story_id', 'episode_id', 'episode_version_id', 'scene_number',
+                                        'source_location', 'source_time_of_day', 'location_id', 'assigned_by',
+                                        'run_id', 'created_at', 'updated_at'])
       ) t (tbl, cols)
   )
   (select 'unexpected ' || tbl || '.' || col from actual
@@ -515,6 +521,45 @@ begin
     reset role;
   end loop;
   raise notice 'PASS API roles cannot call the media RPCs (lease, reserve, extend, finalize)';
+end $$;
+
+-- The location RPCs (20261018220708_media_locations.sql: an extraction's
+-- apply, a merge) are server-only too: API roles can't call them, and they
+-- run as their owner with an empty search_path.
+do $$
+declare
+  r text;
+  f text;
+begin
+  foreach f in array array[
+    'public.media_apply_location_extraction(uuid, uuid, jsonb, jsonb, integer, text, integer, integer, integer)',
+    'public.media_merge_locations(uuid, uuid, uuid, integer)'
+  ] loop
+    assert (select prosecdef and proconfig @> array['search_path=""'] from pg_proc where oid = f::regprocedure),
+      format('%s is SECURITY DEFINER with an empty search_path', f);
+    assert has_function_privilege('service_role', f, 'EXECUTE'), format('service_role can execute %s', f);
+    assert not has_function_privilege('anon', f, 'EXECUTE') and not has_function_privilege('authenticated', f, 'EXECUTE')
+       and not exists (
+         select 1 from pg_proc p, aclexplode(p.proacl) a
+          where p.oid = f::regprocedure and a.grantee = 0 and a.privilege_type = 'EXECUTE'
+       ),
+      format('%s is not executable by PUBLIC, anon or authenticated', f);
+  end loop;
+  foreach r in array array['anon', 'authenticated'] loop
+    execute format('set local role %I', r);
+    begin
+      perform public.media_apply_location_extraction(gen_random_uuid(), gen_random_uuid(), '[]', '[]', 0, 'm', 0, 0, 0);
+      raise exception 'FAIL: % applied a location extraction', r;
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      perform public.media_merge_locations(gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 1);
+      raise exception 'FAIL: % merged locations', r;
+    exception when insufficient_privilege then null;
+    end;
+    reset role;
+  end loop;
+  raise notice 'PASS API roles cannot call the location RPCs (apply an extraction, merge)';
 end $$;
 
 -- Credit writes still work for the server after the revoke (under

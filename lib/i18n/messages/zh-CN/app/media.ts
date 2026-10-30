@@ -89,7 +89,9 @@ export const media: AppMessages["media"] = {
     },
   },
   references: {
-    title: "角色参考图",
+    // R-15 第二阶段：版块标题「角色与场景」（location 译作「场景」，PO 已定）；子版块「角色」与「场景」。
+    sectionTitle: "角色与场景",
+    charactersTitle: "角色",
     // PO-REVIEW: 每张参考图的价格（{cost}）和「保存描述免费」。
     description: "描述每个角色的外形，生成参考图（每张 {cost}），再选定最合适的一张。保存描述免费。",
     unreadableTitle: "无法加载角色参考图",
@@ -215,6 +217,143 @@ export const media: AppMessages["media"] = {
       pending: "这次起草的 {amount}正在退还，系统会自动重试。",
     },
     unreadable: "无法加载 AI 造型建议。",
+  },
+  // PO-REVIEW: R-15 第二阶段新词（提议）：location 场景（PO 已定），extract locations 提取场景，outdated（基于旧版剧本的对应）基于旧版剧本，carried 沿用旧版剧本，merge 合并，move 移到，no location 不指定场景，day / night notes 日景说明 / 夜景说明，map（场次对应到场景）对应。剧本自己的地点字段仍是「地点」，scene 仍是「场 / 场次」。
+  locations: {
+    title: "场景",
+    // PO-REVIEW: “Adding, editing, moving and merging locations is free.” —— 添加、编辑、移动和合并场景不消耗积分。
+    description: "剧本里各场戏发生的地方。AI 可以从分集剧本中提取场景，并把每一场对应到一个场景。添加、编辑、移动和合并场景都不消耗积分。",
+    unreadable: "无法加载场景。",
+    extract: "提取场景",
+    extractAgain: "重新提取",
+    extracting: "正在提取…",
+    summary: {
+      notMapped: { one: "{count} 场还没有对应场景", other: "{count} 场还没有对应场景" },
+      outdated: { one: "{count} 场基于旧版剧本", other: "{count} 场基于旧版剧本" },
+      allMapped: "每一场都已对应场景。",
+      noScenes: "还没有可读取的分集剧本：场景是从分集剧本的各场戏中提取的。",
+    },
+    dialog: {
+      title: "提取故事的场景？",
+      againTitle: "重新提取场景？",
+      description:
+        "AI 会读取当前分集剧本中还没有对应场景的各场戏，把同一个地方的不同写法合并为一个场景，为每个新场景撰写描述，并把每一场对应到一个场景。",
+      kept: "已保存的场景，以及你手动指定的场次，都不会改变。",
+      again: "合适时会沿用已有的场景；只有对不上的地方才会新增场景。",
+      review: "请检查各个描述——AI 可能会弄错细节。",
+      scenes: { one: "有 {count} 场还没有对应场景。", other: "有 {count} 场还没有对应场景。" },
+      confirm: "提取场景",
+      againConfirm: "重新提取",
+    },
+    runningTitle: "正在提取…可能需要一两分钟。",
+    // PO-REVIEW: “If it fails, your credits are refunded automatically.” —— 失败后自动退还积分。
+    runningBody: "你可以关闭这个窗口——提取完成后，场景会显示在这里。如果提取失败，积分会自动退还。",
+    // PO-REVIEW: “retrying won't charge you twice” —— 重试不会重复扣费。
+    connectionError: "无法确认提取是否已完成，可能是网络连接中断了。请重试：重试不会重复扣费。",
+    outcome: {
+      extracted: "场景已提取。请在下方检查，再按需要编辑、移动或合并。",
+      unplaced: {
+        one: "有 {count} 场没能对应到场景，列在「尚未对应」下。",
+        other: "有 {count} 场没能对应到场景，列在「尚未对应」下。",
+      },
+      created: "场景已添加。",
+      saved: "场景已保存。",
+      moved: "场次已移动。",
+      merged: "场景已合并。",
+      removed: "场景已删除。",
+      unchanged: "没有任何改动。",
+    },
+    gate: {
+      // PO-REVIEW: “Nothing will be charged.” —— 不会扣除任何积分。
+      aiUnavailable: "当前环境没有配置 AI 服务，无法用 AI 提取场景。不会扣除任何积分。",
+      storyRunning: "故事正在生成。请等它完成：场景会从生成完成的故事的剧本中提取。",
+      processing: "这个故事的场景正在提取，请等它完成。",
+      looksProcessing: "这个故事的造型正在起草，请等它完成：同一时间只能进行一项 AI 起草。",
+      runningHere: "请等正在进行的 AI 起草完成。",
+      noScenes: "还没有可以对应的场次：请先写一集剧本。",
+      allMapped: "每一场都已有对应场景。新增或改动的场次可以稍后再提取。",
+      // PO-REVIEW: 每个故事的场景上限。
+      limit: "这个故事已有 {limit} 个场景，已达上限。请先合并或删除一些，再重新提取。",
+    },
+    busy: {
+      here: "AI 正在起草：场景的修改会等它完成后再进行。",
+      looks: "这个故事的场景正在提取，请等它完成：同一时间只能进行一项 AI 起草。",
+      cast: "场景正在提取：角色的保存、生成和选定会等它完成后再进行。",
+    },
+    processing: {
+      title: "正在提取场景",
+      body: "这个故事有一项 AI 提取正在进行。完成后本区域会自动更新，你也可以先离开，稍后再回来。",
+      // PO-REVIEW: 未完成的提取记为失败、自动退还积分、不会重复扣费。
+      exhausted: "如果提取没能完成，会被记为失败，积分会自动退还，不会重复扣费。",
+    },
+    failure: {
+      title: "上一次场景提取没有完成",
+      // PO-REVIEW: “A refund of {amount} is pending and is retried automatically.” —— 退还处理中，会自动重试。
+      pending: "这次提取的 {amount}正在退还，系统会自动重试。",
+    },
+    empty: "还没有场景。可以从分集剧本中提取，也可以手动添加。",
+    card: {
+      fields: {
+        name: { label: "名称", hint: "一行，各处都按这个名称显示。" },
+        description: { label: "描述", hint: "这个地方的样子：年代、建筑或室内陈设、色彩、光线和氛围。不写人物，不写剧情。" },
+        dayNotes: { label: "日景说明", hint: "白天有什么不同（清晨和黄昏也算白天）。" },
+        nightNotes: { label: "夜景说明", hint: "夜晚有什么不同。" },
+      },
+      save: "保存场景",
+      saveConnectionError: "无法确认场景是否已保存，可能是网络连接中断了。请重试。",
+      stale: {
+        title: "这个场景已在别处修改",
+        body: "你开始编辑之后，这个场景在别处被修改过（可能是在另一个标签页）。载入已保存的场景，在此基础上继续编辑——这里未保存的修改会被丢弃。",
+        load: "载入已保存的场景",
+      },
+      scenesTitle: "场次",
+      scenesLabel: "「{name}」的场次",
+      noScenes: "还没有场次对应到这个场景。",
+      earlierTitle: "来自旧版剧本",
+      earlierHint: "这些场次在旧版剧本中对应到这里。请重新提取，或逐场移动，为当前剧本重新对应。",
+      merge: "合并到…",
+      mergeSr: "（将{name}合并到另一个场景）",
+      remove: "删除",
+      mergeDialog: {
+        title: "将「{name}」合并到另一个场景？",
+        description: "它的场次会移到你选择的场景，「{name}」会被删除。另一个场景的名称、描述和说明保持不变。",
+        target: "合并到",
+        placeholder: "选择一个场景",
+        confirm: "合并",
+        merging: "正在合并…",
+      },
+      removeDialog: {
+        title: "删除「{name}」？",
+        description: "它的场次将不再有对应场景——可以重新提取，或手动移动这些场次。此操作无法撤销。",
+        confirm: "删除场景",
+        removing: "正在删除…",
+      },
+    },
+    scene: {
+      label: "第 {episode} 集 · 第 {scene} 场",
+      detail: "{location} · {time}",
+      carried: "沿用旧版剧本",
+      outdated: "基于旧版剧本",
+      moveLabel: "将{scene}移到",
+      movePlaceholder: "移到…",
+      moving: "正在移动…",
+      noLocation: "不指定场景",
+    },
+    notMapped: {
+      title: "尚未对应",
+      body: "还没有对应场景的场次。可以提取场景，也可以逐场手动移动。",
+    },
+    noLocation: {
+      title: "不指定场景",
+      body: "你选择不指定场景的场次。",
+    },
+    add: {
+      title: "添加场景",
+      submit: "添加场景",
+      adding: "正在添加…",
+      connectionError: "无法确认场景是否已添加，可能是网络连接中断了。请刷新页面查看。",
+      limit: "这个故事已有 {limit} 个场景，已达上限。请先合并或删除一个，再添加。",
+    },
   },
   processing: {
     references: {

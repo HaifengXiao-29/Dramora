@@ -286,6 +286,14 @@ The migrations create:
   (dropped and re-created like `20261010134800_media_ops.sql`; the two ops
   views gain the tool `visual_bible`). Additive. See **Media generation →
   Character looks drafted with AI**.
+- `20261018220708_media_locations.sql` — the run kind `locations` on
+  `visual_bible_runs` (its kind CHECK replaced by a wider one),
+  `media_locations` (a story's places, at most 40 per story) and
+  `media_location_scenes` (which location each scene of a generated script
+  version shows), both read-own RLS on granted columns with server-only
+  writes and guard triggers, and two service-role functions,
+  `media_apply_location_extraction()` and `media_merge_locations()`.
+  Additive. See **Media generation → Locations**.
 
 The M9 migrations and the dialogue migration are additive: no table or column
 is dropped, renamed or rewritten. Migrations are forward-only: undo a change
@@ -309,8 +317,8 @@ see §2.2 and §2.6 of the
 
 **Option B — SQL editor.** Open **SQL Editor** in the Supabase dashboard and run
 **every** file in `supabase/migrations/`, one at a time, in filename (timestamp)
-order — currently 26 files, from `20261002213000_foundation.sql` to
-`20261013183208_visual_bible_runs.sql`. (Use this only for a fresh project;
+order — currently 27 files, from `20261002213000_foundation.sql` to
+`20261018220708_media_locations.sql`. (Use this only for a fresh project;
 prefer the CLI so migration history is tracked.)
 
 **Adding migrations later:**
@@ -1208,10 +1216,10 @@ ownership, the `dialogue` kind).
 
 Character reference images and image-to-video clips (Milestone 11, Phase 1;
 spec [`docs/milestones/M11-media-phase-1.md`](./docs/milestones/M11-media-phase-1.md),
-decisions D-1…D-22 in
+decisions D-1…D-23 in
 [`docs/milestones/M11-decision-record.md`](./docs/milestones/M11-decision-record.md)),
-and character looks drafted with AI behind the same gate (review item R-15,
-Phase 1; below).
+and, behind the same gate, character looks drafted with AI and the story's
+locations (review item R-15, Phases 1 and 2; below).
 
 > **Status: Phase 1.4 — built; real-provider acceptance pending the PO's approval of the paid test.**
 > P1.1 built the schema, the job engine (database queue + worker), credits
@@ -1246,7 +1254,7 @@ Phase 1; below).
 **Architecture.**
 
 ```text
-story page "Character references" / episode page "Video shots"
+story page "Characters & locations" / episode page "Video shots"
    ─▶ server actions (lib/media/actions.ts: session → Zod)
    ─▶ media service (lib/media/service.ts, service role)
    gate (creates/changes/starts only): available (enabled, caps, provider) → invited (media_access)
@@ -1383,10 +1391,10 @@ GET /api/media/assets/<id> ─▶ session + owner check → stream from the priv
   read-only, to those who already have media there, with Cancel for their
   queued, never-sent jobs. Refunds still happen and the asset route keeps
   serving their files (operator steps: `docs/PRODUCTION_CHECKLIST.md`).
-- **Character references** (story page, "Character references" section,
-  below the story; decision D-13): for each character of the current story
-  bible, a visual profile (appearance ≤ 600, wardrobe ≤ 400, consistent traits
-  ≤ 400 characters), saved only while it is still at the revision the page
+- **Character references** (story page, the "Characters" subsection of
+  "Characters & locations", below the story; decision D-13): for each
+  character of the current story bible, a visual profile (appearance ≤ 600,
+  wardrobe ≤ 400, consistent traits ≤ 400 characters), saved only while it is still at the revision the page
   showed (another tab's save → "This character's description changed",
   nothing overwritten). Generating a reference costs `MEDIA_CREDIT_COSTS.IMAGE`
   (10) and needs a saved, non-empty appearance and the revision the page
@@ -1491,8 +1499,8 @@ GET /api/media/assets/<id> ─▶ session + owner check → stream from the priv
   it applies retention — off unless the PO set days (below).
 
 **Character looks drafted with AI** (review item R-15, Phase 1; decision
-D-22). In "Character references", on the story's current version, Claude can
-draft each bible character's look — appearance (an adult age range, face,
+D-22). In the story page's "Characters" subsection, on the story's current
+version, Claude can draft each bible character's look — appearance (an adult age range, face,
 hair, build, distinctive features), a default wardrobe that fits the setting,
 and consistent traits (signature items, colors, accessories) — from the
 current story bible (overview, world, each character's role, personality,
@@ -1522,7 +1530,10 @@ operations on Anthropic, not media jobs:
   visual-bible run per story at a time) → charge `visual_bible:{run id}` →
   generate → validate → save; any failure is refunded once, and
   `settleUnfinished` (6 minutes) and the maintenance sweep settle
-  interrupted runs.
+  interrupted runs. A redraft of a character whose latest word is a skip
+  read on the current story version is refused before anything is claimed
+  (`CHARACTER_SKIPPED_MINOR`, reviewer item V-4; the cards' own rule,
+  `lib/visual-bible/look-words.ts`).
 - **Input** (`lib/visual-bible/digest.ts`, budgets in
   `lib/config/visual-bible.ts`): per character the scenes they appear in,
   their places and times of day and up to 6 excerpts of ≤ 200 characters
@@ -1552,12 +1563,121 @@ operations on Anthropic, not media jobs:
   schema version, tokens or latency); server-only writes
   (`lib/visual-bible/repository.ts`); a guard trigger (`processing →
   completed | failed`, settled runs frozen except a failed run's refund
-  flag). The page reads the newest 40 runs, plus the latest whole-cast draft
-  when it is older (`lib/db/visual-bible.ts`). `ops_unsettled_users` counts
+  flag). Location extractions are runs of this table too (kind `locations`,
+  below). The page reads the newest 40 runs of every kind, plus the latest
+  whole-cast draft when it is older (`lib/db/visual-bible.ts` through
+  `lib/visual-bible/look-words.ts`). `ops_unsettled_users` counts
   them (`visual_bible`); `ops_unsettled_runs` and `ops_ai_failures_daily`
   list them as tool `visual_bible`. Tests: `tests/visual-bible-*.test.ts`,
   `scripts/db/visual-bible-test.sql`,
   `tests/integration/visual-bible.integration.test.ts`.
+
+**Locations** (review item R-15, Phase 2; decision D-23). The story page's
+"Locations" subsection, next to "Characters" under "Characters & locations"
+(same gate, current version only): the places the scripts' scenes happen in
+— each with a name, a visual description (what the place is, its era,
+architecture or interior, palette, light and mood — no people, no plot, no
+rendering style) and day / night notes — and which scene happens where. No
+reference images or shots yet (Phases 3–4). One paid text operation on
+Anthropic; everything else is free:
+
+| Operation (`lib/ai/operations.ts`) | Cost (`VISUAL_BIBLE_CREDIT_COSTS`, **provisional**) | Versions | Output cap, per attempt |
+| --- | --- | --- | --- |
+| "Extract locations" / "Extract again" (`extractLocations`) | 10 credits | `locations-v1` | 16,000 tokens, 180 s |
+
+- **Mappings are pinned to script versions:** a mapping names a scene of an
+  episode's generated script version — an edit's generated ancestor
+  (`lib/episodes/ancestor.ts`), the version shots pin — by its number, with
+  a snapshot of the scene's location text and time of day. Each scene of
+  the current outline's current scripts gets a status computed when read
+  (never stored): **mapped** (by AI or by hand), **"Kept from the earlier script"**
+  (carried over, below), under **"No location"** (the user's choice), **"Based
+  on an earlier script"** (no mapping of its own, but the episode's most
+  recent other version with mappings placed that scene number: listed on
+  that location's card with the old script's text, never as current) or
+  **"Not mapped yet"**. The header counts the last two ("N scenes not mapped
+  yet", "N based on an earlier script").
+- **Carry-over (free, no AI):** when an episode's newer generated script
+  keeps a mapped scene's number, location text (compared normalized: NFKC,
+  whitespace collapsed, case-folded) and time of day, the scene keeps its
+  location — a new mapping marked carried, with the new script's text. It
+  runs on the server, idempotently, when the story page loads (media
+  available) and at the start of an extraction, never overwrites a mapping
+  and is computed in TypeScript (`planLocationCarry`,
+  `lib/visual-bible/locations.ts`), not SQL. Anything else waits for an
+  extraction or a move by hand.
+- **Extraction** (`lib/visual-bible/service.ts`, the looks' flow and gate):
+  the scenes no mapping covers — after the carry-over — of each outlined
+  episode's current generated script, grouped by their location text, plus
+  the bible's overview and world and the saved locations as fixed, numbered
+  entries. The model merges spellings of the same set (宴会厅 / 苏家宴会厅)
+  and keeps separate rooms apart, reuses saved locations by number, adds a
+  location only for a place none matches (at most 20 per run, and never
+  past 40 per story), describes each new one in 2–4 sentences and maps
+  every scene group, by number. A saved location's text never changes, a
+  mapping made meanwhile (by hand or carried) wins, and groups the model
+  leaves unplaced stay "Not mapped yet". Refused before anything is claimed
+  or charged when no outlined episode has a script (`NO_SCRIPTS`), nothing
+  is left to map (`NOTHING_TO_EXTRACT`) or the story has 40 locations
+  (`LOCATION_LIMIT`); a story the user fills to 40 while the run is out
+  refuses the whole answer (`SAVE_FAILED`, refunded). The button is disabled,
+  with its reason, in those cases, while any visual-bible run of the story
+  is in progress, while a story generation runs or without an AI provider.
+  A confirm dialog shows the cost first; with a balance below it, the
+  dialog says so and ends with the top-up hint.
+- **Input** (`lib/visual-bible/digest.ts`, budgets
+  `VISUAL_BIBLE_LOCATION_DIGEST` in `lib/config/visual-bible.ts`): per group
+  its number, spellings, times of day, scenes (`E3S2`) and one snippet of
+  its first scene (≤ 120 characters, while 12,000 last); per saved location
+  its number, name, a description excerpt (≤ 200) and up to 8 aliases (the
+  script spellings already mapped to it). The whole prompt stays within
+  80,000 characters for the worst CJK stories (240 scenes, 40 saved
+  locations): aliases, then excerpts, then snippets are cut to fit; groups,
+  names and numbers never are.
+- **Structured output:** one small schema (`locationExtractionSchema`,
+  compile-checked on every supported model, 2026-10-18): locations — a saved
+  one's number or 0 for a new one, a name ≤ 80, a description ≤ 400, day /
+  night notes ≤ 120 and its groups — and the groups left unplaced. Validated
+  in full (`parseLocationExtraction`): every group exactly once, known
+  numbers only, a name and a description for each new location, no two new
+  ones with the same name, no more than room allows, unplaced groups only
+  once that room is used up; a new location named like a saved one is that
+  saved one. The answer is stored in one transaction
+  (`media_apply_location_extraction`) that also completes the run (its
+  result: the new locations' ids and names and the counts of mapped,
+  unplaced and kept scenes).
+- **Free edits** (the same gate; `RATE_LIMITS.locationEdits`, 300 a day, fail
+  open): add a location (name and description; notes on its card), save its
+  name, description and notes (only at the revision the page showed — another
+  tab's change shows "This location was changed somewhere else", nothing
+  overwritten; names are unique per story, case-insensitively), move a scene
+  of an episode's current script to another location or to "No location"
+  (refused `SCRIPT_CHANGED` when that script changed), merge one location
+  into another (its scenes, in every script version, move; the other's text
+  stays) and remove one (its scenes are unmapped again). No analytics.
+- **Content rule** (`VISUAL_BIBLE_LOCATIONS_SYSTEM_PROMPT`, pinned by
+  `tests/visual-bible-location-prompts.test.ts`; provisional like D-21):
+  places only — no person at all, no real person or likeness, never a real,
+  identifiable private place (a name may keep the story's fictional owner,
+  苏家宴会厅); nothing sexualized, no gore; written in the story's language,
+  place names never translated.
+- **Data** (migration `20261018220708_media_locations.sql`):
+  `media_locations` (unique name per story, a revision its guard bumps on
+  every text change, at most 40 per story under the story's lock) and
+  `media_location_scenes` (keyed by script version and scene number; its
+  guard accepts only a completed generated version of that episode and a
+  snapshot equal to the scene; no location only for the user's "No
+  location"; removing a location removes its mappings). Read-own RLS on
+  granted columns (all of them), the anonymous-session guard, server-only
+  writes (`lib/visual-bible/repository.ts`, and `media_merge_locations()`
+  for merges). The page reads at most 40 locations, ordered by creation,
+  and the mappings of the current scripts and each episode's most recent
+  other mapped script (`getStoryLocations`, `lib/db/visual-bible.ts`, the
+  same reads the service makes: `lib/visual-bible/location-state.ts`).
+  Tests: `tests/visual-bible-location*.test.ts`,
+  `tests/media-locations-sql.test.ts`, `tests/media-location-ui.test.ts`,
+  `scripts/db/media-locations-test.sql`, `scripts/db/media-concurrency.sh`
+  (tests 8–10), `tests/integration/visual-bible.integration.test.ts`.
 
 **Project media overview** (P1.4; decision D-20 — as built in P1.4, the
 lead verifies it in the smoke test). The project page gets a **Media** tab:
@@ -1740,7 +1860,7 @@ where user_id = (select id from auth.users where email = 'you@example.com');
 ```
 
 Open a story whose current version has a generated story bible: the
-"Character references" section appears with the "Simulated images" banner,
+"Characters & locations" section appears with the "Simulated images" banner,
 the startup log shows `media.simulated_image_provider` (warn) and
 `media.simulated_video_provider` (info), and `config.status` says
 `media.imageProvider` / `media.videoProvider: "simulated"`. Save a
@@ -2063,7 +2183,9 @@ provider-neutral, so one can be plugged in as another sink.
   `analyzer_started/completed/failed`, `story_generated` /
   `story_generation_failed`, `episode_generated` /
   `episode_generation_failed`, `episode_edited`, `visual_bible_generated` /
-  `visual_bible_generation_failed` (character looks), `credits_used`,
+  `visual_bible_generation_failed` (character looks and location extraction:
+  `operation` `cast_looks`, `character_look` or `locations`; the free
+  location edits record none), `credits_used`,
   `credits_refunded`, `checkout_started`, `checkout_completed`,
   `subscription_paid` (the first subscription invoice paid). `signup` is
   recorded once per account, when its free credits are first granted.
@@ -2074,7 +2196,9 @@ provider-neutral, so one can be plugged in as another sink.
   lists in `lib/analyzer/actions.ts`, `lib/stories/actions.ts` and
   `lib/episodes/actions.ts`, and `VISUAL_BIBLE_PRE_CLAIM` in
   `lib/visual-bible/actions.ts` (media access, media unavailable, a missing
-  character, a draft already running too). No run was claimed
+  character, a redraft of a character the story makes a minor, a draft
+  already running, no script to read, nothing left to map, the location
+  limit too). No run was claimed
   (or the claim was undone at once), nothing charged, no AI call, so a client
   resubmitting them can't write rows. `INSUFFICIENT_CREDITS` is still recorded
   (a funnel signal). M8 recorded such refusals as `analyzer_started` / `analyzer_failed`,
@@ -2167,6 +2291,9 @@ terms in `docs/i18n-glossary.md`).
     Chinese, the entries the app writes get a label from their type.
   - Server messages (errors, notices, toasts that repeat an action's answer,
     validation) are still English until phase 3.
+  - Terms follow the glossary; one is checked by a test: 场景 means a
+    location only and a script's scene is 场 / 场次
+    (`tests/i18n-terms.test.ts`, with an allow-list of kept exceptions).
   - English output is byte-identical to before: `tests/i18n-english-golden.test.ts`
     (public site) and `tests/i18n-english-golden-<area>.test.ts` (the app)
     compare each render with its sha256 in `tests/golden/fingerprints.json`;
@@ -2188,11 +2315,12 @@ cron prunes windows older than two days.
 
 | Limit | Value | What it counts |
 | --- | --- | --- |
-| `aiInFlight` | 3 at once | A user's paid AI runs processing at the same time, across the text tools (the Analyzer, stories, episodes and the visual bible's looks; counted from the runs themselves; runs past the stale threshold don't count) |
+| `aiInFlight` | 3 at once | A user's paid AI runs processing at the same time, across the text tools (the Analyzer, stories, episodes and the visual bible's looks and location extractions; counted from the runs themselves; runs past the stale threshold don't count) |
 | `aiAttempts` | 60 per hour | Paid AI runs started per user |
 | `aiFailures` | 15 per day | Failed (refunded) runs the request itself can cause — refusal, output too long or invalid, timeout, or a result the database refused to store (`ContentRejectedError`); outages and our own failures don't count. Refunds mean credits alone don't cap provider spend |
 | `contentCreates` | 100 per day | Stories created per user (replays aren't counted) |
 | `episodeEdits` | 300 per day | Free screenplay edits saved per user |
+| `locationEdits` | 300 per day | Free location edits per user — adding, saving, moving a scene, merging and removing together, each attempt that passed validation (fails open like the other free edits: the 40-location cap and the revision compare-and-swap bound what an edit can do) |
 | `loginPerEmail` | 10 per 10 min | Sign-in attempts per client + email |
 | `loginPerClient` | 50 per 10 min | Sign-in attempts per client |
 | `signupPerClient` | 10 per hour | Sign-ups per client |
@@ -2295,7 +2423,8 @@ settling stalled.
 - prunes rate-limit windows older than two days;
 - finds users with interrupted AI runs (processing past the 6-minute stale
   threshold) or pending refunds in any of the text tools (the Analyzer,
-  stories, episodes, the visual bible's looks), and media jobs to settle
+  stories, episodes, the visual bible's looks and location extractions), and
+  media jobs to settle
   (`ops_unsettled_users()`); reads up to 2,000 and settles up to 200 per run,
   4 at a time, starting no new user after 40 s, in an order that changes every
   run so stuck users can't block the rest;
@@ -2385,9 +2514,9 @@ Open [http://localhost:3000](http://localhost:3000).
 | `npm run lint`       | ESLint. |
 | `npm run typecheck`  | Generate Next.js route types, then `tsc --noEmit`. |
 | `npm test`           | Unit tests (Vitest): validation, redirects, auth (cookies, throttles, sessions), env, navigation, dates, release status, credit service, billing (plan resolver, credit policy, Stripe normalizers, webhook signatures/processing, test/live mode), rate limits, logger, security headers, the cron route and maintenance sweep, and the AI layer, analyzer service, Story Generator and Episode Generator (schemas, prompts, validation, quotas, paid workflow) with a fake provider — no API key. Also static guards over the source: modules that read server-side variables or hold secrets start with `import "server-only"` and no client component reaches one (`tests/server-only-boundary.test.ts`), only the allowed modules use the service-role client or key (`tests/admin-client-imports.test.ts`), and the Node/PostgreSQL versions agree (`tests/toolchain-versions.test.ts`). |
-| `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs every SQL suite in `scripts/db/` — RLS, privilege invariants, credits, billing, analyzer, stories, episodes, analytics, rate limits, hardening, billing mode, ops, anonymous sessions, media, visual bible — plus the credit, billing, per-user-cap and media concurrency tests. A missing suite fails the run (needs PostgreSQL binaries; no Docker). On a server whose major isn't production's (`supabase/config.toml` `major_version`, 17) it still runs every suite but prints a WARNING before and after the result. |
+| `npm run test:db`    | Applies all migrations to a throwaway local PostgreSQL and runs every SQL suite in `scripts/db/` — RLS, privilege invariants, credits, billing, analyzer, stories, episodes, analytics, rate limits, hardening, billing mode, ops, anonymous sessions, media, visual bible, locations — plus the credit, billing, per-user-cap and media concurrency tests. A missing suite fails the run (needs PostgreSQL binaries; no Docker). On a server whose major isn't production's (`supabase/config.toml` `major_version`, 17) it still runs every suite but prints a WARNING before and after the result. |
 | `npm run test:db:docker` | Same as `test:db`, inside a `postgres:17` container (what the CI workflow runs; pinned by `tests/toolchain-versions.test.ts`) — the PostgreSQL 17 gate, and the fallback if native `initdb` fails (e.g. macOS shared-memory or ICU problems). |
-| `npm run test:integration` | Runs the real services against the local Supabase stack (`npx supabase start`, `.env.local`), with Stripe simulated in memory and a fake AI provider (no Stripe or AI keys needed): credits, checkout, webhooks, test/live mode, the AI tools and the visual bible's looks (refunds, quotas, concurrency, idempotency), plan changes, auth throttles, the maintenance sweep, RLS through the Data API (cross-user access, caps, anonymous sessions), and media with fake providers and real Storage (needs Storage in the local stack — see **Media generation**). Creates and deletes its own test users and files. |
+| `npm run test:integration` | Runs the real services against the local Supabase stack (`npx supabase start`, `.env.local`), with Stripe simulated in memory and a fake AI provider (no Stripe or AI keys needed): credits, checkout, webhooks, test/live mode, the AI tools and the visual bible's looks and locations (refunds, quotas, concurrency, idempotency; the location extraction, carry-over and free edits against the real guards), plan changes, auth throttles, the maintenance sweep, RLS through the Data API (cross-user access, caps, anonymous sessions), and media with fake providers and real Storage (needs Storage in the local stack — see **Media generation**). Creates and deletes its own test users and files. |
 | `npm run stripe:setup` | Creates/finds the Stripe products, prices and portal configuration and prints the env vars. Test mode by default; `-- --live` for live mode (see **Live mode**). |
 | `npm run build`      | Production build. |
 
@@ -2514,14 +2643,15 @@ components/
   episodes/             Episode page (screenplay, production breakdown, generate/regenerate scene or dialogue,
                         edit, copy/export, versions, processing and failure states with Try again)
   media/                Character references on the story page (profile form, generate, reference images,
-                        approval, processing poll, simulated-images banner, AI-drafted look suggestions)
+                        approval, processing poll, simulated-images banner, AI-drafted look suggestions) and
+                        locations (extract, cards, scene lists, move, merge, remove, add)
   feedback/             FlashToast (toast after server-side redirects)
   forms/                Shared form helpers (field errors, submit button)
 lib/
   config/               brand.ts, navigation.ts, plans.ts (prices + Stripe price env keys), credits.ts,
                         release.ts (what is live), analyzer.ts (input limits), stories.ts (story limits, platforms, costs),
                         episodes.ts (script limits, times of day, costs), rate-limits.ts (abuse limits),
-                        limits.ts (per-user row caps), visual-bible.ts (look digest budgets, stale threshold)
+                        limits.ts (per-user row caps), visual-bible.ts (look and location limits, digest budgets, stale threshold)
   ai/                   AI provider abstraction: provider interface, config, operations (limits/versions),
                         Anthropic adapter (the only SDK import), paid-operation.ts (shared paid-run blocks and the
                         per-user quota), quota.ts, prompts/ (incl. the retry correction note), schemas/
@@ -2529,8 +2659,10 @@ lib/
   stories/              Story Generator service (paid workflow), repository (service role), errors, actions
   episodes/             Episode Generator service (paid workflow, edits), repository (service role), screenplay
                         renderer, errors, actions, ancestor.ts (an edit's generated version)
-  visual-bible/         Character looks drafted with AI (R-15): service (paid workflow), repository (service role),
-                        script digest, errors, actions, shared types
+  visual-bible/         Visual bible (R-15): character looks drafted with AI and locations — service (paid workflow,
+                        carry-over, free location edits), repository (service role), script and location digests,
+                        locations.ts (statuses, carry-over), location-state.ts / look-words.ts (reads shared with
+                        the page), errors, actions, shared types
   supabase/             Supabase clients: browser (unused), server, proxy, admin (service role: credits, billing,
                         AI tools, analytics, rate limits, ops only), cookies.ts (session cookie attributes)
   auth/                 Session helpers, anonymous-session check, auth server actions, throttles, safe redirects
@@ -2553,7 +2685,8 @@ supabase/
   migrations/           SQL migrations (source of truth)
   seed.sql              Local-only test users (alice/bob) and a sample project
 scripts/                test-db.sh + SQL suites (RLS, privileges, credits, billing, billing mode, analyzer, stories,
-                        episodes, analytics, rate limits, hardening, ops, anonymous sessions, media, visual bible),
+                        episodes, analytics, rate limits, hardening, ops, anonymous sessions, media, visual bible,
+                        locations),
                         concurrency tests, stripe-setup.mts (+ stripe-setup-checks.mts)
 tests/                  Vitest unit tests; tests/integration/ runs against the local stack; tests/support/ has the Stripe simulator, the fake AI provider and the fake media providers and storage
 docs/                   Milestone specs and roadmap; PRODUCTION_CHECKLIST.md
@@ -2734,11 +2867,20 @@ shadcn/ui; Supabase SSR auth (sign-up, login, logout, email callback);
 - Media retention, off until the PO sets days (`MEDIA_RETENTION_UNAPPROVED_DAYS` / `MEDIA_RETENTION_APPROVED_DAYS`): `media_retention_sweep` (migration `20261011152629_media_retention.sql`) from the maintenance sweep — bounded, idempotent, never active jobs' files, jobs or the ledger; `config.status` `media.retention`
 - The per-job cost view `ops_media_job_costs` and the reconciliation SQL; the paid acceptance runbook (`docs/milestones/M11-paid-acceptance-runbook.md`)
 
-**Review item R-15 — Visual bible, Phase 1: character looks** (built; awaiting the PO's review; behind the media gate, fake AI provider only):
+**Review item R-15 — Visual bible, Phase 1: character looks** (built; approved by the PO and committed; behind the media gate, fake AI provider only):
 
 - "Draft looks for all N characters" (10 credits) and a per-character "Draft with AI" / "Redraft with AI" with an optional direction (3 credits), provisional `VISUAL_BIBLE_CREDIT_COSTS`; refused exactly when the media section is hidden
 - Drafts are suggestions on each cast card ("Use suggestion", "Use all"), saved only through the profile's own compare-and-swap; no look for a character the story makes a minor (a run with no look at all is refunded as `REFUSED`)
 - `visual_bible_runs` (migration `20261013183208_visual_bible_runs.sql`), the sweep's `visual_bible` step, analytics events `visual_bible_generated` / `visual_bible_generation_failed`, ledger labels in Chinese; provider schema compile-checked on every supported model
+
+**Review item R-15 — Visual bible, Phase 2: locations** (built; awaiting the PO's review; behind the media gate, fake AI provider only):
+
+- The story page's section becomes "Characters & locations" (角色与场景): "Characters" (Phase 1, unchanged) and "Locations"
+- "Extract locations" / "Extract again" (10 credits, provisional `VISUAL_BIBLE_CREDIT_COSTS`): merges the scripts' spellings of one place, drafts each new location's description and day / night notes, maps every unmapped scene; never changes a saved location, a mapping made by hand wins; nothing to map, no script or 40 locations → refused before any charge
+- Mappings pinned to each episode's generated script version; "Based on an earlier script" computed on read; the free carry-over keeps a scene's location when a newer script keeps its number, place and time of day
+- Free edits: add, save (compare-and-swap), move a scene (or "No location"), merge, remove; 300 a day
+- A redraft of a character the current story makes a minor is refused on the server before any charge (reviewer item V-4)
+- `media_locations`, `media_location_scenes` and two service-role functions (migration `20261018220708_media_locations.sql`); the extraction's provider schema compile-checked on every supported model; Chinese terms 场景 (location) / 场次 (scene), checked by `tests/i18n-terms.test.ts`
 
 ## Future milestones
 

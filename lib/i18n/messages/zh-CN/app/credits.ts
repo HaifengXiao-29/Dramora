@@ -59,6 +59,8 @@ export const credits: AppMessages["credits"] = {
       castLooks: "AI 起草全员造型",
       // PO-REVIEW: AI 为一个角色重新起草造型。
       characterLook: "AI 重新起草角色造型",
+      // PO-REVIEW: AI 提取故事的场景（合并剧本里的地点、为新场景写描述、把每场戏归入一个场景）。
+      locations: "AI 提取场景",
       // PO-REVIEW: 退还积分的原因（显示在「退还积分」下方，故不再重复「退还积分」）：剧集拆解未完成。
       analysisRefund: "剧集拆解未完成",
       // PO-REVIEW: 退还积分的原因：故事生成未完成（也用于分集大纲和重新生成）。
@@ -67,8 +69,8 @@ export const credits: AppMessages["credits"] = {
       episodeRefund: "分集剧本未完成",
       // PO-REVIEW: 退还积分的原因：媒体生成失败；「媒体」一词是否合适（角色参考图、关键帧和视频片段）。
       mediaRefund: "媒体生成失败",
-      // PO-REVIEW: 退还积分的原因：AI 起草造型未完成（全员造型和单个角色的重新起草都用这一条）。
-      lookRefund: "AI 起草造型未完成",
+      // PO-REVIEW: 退还积分的原因：AI 起草造型或提取场景未完成（全员造型、单个角色的重新起草和提取场景共用这一条退款说明）。
+      lookRefund: "AI 起草造型或提取场景未完成",
     },
   },
   amount: {

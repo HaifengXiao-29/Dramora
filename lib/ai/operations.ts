@@ -11,7 +11,8 @@ import { CREDIT_COSTS } from "@/lib/config/credits";
  * lib/ai/schemas/text.ts. drama-analysis-v3: the provider writes the
  * retention lists as text, one item per line (lib/ai/schemas/provider.ts);
  * the stored analysis's format is unchanged.) Operations introduced after
- * both changes start at v1 (the dialogue rewrite, the visual bible's looks).
+ * both changes start at v1 (the dialogue rewrite, the visual bible's looks
+ * and locations).
  */
 
 export type AIOperationConfig = {
@@ -44,7 +45,7 @@ const LOW_EFFORT = "low" as ReasoningEffort | null;
  * to produce its whole answer, reasoning included, before its timeout:
  *
  * - Large operations (analysis, story bible, outline, episode script, the
- *   cast's looks; up to 16,000 output tokens) get 180 s per attempt, which still needs ~90
+ *   cast's looks, the locations; up to 16,000 output tokens) get 180 s per attempt, which still needs ~90
  *   tokens/s for a maximal answer (110 s needed ~145 tokens/s). Their schema
  *   maxima exceed 16,000 tokens (e.g. a maximal outline is ~71k characters,
  *   roughly 20k English / 60k CJK tokens), so the cap stays where it is.
@@ -198,6 +199,28 @@ export const AI_OPERATIONS = {
     temperature: null,
     effort: LOW_EFFORT,
     timeoutMs: SMALL_TIMEOUT_MS,
+    deadlineMs: DEADLINE_MS,
+    maxAttempts: 2,
+  },
+  /**
+   * The story's locations (R-15 phase 2, decision S-12): the unmapped scenes
+   * of the current scripts, grouped by their location text, mapped to the
+   * saved locations or to new ones (at most 20 a run), with each new place's
+   * description and day/night notes drafted — from a server-built digest
+   * (lib/visual-bible/digest.ts buildLocationDigest), keyed by group and
+   * location numbers. The prompt asks for 2–4 sentence descriptions: a
+   * concise CJK answer for a maximal run (20 new places, 240 groups) is
+   * ~9.3k characters (~6.5k tokens), while one with every field at its
+   * schema maximum would be ~20.3k (~16.5k tokens, over the cap — cut off,
+   * it ends as invalid output and is refunded), so it needs the large budget.
+   */
+  extractLocations: {
+    promptVersion: "locations-v1",
+    schemaVersion: "locations-v1",
+    maxOutputTokens: 16_000,
+    temperature: null,
+    effort: LOW_EFFORT,
+    timeoutMs: LARGE_TIMEOUT_MS,
     deadlineMs: DEADLINE_MS,
     maxAttempts: 2,
   },

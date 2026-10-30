@@ -6,8 +6,9 @@
  * session every read and write through PostgREST, even on rows owned by its
  * own user id, while the same user with a normal token keeps full access.
  * The media tables (M11: characters, shots, shot characters, jobs, assets)
- * carry the same guard; users only ever read them (every write is the
- * server's), so no session can write them at all.
+ * and the visual bible's locations and scene mappings (R-15 phase 2) carry
+ * the same guard; users only ever read them (every write is the server's),
+ * so no session can write them at all.
  *
  * Anonymous sign-ins are off (supabase/config.toml), so the tokens are minted
  * here with the stack's JWT secret (HS256, which the local PostgREST accepts):
@@ -95,7 +96,7 @@ describe.skipIf(!runnable)("RLS over the Data API: anonymous sessions (local Sup
   let projectId: string;
   let storyId: string;
   /** The user's own media rows (written by the server), one per media table. */
-  const media = { characterId: "", shotId: "", jobId: "", assetId: "", assetPath: "" };
+  const media = { characterId: "", shotId: "", jobId: "", assetId: "", assetPath: "", locationId: "", versionId: "" };
   let asAnonymous: SupabaseClient<Database>;
   let asAnonymousString: SupabaseClient<Database>;
   let asAccount: SupabaseClient<Database>;
@@ -224,6 +225,24 @@ describe.skipIf(!runnable)("RLS over the Data API: anonymous sessions (local Sup
         .single(),
     );
     media.shotId = shot.id;
+    // A location, and scene 1 of the script mapped to it by hand (its snapshot from the script).
+    const location = await single(
+      admin.from("media_locations").insert({ user_id: userId, story_id: storyId, name: "Lighthouse" }).select("id").single(),
+    );
+    media.locationId = location.id;
+    media.versionId = version.id;
+    const mapping = await admin.from("media_location_scenes").insert({
+      user_id: userId,
+      story_id: storyId,
+      episode_id: episode.id,
+      episode_version_id: version.id,
+      scene_number: script.scenes[0].number,
+      source_location: script.scenes[0].location,
+      source_time_of_day: script.scenes[0].timeOfDay,
+      location_id: location.id,
+      assigned_by: "user",
+    });
+    if (mapping.error) throw mapping.error;
     const link = await admin.from("media_shot_characters").insert({ shot_id: shot.id, character_id: character.id, user_id: userId });
     if (link.error) throw link.error;
     const job = await single(
@@ -269,6 +288,8 @@ describe.skipIf(!runnable)("RLS over the Data API: anonymous sessions (local Sup
   }
 
   const MEDIA_TABLES = ["media_characters", "media_shots", "media_shot_characters", "media_jobs", "media_assets"] as const;
+  /** The visual bible's locations and scene mappings (supabase/migrations/20261018220708_media_locations.sql). */
+  const LOCATION_TABLES = ["media_locations", "media_location_scenes"] as const;
 
   it("keeps anonymous sign-ins switched off", async () => {
     const client = createClient<Database>(url!, anonKey!, options);
@@ -288,7 +309,7 @@ describe.skipIf(!runnable)("RLS over the Data API: anonymous sessions (local Sup
     expect(balance.error).toBeNull();
     expect(balance.data).toHaveLength(1);
     // The user's own media rows, through the columns users may read.
-    for (const table of MEDIA_TABLES) {
+    for (const table of [...MEDIA_TABLES, ...LOCATION_TABLES]) {
       const rows = await asAccount.from(table).select("user_id");
       expect(rows.error, table).toBeNull();
       expect(rows.data, table).toEqual([{ user_id: userId }]);
@@ -314,6 +335,7 @@ describe.skipIf(!runnable)("RLS over the Data API: anonymous sessions (local Sup
         // (scripts/db/visual-bible-test.sql, anonymous-test.sql) read a seeded one.
         "visual_bible_runs",
         ...MEDIA_TABLES,
+        ...LOCATION_TABLES,
       ] as const) {
         // Only granted columns (internal ones are hidden from every user).
         const result = await client.from(table).select(table === "profiles" ? "id" : "user_id");
@@ -404,6 +426,26 @@ describe.skipIf(!runnable)("RLS over the Data API: anonymous sessions (local Sup
       expect(removed.error?.code, `${who}: delete asset`).toBe("42501");
       const unlink = await client.from("media_shot_characters").delete().eq("shot_id", media.shotId);
       expect(unlink.error?.code, `${who}: delete shot character`).toBe("42501");
+      const location = await client.from("media_locations").insert({ user_id: userId, story_id: storyId, name: "Harbor" });
+      expect(location.error?.code, `${who}: insert location`).toBe("42501");
+      const rename = await client.from("media_locations").update({ description: "Rewritten" }).eq("id", media.locationId);
+      expect(rename.error?.code, `${who}: update location`).toBe("42501");
+      const removeLocation = await client.from("media_locations").delete().eq("id", media.locationId);
+      expect(removeLocation.error?.code, `${who}: delete location`).toBe("42501");
+      const move = await client
+        .from("media_location_scenes")
+        .update({ location_id: null })
+        .eq("episode_version_id", media.versionId);
+      expect(move.error?.code, `${who}: update scene mapping`).toBe("42501");
+      const unmap = await client.from("media_location_scenes").delete().eq("episode_version_id", media.versionId);
+      expect(unmap.error?.code, `${who}: delete scene mapping`).toBe("42501");
+      const merge = await client.rpc("media_merge_locations", {
+        p_user_id: userId,
+        p_source_id: media.locationId,
+        p_target_id: media.locationId,
+        p_source_revision: 1,
+      });
+      expect(merge.error?.code, `${who}: merge locations`).toBe("42501");
     }
 
     // Internal columns stay hidden even from the owner's normal session.
@@ -413,15 +455,19 @@ describe.skipIf(!runnable)("RLS over the Data API: anonymous sessions (local Sup
     expect(path.error?.code).toBe("42501");
 
     // Nothing changed.
-    const [job, character, asset, links] = await Promise.all([
+    const [job, character, asset, links, location, mapping] = await Promise.all([
       admin.from("media_jobs").select("status, credits_refunded").eq("id", media.jobId).single(),
       admin.from("media_characters").select("approved_asset_id").eq("user_id", userId),
       admin.from("media_assets").select("status").eq("id", media.assetId).single(),
       admin.from("media_shot_characters").select("character_id").eq("shot_id", media.shotId),
+      admin.from("media_locations").select("name, description, revision").eq("user_id", userId),
+      admin.from("media_location_scenes").select("location_id, assigned_by").eq("user_id", userId),
     ]);
     expect(job.data).toEqual({ status: "claimed", credits_refunded: false });
     expect(character.data).toEqual([{ approved_asset_id: null }]);
     expect(asset.data).toEqual({ status: "ready" });
     expect(links.data).toEqual([{ character_id: media.characterId }]);
+    expect(location.data).toEqual([{ name: "Lighthouse", description: "", revision: 1 }]);
+    expect(mapping.data).toEqual([{ location_id: media.locationId, assigned_by: "user" }]);
   });
 });

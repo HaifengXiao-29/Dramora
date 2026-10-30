@@ -175,7 +175,8 @@ export const analyzer: AppMessages["analyzer"] = {
     },
     pacing: {
       description: "故事在哪里加速，又在哪里放缓。",
-      sceneDensity: "场景密度",
+      // PO-REVIEW: R-15 第二阶段起「场景」专指 location，scene 用「场 / 场次」：原「场景密度」改为「场次密度」。
+      sceneDensity: "场次密度",
       informationDensity: "信息密度",
       conflictFrequency: "冲突频率",
       emotionalProgression: "情绪推进",

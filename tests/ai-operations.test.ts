@@ -23,9 +23,10 @@ const ROUTES: Record<string, { operations: AIOperationName[]; staleAfterMs: numb
       "generateEpisodeOutline",
       "regenerateStoryCharacter",
       "regenerateOutlineEpisode",
-      // The visual bible's looks (R-15): settled as interrupted after their own threshold.
+      // The visual bible's looks (R-15) and locations (phase 2): settled as interrupted after their own threshold.
       "draftCastLooks",
       "redraftCharacterLook",
+      "extractLocations",
     ],
     staleAfterMs: Math.min(STORY_GENERATION_STALE_AFTER_MS, VISUAL_BIBLE_STALE_AFTER_MS),
   },
@@ -41,6 +42,7 @@ const LARGE: AIOperationName[] = [
   "generateEpisodeOutline",
   "generateEpisodeScript",
   "draftCastLooks",
+  "extractLocations",
 ];
 const SMALL: AIOperationName[] = [
   "regenerateStoryCharacter",
@@ -85,5 +87,23 @@ describe("AI operation time budgets", () => {
     expect(timeoutMs).toBeLessThanOrEqual(deadlineMs);
     // A retry needs at least MIN_RETRY_MS: it must be possible after a quick failure.
     expect(deadlineMs).toBeGreaterThan(MIN_RETRY_MS);
+  });
+});
+
+describe("the location extraction (R-15 phase 2, decision S-12)", () => {
+  it("is configured like the cast's looks, with its own versions", () => {
+    expect(AI_OPERATIONS.extractLocations).toEqual({
+      promptVersion: "locations-v1",
+      schemaVersion: "locations-v1",
+      maxOutputTokens: 16_000,
+      temperature: null,
+      effort: "low",
+      timeoutMs: 180_000,
+      deadlineMs: 240_000,
+      maxAttempts: 2,
+    });
+    for (const key of ["maxOutputTokens", "temperature", "effort", "timeoutMs", "deadlineMs", "maxAttempts"] as const) {
+      expect(AI_OPERATIONS.extractLocations[key], key).toBe(AI_OPERATIONS.draftCastLooks[key]);
+    }
   });
 });

@@ -93,9 +93,12 @@ export const media = {
       other: "Clips can't be cancelled once they're submitted to the provider.",
     },
   },
-  /** The story page's "Character references" section and its cards. */
+  /** The story page's "Characters & locations" section: its "Characters" subsection (the character references) and their cards. */
   references: {
-    title: "Character references",
+    /** The section's heading (review item R-15, phase 2: characters and locations). */
+    sectionTitle: "Characters & locations",
+    /** The section's first subsection: the cast's references and looks. */
+    charactersTitle: "Characters",
     description: "Describe how each character looks, generate reference images ({cost} each) and approve the one that fits. Saving a description is free.",
     unreadableTitle: "Character references couldn't be loaded",
     /** Profiles of characters the current bible no longer has. */
@@ -234,6 +237,171 @@ export const media = {
       pending: "A refund of {amount} is pending and is retried automatically.",
     },
     unreadable: "AI look suggestions couldn't be loaded.",
+  },
+  /**
+   * The story page's "Locations" subsection (review item R-15, phase 2;
+   * location-*.tsx, location-labels.ts): the places the scripts' scenes
+   * happen in, extracted with AI (paid) or added by hand, and which scene
+   * happens where. Adding, editing, moving, merging and removing are free.
+   * Failure explanations and the server's refusals come from
+   * lib/visual-bible/errors.ts (phase 3); costs and limits are placeholders.
+   */
+  locations: {
+    title: "Locations",
+    description:
+      "Where the scripts' scenes take place. AI can extract the locations from the episode scripts and map every scene to one. Adding, editing, moving and merging locations is free.",
+    unreadable: "Locations couldn't be loaded.",
+    /** The header's button: before the story has locations / once it has some. The cost follows. */
+    extract: "Extract locations",
+    extractAgain: "Extract again",
+    extracting: "Extracting…",
+    /** The header's counts of the current scripts' scenes (locationSummaryLines). */
+    summary: {
+      notMapped: { one: "{count} scene not mapped yet", other: "{count} scenes not mapped yet" },
+      outdated: { one: "{count} based on an earlier script", other: "{count} based on an earlier script" },
+      allMapped: "Every scene is mapped.",
+      noScenes: "No episode scripts to read yet: locations are extracted from the scenes of the episodes' scripts.",
+    },
+    /** The paid extraction's dialog. */
+    dialog: {
+      title: "Extract the story's locations?",
+      againTitle: "Extract locations again?",
+      description:
+        "AI reads the scenes of the current episode scripts that have no location yet, merges different spellings of the same place into one location, describes each new location and maps every scene to one.",
+      kept: "Your saved locations and the scenes you placed by hand aren't changed.",
+      again: "Existing locations are reused where they fit; a new one is added only for a place that doesn't match.",
+      review: "Review the descriptions — AI can get details wrong.",
+      scenes: { one: "{count} scene has no location yet.", other: "{count} scenes have no location yet." },
+      confirm: "Extract locations",
+      againConfirm: "Extract again",
+    },
+    runningTitle: "Extracting… this can take a minute or two.",
+    runningBody:
+      "You can close this window — the locations appear here when the extraction is done. If it fails, your credits are refunded automatically.",
+    connectionError: "We couldn't confirm the extraction — the connection may have dropped. Try again: retrying won't charge you twice.",
+    /** Toasts after an extraction or a free edit (the action's outcome). */
+    outcome: {
+      extracted: "Locations extracted. Review them below, then edit, move or merge as you like.",
+      unplaced: {
+        one: "{count} scene couldn't be placed and is listed under Not mapped yet.",
+        other: "{count} scenes couldn't be placed and are listed under Not mapped yet.",
+      },
+      created: "Location added.",
+      saved: "Location saved.",
+      moved: "Scene moved.",
+      merged: "Locations merged.",
+      removed: "Location removed.",
+      /** A free edit that changed nothing (the same text saved, a scene already there). */
+      unchanged: "Nothing changed.",
+    },
+    /** Why "Extract locations" is disabled (locationExtractGate). */
+    gate: {
+      aiUnavailable: "Extracting locations with AI isn't available here: no AI provider is configured in this environment. Nothing will be charged.",
+      storyRunning: "A story generation is running. Wait for it to finish: locations are extracted from the finished story's scripts.",
+      processing: "Locations are already being extracted for this story. Wait for that to finish.",
+      looksProcessing: "Looks are being drafted for this story. Wait for that to finish: one AI draft runs at a time.",
+      runningHere: "Wait for the AI draft that's running to finish.",
+      noScenes: "There are no script scenes to map yet: write an episode's script first.",
+      allMapped: "Every scene already has a location. New or changed scenes can be extracted later.",
+      limit: "This story has {limit} locations, the most allowed. Merge or remove some to extract again.",
+    },
+    /** While an AI draft runs in this tab, the other server-action buttons wait (Next serves a tab's actions one at a time). */
+    busy: {
+      /** Location changes, while a draft or an extraction runs in this tab. */
+      here: "An AI draft is running: location changes wait until it finishes.",
+      /** The cast's AI drafts, while locations are being extracted. */
+      looks: "Locations are being extracted for this story. Wait for that to finish: one AI draft runs at a time.",
+      /** The cast's other buttons, while an extraction runs in this tab. */
+      cast: "Locations are being extracted: saving, generating and approving characters wait until it finishes.",
+    },
+    /** The notice for an extraction started in another tab or before a reload. */
+    processing: {
+      title: "Extracting locations",
+      body: "An AI extraction is running for this story. This section updates on its own when it finishes — you can also leave and come back.",
+      exhausted:
+        "If the extraction doesn't finish, it's marked as failed and your credits are refunded automatically. You won't be charged twice.",
+    },
+    /** The last extraction failed (locationFailureCopy; "not charged" and "refunded" are the looks' failure.* sentences). */
+    failure: {
+      title: "The last location extraction didn't finish",
+      pending: "A refund of {amount} is pending and is retried automatically.",
+    },
+    empty: "No locations yet. Extract them from the episode scripts, or add one by hand.",
+    /** A location's card (location-card.tsx). */
+    card: {
+      fields: {
+        name: { label: "Name", hint: "One line, as it should read everywhere." },
+        description: {
+          label: "Description",
+          hint: "What the place looks like: era, architecture or interior, colors, light and mood. No people, no plot.",
+        },
+        dayNotes: { label: "Day notes", hint: "What changes in daylight (dawn and dusk too)." },
+        nightNotes: { label: "Night notes", hint: "What changes at night." },
+      },
+      save: "Save location",
+      saveConnectionError: "We couldn't confirm the location was saved — the connection may have dropped. Please try again.",
+      stale: {
+        title: "This location was changed somewhere else",
+        body: "It changed after you started editing (another tab?). Load the saved location to keep working from it — your unsaved edits here are discarded.",
+        load: "Load the saved location",
+      },
+      scenesTitle: "Scenes",
+      /** The card's list of scenes (aria-label). */
+      scenesLabel: "Scenes at {name}",
+      noScenes: "No scenes are mapped to this location.",
+      /** Scenes of the current scripts with no mapping that an earlier script mapped here. */
+      earlierTitle: "From an earlier script",
+      earlierHint: "An earlier version of these scripts placed these scenes here. Extract again or move each one to map its current script.",
+      merge: "Merge into…",
+      /** After "Merge into…", for screen readers ({name}: this location). */
+      mergeSr: "(merge {name} into another location)",
+      remove: "Remove",
+      mergeDialog: {
+        title: "Merge {name} into another location?",
+        description:
+          "Its scenes move to the location you choose, and {name} is removed. The other location's name, description and notes stay as they are.",
+        target: "Merge into",
+        placeholder: "Choose a location",
+        confirm: "Merge",
+        merging: "Merging…",
+      },
+      removeDialog: {
+        title: "Remove {name}?",
+        description: "Its scenes won't have a location any more — extract again or move them to map them. This can't be undone.",
+        confirm: "Remove location",
+        removing: "Removing…",
+      },
+    },
+    /** A scene in a list (location-scenes.tsx). */
+    scene: {
+      /** The link to the episode page, e.g. "Episode 2 · Scene 3". */
+      label: "Episode {episode} · Scene {scene}",
+      /** The scene's place and time as the script has them, e.g. "Su family ballroom · Night". */
+      detail: "{location} · {time}",
+      carried: "Kept from the earlier script",
+      outdated: "Based on an earlier script",
+      /** The move select's label (screen readers), {scene}: the scene's label. */
+      moveLabel: "Move {scene} to",
+      movePlaceholder: "Move to…",
+      moving: "Moving…",
+      noLocation: "No location",
+    },
+    notMapped: {
+      title: "Not mapped yet",
+      body: "Scenes without a location. Extract locations, or move each one by hand.",
+    },
+    noLocation: {
+      title: "No location",
+      body: "Scenes you chose to leave without a location.",
+    },
+    /** The add-location form (location-add-form.tsx). */
+    add: {
+      title: "Add a location",
+      submit: "Add location",
+      adding: "Adding…",
+      connectionError: "We couldn't confirm the location was added — the connection may have dropped. Reload the page to check.",
+      limit: "This story has {limit} locations, the most allowed. Merge or remove one to add another.",
+    },
   },
   /** The polling notices (media-processing.tsx, shots-processing.tsx). */
   processing: {

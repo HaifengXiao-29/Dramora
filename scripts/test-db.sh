@@ -2,8 +2,8 @@
 # Applies all migrations to a throwaway local PostgreSQL cluster and runs the
 # database test suites (RLS, schema-wide privilege invariants, credits,
 # billing, analyzer, stories, episodes, analytics, rate limits, hardening,
-# billing mode, ops, anonymous sessions, media, visual bible, and the
-# concurrency tests). Every suite is required. Requires PostgreSQL
+# billing mode, ops, anonymous sessions, media, visual bible, locations, and
+# the concurrency tests). Every suite is required. Requires PostgreSQL
 # client/server binaries (initdb, pg_ctl, psql) on PATH — e.g. `brew install
 # postgresql@17` (production runs PostgreSQL 17, supabase/config.toml
 # major_version; another major runs with a WARNING). No Docker required;
@@ -111,6 +111,7 @@ run_suite "Running ops tests" "$ROOT/scripts/db/ops-test.sql"
 run_suite "Running anonymous session tests" "$ROOT/scripts/db/anonymous-test.sql"
 run_suite "Running media tests" "$ROOT/scripts/db/media-test.sql"
 run_suite "Running visual bible tests" "$ROOT/scripts/db/visual-bible-test.sql"
+run_suite "Running location tests" "$ROOT/scripts/db/media-locations-test.sql"
 
 echo "Running credit concurrency tests"
 PSQL_ARGS="${PSQL[*]}" bash "$ROOT/scripts/db/credits-concurrency.sh"

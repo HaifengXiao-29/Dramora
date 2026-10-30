@@ -1,15 +1,24 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
- * lib/visual-bible/actions.ts: session → Zod → the visual-bible service →
- * analytics (never for a replay or a refusal that started nothing) →
- * revalidatePath of the story page. The browser sends only ids, its request
- * id, the story version the page showed, a bible name and a direction.
+ * lib/visual-bible/actions.ts: session → Zod → (free location edits: the
+ * daily edit limit) → the visual-bible service → analytics (paid runs only;
+ * never for a replay or a refusal that started nothing) → revalidatePath of
+ * the story page. The browser sends only ids, its request id, the story
+ * version (or script version, or location revision) the page showed, a
+ * bible name, a direction and a location's own text.
  */
 
 const mocks = vi.hoisted(() => ({
   getAuthContext: vi.fn(),
   generate: vi.fn(),
+  extractLocations: vi.fn(),
+  createLocation: vi.fn(),
+  updateLocation: vi.fn(),
+  moveScene: vi.fn(),
+  mergeLocations: vi.fn(),
+  removeLocation: vi.fn(),
+  consumeRateLimit: vi.fn(),
   track: vi.fn(),
   revalidatePath: vi.fn(),
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -17,15 +26,44 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/auth/session", () => ({ getAuthContext: mocks.getAuthContext }));
-vi.mock("@/lib/visual-bible/service", () => ({ getVisualBibleService: () => ({ generate: mocks.generate }) }));
+vi.mock("@/lib/visual-bible/service", () => ({
+  getVisualBibleService: () => ({
+    generate: mocks.generate,
+    extractLocations: mocks.extractLocations,
+    createLocation: mocks.createLocation,
+    updateLocation: mocks.updateLocation,
+    moveScene: mocks.moveScene,
+    mergeLocations: mocks.mergeLocations,
+    removeLocation: mocks.removeLocation,
+  }),
+}));
+vi.mock("@/lib/rate-limit", () => ({
+  consumeRateLimit: mocks.consumeRateLimit,
+  userSubject: (userId: string) => `user:${userId}`,
+}));
 vi.mock("@/lib/analytics", () => ({ track: mocks.track }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("@/lib/logger", () => ({ logger: mocks.logger }));
 
-import { VISUAL_BIBLE_LIMITS } from "@/lib/config/visual-bible";
-import { draftCastLooksAction, redraftCharacterLookAction } from "@/lib/visual-bible/actions";
-import { VISUAL_BIBLE_ERROR_MESSAGES, VisualBibleError, type VisualBibleErrorCode } from "@/lib/visual-bible/errors";
-import type { DraftLooksOutcome } from "@/lib/visual-bible/service";
+import { EPISODE_LIMITS } from "@/lib/config/episodes";
+import { VISUAL_BIBLE_LIMITS, VISUAL_BIBLE_LOCATION_LIMITS } from "@/lib/config/visual-bible";
+import {
+  createLocationAction,
+  draftCastLooksAction,
+  extractLocationsAction,
+  mergeLocationsAction,
+  moveSceneAction,
+  redraftCharacterLookAction,
+  removeLocationAction,
+  updateLocationAction,
+} from "@/lib/visual-bible/actions";
+import {
+  VISUAL_BIBLE_ERROR_MESSAGES,
+  VisualBibleError,
+  locationErrorMessage,
+  type VisualBibleErrorCode,
+} from "@/lib/visual-bible/errors";
+import type { DraftLooksOutcome, ExtractLocationsOutcome } from "@/lib/visual-bible/service";
 
 const USER = "3f2b8c1e-9a4d-4e8f-b6a2-1c3d5e7f9a0b";
 const STORY = "5c3a1b2d-7e8f-4a9b-8c1d-2e3f4a5b6c7d";
@@ -57,10 +95,14 @@ const PRE_CLAIM: VisualBibleErrorCode[] = [
   "STORY_CHANGED",
   "NOT_READY",
   "CHARACTER_NOT_IN_STORY",
+  "CHARACTER_SKIPPED_MINOR",
   "GENERATION_IN_PROGRESS",
   "RUNNING_LIMIT",
   "FAILURE_LIMIT",
   "ATTEMPT_LIMIT",
+  "NO_SCRIPTS",
+  "NOTHING_TO_EXTRACT",
+  "LOCATION_LIMIT",
 ];
 
 beforeEach(() => {
@@ -68,6 +110,20 @@ beforeEach(() => {
   mocks.getAuthContext.mockResolvedValue({ user: { id: USER, email: "a@example.com" }, supabase: {} });
   mocks.generate.mockResolvedValue(completed());
   mocks.track.mockResolvedValue(undefined);
+  mocks.extractLocations.mockResolvedValue(extracted());
+  for (const edit of [mocks.createLocation, mocks.updateLocation, mocks.moveScene, mocks.mergeLocations, mocks.removeLocation]) {
+    edit.mockResolvedValue({ changed: true });
+  }
+  mocks.consumeRateLimit.mockResolvedValue(true);
+});
+
+const extracted = (overrides: Partial<ExtractLocationsOutcome> = {}): ExtractLocationsOutcome => ({
+  runId: RUN,
+  storyId: STORY,
+  status: "completed",
+  replayed: false,
+  summary: { newLocations: 2, mappedScenes: 6, unplacedScenes: 0, keptScenes: 1 },
+  ...overrides,
 });
 
 describe("draftCastLooksAction", () => {
@@ -256,5 +312,228 @@ describe("refusals and failures", () => {
       userId: USER,
       properties: { operation: "character_look", reason: "INTERNAL" },
     });
+  });
+});
+
+// ------------------------------------------------------------- locations (phase 2)
+
+const LOCATION = "9a7e5f6b-1c2d-4e3f-8a5b-6c7d8e9f0a1b";
+const TARGET = "0b8f6a7c-2d3e-4f4a-9b6c-7d8e9f0a1b2c";
+const EPISODE = "1c9a7b8d-3e4f-4a5b-8c7d-8e9f0a1b2c3d";
+const SCRIPT = "2d0b8c9e-4f5a-4b6c-9d8e-9f0a1b2c3d4e";
+
+describe("extractLocationsAction", () => {
+  it("extracts for the session's user, records it with operation locations and refreshes the story page", async () => {
+    const result = await extractLocationsAction(castInput());
+
+    expect(result).toEqual({
+      status: "ok",
+      outcome: "extracted",
+      replayed: false,
+      summary: { newLocations: 2, mappedScenes: 6, unplacedScenes: 0, keptScenes: 1 },
+    });
+    expect(mocks.extractLocations).toHaveBeenCalledWith({ userId: USER, storyId: STORY, requestId: REQUEST, baseStoryVersionId: VERSION });
+    expect(mocks.track).toHaveBeenCalledWith("visual_bible_generated", { userId: USER, properties: { operation: "locations" } });
+    expect(mocks.revalidatePath).toHaveBeenCalledWith(`/dashboard/stories/${STORY}`);
+    expect(mocks.consumeRateLimit).not.toHaveBeenCalled();
+  });
+
+  it("sends the service nothing but ids and the shown version (a cost, model or user id is ignored)", async () => {
+    await extractLocationsAction(castInput({ storyId: STORY.toUpperCase(), amount: 1, model: "cheap", userId: "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d" }));
+    const [request] = mocks.extractLocations.mock.calls[0];
+    expect(request).toEqual({ userId: USER, storyId: STORY, requestId: REQUEST, baseStoryVersionId: VERSION });
+  });
+
+  it("refuses without a session or with an invalid id, never reaching the service", async () => {
+    mocks.getAuthContext.mockResolvedValueOnce(null);
+    await expect(extractLocationsAction(castInput())).resolves.toMatchObject({ code: "UNAUTHORIZED", retryable: false });
+    await expect(extractLocationsAction(castInput({ baseStoryVersionId: undefined }))).resolves.toMatchObject({ code: "INVALID_INPUT" });
+    expect(mocks.extractLocations).not.toHaveBeenCalled();
+  });
+
+  it("never records a replay, and reports what happened to the first submission in the locations' words", async () => {
+    mocks.extractLocations.mockResolvedValueOnce(extracted({ replayed: true, summary: null }));
+    await expect(extractLocationsAction(castInput())).resolves.toEqual({ status: "ok", outcome: "extracted", replayed: true, summary: null });
+
+    mocks.extractLocations.mockResolvedValueOnce(extracted({ replayed: true, status: "failed", summary: null }));
+    await expect(extractLocationsAction(castInput())).resolves.toEqual({
+      status: "error",
+      code: "GENERATION_FAILED",
+      message: locationErrorMessage("GENERATION_FAILED"),
+      retryable: true,
+    });
+    expect(locationErrorMessage("GENERATION_FAILED")).toContain("locations");
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+
+  it.each(PRE_CLAIM)("%s started nothing: no analytics row", async (code) => {
+    mocks.extractLocations.mockRejectedValueOnce(new VisualBibleError(code));
+
+    const result = await extractLocationsAction(castInput());
+
+    expect(result).toMatchObject({ status: "error", code, message: locationErrorMessage(code) });
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+
+  it.each(["INSUFFICIENT_CREDITS", "GENERATOR_BUSY", "GENERATION_FAILED", "REFUSED", "SAVE_FAILED"] as const)(
+    "records %s as a failed extraction (operation locations)",
+    async (code) => {
+      mocks.extractLocations.mockRejectedValueOnce(new VisualBibleError(code));
+
+      const result = await extractLocationsAction(castInput());
+
+      expect(result).toMatchObject({ code, message: locationErrorMessage(code) });
+      expect(mocks.track).toHaveBeenCalledWith("visual_bible_generation_failed", {
+        userId: USER,
+        properties: { operation: "locations", reason: code },
+      });
+    },
+  );
+
+  it("words the refusals that speak of looks for locations, and keeps the rest", () => {
+    for (const code of ["GENERATOR_UNAVAILABLE", "NOT_READY", "GENERATION_FAILED", "REFUSED", "SAVE_FAILED", "INTERRUPTED", "INTERNAL"] as const) {
+      expect(locationErrorMessage(code), code).not.toMatch(/look/i);
+      expect(locationErrorMessage(code), code).toMatch(/location/i);
+    }
+    expect(locationErrorMessage("NOTHING_TO_EXTRACT")).toBe(VISUAL_BIBLE_ERROR_MESSAGES.NOTHING_TO_EXTRACT);
+    expect(locationErrorMessage("GENERATION_IN_PROGRESS")).not.toMatch(/looks are/i);
+  });
+
+  it("offers no fresh retry for refusals a retry can't fix", async () => {
+    for (const code of ["NO_SCRIPTS", "NOTHING_TO_EXTRACT", "LOCATION_LIMIT", "CHARACTER_SKIPPED_MINOR"] as const) {
+      mocks.extractLocations.mockRejectedValueOnce(new VisualBibleError(code));
+      const result = await extractLocationsAction(castInput());
+      expect(result.status === "error" && result.retryable, code).toBe(false);
+    }
+  });
+});
+
+describe("free location edits", () => {
+  const text = { name: "Harbor wall", description: "Wet granite.", dayNotes: "", nightNotes: "Sodium lamps." };
+
+  it("adds a location for the session's user (trimmed, one line), rate-limited, no analytics", async () => {
+    const result = await createLocationAction({ storyId: STORY, name: "  Harbor\n  wall ", description: " Wet granite.\r\nGulls. ", dayNotes: undefined, nightNotes: "" });
+
+    expect(result).toEqual({ status: "ok", outcome: "location_created", changed: true });
+    expect(mocks.createLocation).toHaveBeenCalledWith({
+      userId: USER,
+      storyId: STORY,
+      name: "Harbor wall",
+      description: "Wet granite.\nGulls.",
+      dayNotes: "",
+      nightNotes: "",
+    });
+    expect(mocks.consumeRateLimit).toHaveBeenCalledWith("locationEdits", `user:${USER}`);
+    expect(mocks.track).not.toHaveBeenCalled();
+    expect(mocks.revalidatePath).toHaveBeenCalledWith(`/dashboard/stories/${STORY}`);
+  });
+
+  it("saves, moves, merges and removes with the session's user and the revision the page showed", async () => {
+    await expect(updateLocationAction({ storyId: STORY, locationId: LOCATION, shownRevision: "3", ...text })).resolves.toEqual({
+      status: "ok",
+      outcome: "location_saved",
+      changed: true,
+    });
+    expect(mocks.updateLocation).toHaveBeenCalledWith({ userId: USER, storyId: STORY, locationId: LOCATION, shownRevision: 3, ...text });
+
+    await expect(
+      moveSceneAction({ storyId: STORY, episodeId: EPISODE, episodeVersionId: SCRIPT, sceneNumber: 2, locationId: null }),
+    ).resolves.toEqual({ status: "ok", outcome: "scene_moved", changed: true });
+    expect(mocks.moveScene).toHaveBeenCalledWith({ userId: USER, storyId: STORY, episodeId: EPISODE, episodeVersionId: SCRIPT, sceneNumber: 2, locationId: null });
+
+    await expect(mergeLocationsAction({ storyId: STORY, sourceId: LOCATION, sourceRevision: 1, targetId: TARGET })).resolves.toEqual({
+      status: "ok",
+      outcome: "locations_merged",
+      changed: true,
+    });
+    expect(mocks.mergeLocations).toHaveBeenCalledWith({ userId: USER, storyId: STORY, sourceId: LOCATION, sourceRevision: 1, targetId: TARGET });
+
+    await expect(removeLocationAction({ storyId: STORY, locationId: LOCATION, shownRevision: 2 })).resolves.toEqual({
+      status: "ok",
+      outcome: "location_removed",
+      changed: true,
+    });
+    expect(mocks.removeLocation).toHaveBeenCalledWith({ userId: USER, storyId: STORY, locationId: LOCATION, shownRevision: 2 });
+    expect(mocks.consumeRateLimit).toHaveBeenCalledTimes(4);
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+
+  it("doesn't refresh the page for an edit that changed nothing", async () => {
+    mocks.updateLocation.mockResolvedValueOnce({ changed: false });
+    await expect(updateLocationAction({ storyId: STORY, locationId: LOCATION, shownRevision: 1, ...text })).resolves.toEqual({
+      status: "ok",
+      outcome: "location_saved",
+      changed: false,
+    });
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("refuses at the daily edit limit before reaching the service", async () => {
+    mocks.consumeRateLimit.mockResolvedValueOnce(false);
+
+    const result = await createLocationAction({ storyId: STORY, ...text });
+
+    expect(result).toEqual({ status: "error", code: "EDIT_LIMIT", message: VISUAL_BIBLE_ERROR_MESSAGES.EDIT_LIMIT, retryable: false });
+    expect(mocks.createLocation).not.toHaveBeenCalled();
+  });
+
+  it("refuses without a session and invalid input before the limit or the service", async () => {
+    mocks.getAuthContext.mockResolvedValueOnce(null);
+    await expect(removeLocationAction({ storyId: STORY, locationId: LOCATION, shownRevision: 1 })).resolves.toMatchObject({ code: "UNAUTHORIZED" });
+
+    const invalid = [
+      createLocationAction({ storyId: STORY, ...text, name: "   " }),
+      createLocationAction({ storyId: STORY, ...text, name: "\u200b" }),
+      createLocationAction({ storyId: STORY, ...text, name: "N".repeat(VISUAL_BIBLE_LOCATION_LIMITS.nameMax + 1) }),
+      createLocationAction({ storyId: STORY, ...text, description: "d".repeat(VISUAL_BIBLE_LOCATION_LIMITS.descriptionMax + 1) }),
+      createLocationAction({ storyId: STORY, ...text, nightNotes: "n".repeat(VISUAL_BIBLE_LOCATION_LIMITS.notesMax + 1) }),
+      createLocationAction({ storyId: STORY, ...text, description: "\ud800" }),
+      updateLocationAction({ storyId: STORY, locationId: LOCATION, shownRevision: 0, ...text }),
+      updateLocationAction({ storyId: STORY, locationId: "nope", shownRevision: 1, ...text }),
+      moveSceneAction({ storyId: STORY, episodeId: EPISODE, episodeVersionId: SCRIPT, sceneNumber: EPISODE_LIMITS.scenesMax + 1, locationId: null }),
+      moveSceneAction({ storyId: STORY, episodeId: EPISODE, episodeVersionId: SCRIPT, sceneNumber: 1.5, locationId: LOCATION }),
+      mergeLocationsAction({ storyId: STORY, sourceId: LOCATION, sourceRevision: 1, targetId: LOCATION.toUpperCase() }),
+      removeLocationAction({ storyId: STORY, locationId: LOCATION, shownRevision: -1 }),
+    ];
+    for (const result of await Promise.all(invalid)) expect(result).toMatchObject({ status: "error", code: "INVALID_INPUT" });
+    expect(mocks.consumeRateLimit).not.toHaveBeenCalled();
+    for (const edit of [mocks.createLocation, mocks.updateLocation, mocks.moveScene, mocks.mergeLocations, mocks.removeLocation]) {
+      expect(edit).not.toHaveBeenCalled();
+    }
+  });
+
+  it("accepts text at its limits and drops NUL", async () => {
+    await createLocationAction({
+      storyId: STORY,
+      name: "N".repeat(VISUAL_BIBLE_LOCATION_LIMITS.nameMax),
+      description: "d".repeat(VISUAL_BIBLE_LOCATION_LIMITS.descriptionMax) + "\u0000",
+      dayNotes: "n".repeat(VISUAL_BIBLE_LOCATION_LIMITS.notesMax),
+      nightNotes: "",
+    });
+    const [request] = mocks.createLocation.mock.calls[0];
+    expect(request.description).toHaveLength(VISUAL_BIBLE_LOCATION_LIMITS.descriptionMax);
+  });
+
+  it.each(["LOCATION_NAME_TAKEN", "LOCATION_CHANGED", "LOCATION_NOT_FOUND", "LOCATION_LIMIT", "SCRIPT_CHANGED", "SCENE_NOT_FOUND", "NO_MEDIA_ACCESS"] as const)(
+    "answers the service's %s with its message (not retryable) and refreshes the stale page",
+    async (code) => {
+      mocks.updateLocation.mockRejectedValueOnce(new VisualBibleError(code));
+
+      const result = await updateLocationAction({ storyId: STORY, locationId: LOCATION, shownRevision: 1, ...text });
+
+      expect(result).toEqual({ status: "error", code, message: locationErrorMessage(code), retryable: false });
+      expect(mocks.revalidatePath).toHaveBeenCalledWith(`/dashboard/stories/${STORY}`);
+      expect(mocks.track).not.toHaveBeenCalled();
+    },
+  );
+
+  it("maps an unexpected error to EDIT_FAILED (logged), never its message", async () => {
+    mocks.moveScene.mockRejectedValueOnce(new Error("secret database detail"));
+
+    const result = await moveSceneAction({ storyId: STORY, episodeId: EPISODE, episodeVersionId: SCRIPT, sceneNumber: 1, locationId: LOCATION });
+
+    expect(result).toEqual({ status: "error", code: "EDIT_FAILED", message: VISUAL_BIBLE_ERROR_MESSAGES.EDIT_FAILED, retryable: true });
+    expect(JSON.stringify(result)).not.toContain("secret");
+    expect(mocks.logger.error).toHaveBeenCalledWith("visual_bible.location_edit_failed", expect.objectContaining({ userId: USER, outcome: "scene_moved" }));
   });
 });

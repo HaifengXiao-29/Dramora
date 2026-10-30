@@ -116,6 +116,8 @@ export function visualBibleOperationCost(kind: VisualBibleRunKind): number {
       return VISUAL_BIBLE_CREDIT_COSTS.DRAFT_CAST_LOOKS;
     case "character_look":
       return VISUAL_BIBLE_CREDIT_COSTS.REDRAFT_CHARACTER_LOOK;
+    case "locations":
+      return VISUAL_BIBLE_CREDIT_COSTS.EXTRACT_LOCATIONS;
     default:
       throw new RangeError("visualBibleOperationCost: unknown visual bible run kind");
   }

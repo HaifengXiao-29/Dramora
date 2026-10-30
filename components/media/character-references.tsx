@@ -2,6 +2,8 @@ import { CircleAlert } from "lucide-react";
 
 import { CharacterReferenceCard } from "@/components/media/character-reference-card";
 import { creditsLabel, isActiveJob, jobStatusCopy, nameKey, profileForName } from "@/components/media/labels";
+import { ExtractionCastNotice, LocationRunProvider, LookRunWithLocations } from "@/components/media/location-run";
+import { LocationSection } from "@/components/media/location-section";
 import { cardLookFor, lookProcessingTitle, sectionLookFailure } from "@/components/media/look-labels";
 import { LookRunProvider, type LookCosts } from "@/components/media/look-run";
 import { LookSectionBar } from "@/components/media/look-section";
@@ -9,32 +11,41 @@ import { MediaProcessing } from "@/components/media/media-processing";
 import { SimulatedBanner } from "@/components/media/simulated-banner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { CHARACTER_ROLES } from "@/lib/ai/schemas/story";
 import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { MEDIA_CREDIT_COSTS } from "@/lib/config/credits";
 import type { CharacterMedia } from "@/lib/db/media";
 import { EN_APP, type AppI18n } from "@/lib/i18n/app";
 import { t } from "@/lib/i18n/format";
-import type { StoryLookDrafts } from "@/lib/visual-bible/types";
+import type { StoryLocations, StoryLookDrafts } from "@/lib/visual-bible/types";
 
 /**
- * The story page's "Character references" section (M11 P1.2). The page
- * renders it only when media is available to the user (invite-only, enabled,
- * an image provider) and only for the story's current version — never a
- * teaser or a disabled button for anyone else. One card per character of the
- * current bible; profiles of characters the current bible no longer has are
- * listed read-only, with their images and their newest job's status (a job
- * may still finish for one, e.g. after an earlier version was restored).
- * Polls only while a listed character's image is queued or generating.
- * A server component: its copy comes from `i18n` (the page's language);
- * the client cards read the same strings from AppMessagesProvider.
+ * The story page's "Characters & locations" section (M11 P1.2; review item
+ * R-15). The page renders it only when media is available to the user
+ * (invite-only, enabled, an image provider) and only for the story's current
+ * version — never a teaser or a disabled button for anyone else.
+ *
+ * Its "Characters" subsection holds the character references: one card per
+ * character of the current bible; profiles of characters the current bible
+ * no longer has are listed read-only, with their images and their newest
+ * job's status (a job may still finish for one, e.g. after an earlier
+ * version was restored). Polls only while a listed character's image is
+ * queued or generating. A server component: its copy comes from `i18n` (the
+ * page's language); the client cards read the same strings from
+ * AppMessagesProvider.
  *
  * AI looks (review item R-15, phase 1): when the page passes `looks`, the
- * section also offers drafting every character's look (and each card one
- * character's), shows each card's latest suggestion and what is running or
- * failed. Drafts are suggestions — a profile changes only through its own
- * Save. Without `looks` it renders as it always did.
+ * Characters subsection also offers drafting every character's look (and
+ * each card one character's), shows each card's latest suggestion and what
+ * is running or failed. Drafts are suggestions — a profile changes only
+ * through its own Save. Without `looks` it renders as it did before.
+ *
+ * Locations (review item R-15, phase 2): when the page passes `locations`,
+ * a "Locations" subsection follows (location-section.tsx), and one provider
+ * (LocationRunProvider) lets the extraction, the location changes and the
+ * cast's drafts know about each other — one visual-bible run per story at a
+ * time, and a tab's server actions run one at a time.
  */
 
 /** What the story page knows about drafting looks with AI (R-15). */
@@ -46,6 +57,18 @@ export type CharacterLooksProps = {
   /** The server's costs (display only — the server charges). */
   costs: LookCosts;
   /** Why no draft can start (no AI provider, a story generation running), or null. */
+  blockedReason: string | null;
+};
+
+/** What the story page knows about the story's locations (R-15 phase 2). */
+export type CharacterLocationsProps = {
+  /** The story's locations with their scenes (lib/db/visual-bible.ts getStoryLocations), or null when they couldn't be read. */
+  data: StoryLocations | null;
+  /** The story version the page shows as current (sent with an extraction; the server refuses a stale page). */
+  baseStoryVersionId: string;
+  /** The server's cost of an extraction (display only — the server charges). */
+  cost: number;
+  /** Why no extraction can start (no AI provider, a story generation running), or null. */
   blockedReason: string | null;
 };
 
@@ -65,6 +88,8 @@ export type CharacterReferencesProps = {
   i18n?: AppI18n;
   /** AI-drafted looks (the story page; R-15). */
   looks?: CharacterLooksProps;
+  /** The story's locations (the story page; R-15 phase 2): the section's second subsection. */
+  locations?: CharacterLocationsProps;
 };
 
 export function CharacterReferences({
@@ -76,6 +101,7 @@ export function CharacterReferences({
   creditPath,
   i18n = EN_APP,
   looks,
+  locations,
 }: CharacterReferencesProps) {
   const m = i18n.m.media;
   const cost = MEDIA_CREDIT_COSTS.IMAGE;
@@ -88,7 +114,12 @@ export function CharacterReferences({
     cast.some((character) => isActiveJob(character.media?.latestJob)) || departed.some((entry) => isActiveJob(entry.latestJob));
   const drafts = looks?.drafts ?? null;
   const names = characters.map((character) => character.name);
-  const lookRun = drafts?.processing ?? null;
+  // The cast's own drafts only: a location extraction is the Locations subsection's to show.
+  const lookRun = drafts?.processing && drafts.processing.kind !== "locations" ? drafts.processing : null;
+  const lookFailure = drafts ? sectionLookFailure(drafts, names) : null;
+  const locationData = locations?.data ?? null;
+  // One visual-bible run per story: a location extraction in progress blocks the cast's drafts too.
+  const locationsProcessing = locationData?.processing?.kind === "locations";
 
   // One element, so each branch below keeps the tree shape (and React's ids) it had before looks existed.
   const castList = (
@@ -111,66 +142,134 @@ export function CharacterReferences({
     </div>
   );
 
+  // The Characters subsection's content: Phase 1's, unchanged.
+  const castContent =
+    media === null ? (
+      <Alert>
+        <CircleAlert />
+        <AlertTitle>{m.references.unreadableTitle}</AlertTitle>
+        <AlertDescription>{m.shared.reloadUnchanged}</AlertDescription>
+      </Alert>
+    ) : looks && drafts ? (
+      <>
+        <LookSectionBar
+          castCount={characters.length}
+          processingTitle={lookRun ? lookProcessingTitle(lookRun, names, i18n) : null}
+          poll={!polling}
+          // A failed location extraction is shown in the Locations subsection, not as a look's.
+          failure={lookFailure?.kind === "locations" ? null : lookFailure}
+        />
+        {polling ? <MediaProcessing /> : null}
+        {castList}
+        {departed.length > 0 ? <NotInCurrentStory media={departed} i18n={i18n} /> : null}
+      </>
+    ) : looks ? (
+      // The drafts couldn't be read: the section as before, without drafting (its results couldn't be shown).
+      <>
+        <Alert>
+          <CircleAlert />
+          <AlertTitle>{m.looks.unreadable}</AlertTitle>
+          <AlertDescription>{m.shared.reloadUnchanged}</AlertDescription>
+        </Alert>
+        {polling ? <MediaProcessing /> : null}
+        {castList}
+        {departed.length > 0 ? <NotInCurrentStory media={departed} i18n={i18n} /> : null}
+      </>
+    ) : (
+      <>
+        {polling ? <MediaProcessing /> : null}
+
+        {castList}
+
+        {departed.length > 0 ? <NotInCurrentStory media={departed} i18n={i18n} /> : null}
+      </>
+    );
+
+  const subsections = (
+    <>
+      <section aria-labelledby="character-references-cast-heading" className="space-y-6">
+        <div className="space-y-1">
+          <h3 id="character-references-cast-heading" className="text-base font-semibold">
+            {m.references.charactersTitle}
+          </h3>
+          <p className="text-sm text-muted-foreground">{t(m.references.description, { cost: creditsLabel(cost, i18n) })}</p>
+        </div>
+        {locations && locationData ? <ExtractionCastNotice /> : null}
+        {castContent}
+      </section>
+
+      {locations ? (
+        <section aria-labelledby="character-references-locations-heading" className="space-y-5 border-t pt-6">
+          <div className="space-y-1">
+            <h3 id="character-references-locations-heading" className="text-base font-semibold outline-none" tabIndex={-1}>
+              {m.locations.title}
+            </h3>
+            <p className="text-sm text-muted-foreground">{m.locations.description}</p>
+          </div>
+          {locationData ? (
+            <LocationSection data={locationData} poll={!polling} />
+          ) : (
+            <Alert>
+              <CircleAlert />
+              <AlertTitle>{m.locations.unreadable}</AlertTitle>
+              <AlertDescription>{m.shared.reloadUnchanged}</AlertDescription>
+            </Alert>
+          )}
+        </section>
+      ) : null}
+    </>
+  );
+
+  // The cast's drafts' provider wraps both subsections, so the location changes know when a draft runs in this tab.
+  const lookProps =
+    looks && drafts && media !== null
+      ? {
+          storyId,
+          baseStoryVersionId: looks.baseStoryVersionId,
+          balance,
+          creditPath,
+          costs: looks.costs,
+          blockedReason: looks.blockedReason,
+          processing: lookRun !== null,
+        }
+      : null;
+  const body = !lookProps ? (
+    subsections
+  ) : locations ? (
+    <LookRunWithLocations {...lookProps} locationsProcessing={locationsProcessing}>
+      {subsections}
+    </LookRunWithLocations>
+  ) : (
+    <LookRunProvider {...lookProps}>{subsections}</LookRunProvider>
+  );
+
   return (
     <section aria-labelledby="character-references-heading">
       <Card className="shadow-xs">
         <CardHeader>
           <CardTitle>
             <h2 id="character-references-heading" className="text-lg font-semibold">
-              {m.references.title}
+              {m.references.sectionTitle}
             </h2>
           </CardTitle>
-          <CardDescription>{t(m.references.description, { cost: creditsLabel(cost, i18n) })}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
           {imageProvider === "simulated" ? <SimulatedBanner i18n={i18n} /> : null}
 
-          {media === null ? (
-            <Alert>
-              <CircleAlert />
-              <AlertTitle>{m.references.unreadableTitle}</AlertTitle>
-              <AlertDescription>{m.shared.reloadUnchanged}</AlertDescription>
-            </Alert>
-          ) : looks && drafts ? (
-            <LookRunProvider
+          {locations && locationData ? (
+            <LocationRunProvider
               storyId={storyId}
-              baseStoryVersionId={looks.baseStoryVersionId}
+              baseStoryVersionId={locations.baseStoryVersionId}
               balance={balance}
               creditPath={creditPath}
-              costs={looks.costs}
-              blockedReason={looks.blockedReason}
-              processing={lookRun !== null}
+              cost={locations.cost}
+              blockedReason={locations.blockedReason}
+              processing={locationData.processing}
             >
-              <LookSectionBar
-                castCount={characters.length}
-                processingTitle={lookRun ? lookProcessingTitle(lookRun, names, i18n) : null}
-                poll={!polling}
-                failure={sectionLookFailure(drafts, names)}
-              />
-              {polling ? <MediaProcessing /> : null}
-              {castList}
-              {departed.length > 0 ? <NotInCurrentStory media={departed} i18n={i18n} /> : null}
-            </LookRunProvider>
-          ) : looks ? (
-            // The drafts couldn't be read: the section as before, without drafting (its results couldn't be shown).
-            <>
-              <Alert>
-                <CircleAlert />
-                <AlertTitle>{m.looks.unreadable}</AlertTitle>
-                <AlertDescription>{m.shared.reloadUnchanged}</AlertDescription>
-              </Alert>
-              {polling ? <MediaProcessing /> : null}
-              {castList}
-              {departed.length > 0 ? <NotInCurrentStory media={departed} i18n={i18n} /> : null}
-            </>
+              {body}
+            </LocationRunProvider>
           ) : (
-            <>
-              {polling ? <MediaProcessing /> : null}
-
-              {castList}
-
-              {departed.length > 0 ? <NotInCurrentStory media={departed} i18n={i18n} /> : null}
-            </>
+            body
           )}
         </CardContent>
       </Card>

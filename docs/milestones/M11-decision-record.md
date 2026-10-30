@@ -19,7 +19,10 @@ and new D-21 (the content rule in the media prompts); amended by review
 items R-3 and R-7 (2026-10-11): D-5 and D-6 (at most 2 jobs in progress per
 story, counted by the database at the claim; the media quota fails closed);
 amended by review item R-15 Phase 1 (2026-10-13; prices and the content rule
-**provisional**): new D-22 (visual bible looks).
+**provisional**): new D-22 (visual bible looks); amended by review item R-15
+Phase 2 (2026-10-18; the price, the content rule for places and the Chinese
+terms **provisional**): new D-23 (locations and scene mappings) and a D-22
+amendment (a minor's redraft refused on the server, reviewer item V-4).
 Scope: `docs/milestones/M11-media-phase-1.md`.
 Every provider fact below is **unverified until confirmed by documentation or a
 controlled test** (safeguard 2); the facts tables record the source, the date it
@@ -704,7 +707,6 @@ and Kling fact is documented only, until the separately approved paid tests
 - Not built: an in-app "AI-generated" label (Kling ToS §4.5; Google's
   SynthID is in every Gemini image), age or consent guidance on the profile
   form, or a check for real people's names — all part of the PO decision.
-
 ### D-22 Visual bible looks (review item R-15 Phase 1, 2026-10-13; plan approved by the PO, prices and content rule provisional)
 - **What:** two paid text operations on the story page's "Character
   references" section (Anthropic through `AIProvider`, not a media
@@ -787,6 +789,204 @@ and Kling fact is documented only, until the separately approved paid tests
   changed story is then refused `STORY_CHANGED`, uncharged).
 - Locations (their extraction, reference images and use in keyframes) are
   Phases 2–4 of R-15, each with its own migration and review.
+- **Amended by R-15 Phase 2 (2026-10-18; D-23, reviewer item V-4):** the
+  server now refuses a redraft of a character whose latest word is a skip
+  read on the current story version, before anything is claimed or charged
+  (`CHARACTER_SKIPPED_MINOR`, after `CHARACTER_NOT_IN_STORY` and before the
+  quota). It decides with the rule the character cards use — one module,
+  `lib/visual-bible/look-words.ts`, read by the page through RLS and by the
+  service through the repository, so they can't disagree: a redraft that
+  completed after the skip clears it, and a skip read on another story
+  version doesn't refuse. The second known limitation above is closed; the
+  first and third stand.
+
+### D-23 Locations and scene mappings (review item R-15 Phase 2, 2026-10-18; plan approved by the PO, the price, the content rule for places and the Chinese terms provisional)
+- **What:** a story's locations — name, a visual description (the place,
+  its era, architecture or interior, palette, lighting, mood), day notes and
+  night notes, a revision — and which location each script scene shows, in
+  the story page's "Locations" subsection (the section is now "Characters &
+  locations" / 角色与场景; "Characters" is Phase 1's content, unchanged).
+  One paid text operation, `extractLocations` (run kind `locations`, on
+  Anthropic through `AIProvider`, not a media provider), and free edits. No
+  reference images (Phase 3: a `location_reference` image kind) and no shots
+  (Phase 4: `media_shots.location_id`) yet. Descriptions stay style-neutral —
+  what the place is, never a rendering style — until the PO decides a story
+  visual style (reviewer item V-5, before Phase 3). Migration
+  `20261018220708_media_locations.sql`: `media_locations`,
+  `media_location_scenes`, the kind `locations` on `visual_bible_runs` and
+  two service-role functions; RLS read-own on granted columns, the
+  anonymous-session guard, no user writes (`scripts/db/media-locations-test.sql`).
+- **Pinned to generated script versions:** a mapping is keyed by a scene of
+  one exact script version — completed, generated, never an edit: an edit's
+  generated ancestor (`lib/episodes/ancestor.ts`), the rule shots use — and
+  its number, and stores a snapshot of that scene's location text and time
+  of day, which the table's guard requires to equal the stored content byte
+  for byte (the service takes it from the stored content, never normalized).
+  A row is never re-pinned: a newer script version gets new rows (an
+  extraction, the carry-over or the user's move). `location_id` is null only
+  for the user's explicit "No location". Removing a location deletes its
+  rows in every version (foreign key `ON DELETE CASCADE`), so its scenes are
+  unmapped again and nothing points at a missing location.
+- **"Outdated" computed on read, never stored:** for each scene of the
+  current generated version of each episode in the current outline — mapped
+  (an AI or user row with a location), carried ("Kept from the earlier
+  script"), no location (the user's row without one), outdated (no row, but
+  the episode's most recent other version with rows, by creation, has a row
+  with a location for that scene number: shown on that location's card as
+  "Based on an earlier script" with the old snapshot, never as current) or
+  not mapped. The extract button counts the last two (unmapped). The page
+  (`getStoryLocations`, RLS) and the service read the same way —
+  `lib/visual-bible/location-state.ts`, with the pure rules in
+  `lib/visual-bible/locations.ts` — so the page shows exactly what an
+  extraction acts on.
+- **Carry-over (the PO's V-2 decision): free, deterministic, no AI.** A scene
+  of an episode's current generated version keeps its location when the
+  episode's most recent other version with rows has a row with a location
+  (whoever assigned it) for the same scene number, the same location text
+  once normalized (NFKC, trimmed, whitespace collapsed, case-folded —
+  `normalizeLocation`, the one normalization) and the same time of day: a
+  new row, `carried`, same location, the new version's snapshot. Everything
+  else shows as "Based on an earlier script" until extracted again or moved
+  by hand. Lazy and idempotent on the server: on the story page load (media
+  available, next to the settle steps, before the reads) and at the start of
+  an extraction, before the unmapped scenes are counted (on failure: logged,
+  and the extraction maps those scenes itself — correct, just not free). It
+  only inserts, ignoring rows written meanwhile (never an update or a
+  delete), sorted by (script version, scene number) like the extraction's
+  apply, so two writers can't deadlock. It is computed in TypeScript, not
+  SQL: Postgres `lower()` and regex classes follow the server's locale, and
+  the normalization must stay one function.
+- **Extraction and re-extraction:** the input is the unmapped scenes of each
+  outlined episode's current generated script (an episode without a
+  completed script is skipped; none → `NO_SCRIPTS`), grouped by normalized
+  location text, with the bible's overview and world and the saved
+  locations as fixed numbered entries (name, a description excerpt, the
+  script spellings already mapped to them). The model answers by group and
+  saved-location number (it names no scene and no id), merges spellings of
+  one physical set (宴会厅 / 苏家宴会厅 / 宴会大厅), keeps separate areas apart
+  (苏家别墅·书房 vs 苏家别墅·客厅), reuses saved locations and adds one only for
+  a place none matches — at most `min(newPerRun 20, perStory 40 − saved)`.
+  Validation (`parseLocationExtraction`) refuses as `INVALID_OUTPUT` a group
+  unknown, listed twice or missing, an unknown saved number, a new location
+  without a name or description (blank or invisible text included), two new
+  ones with the same normalized name, too many new ones, or unplaced groups
+  while room for new ones was left; it is lenient where the intent is clear
+  (a saved number listed twice is merged, a new location named like a saved
+  one is that one, text written for a saved one is ignored). Unplaced
+  groups stay not mapped. Later runs map only unmapped scenes, never change
+  a saved location's name, description or notes, and a hand-made mapping
+  always wins. The request carries only its request id and the story
+  version the page showed (`STORY_CHANGED` before claiming and again right
+  after the claim); the cost is fixed. Refused before claiming: `NO_SCRIPTS`,
+  `NOTHING_TO_EXTRACT` (nothing unmapped after the carry-over),
+  `LOCATION_LIMIT` (40 saved). A newer script written after the claim needs
+  no refusal: the run maps the versions it froze (pinned in its
+  `episode_versions`), and the page shows the newer version's scenes as
+  based on an earlier script.
+- **One transaction** (`media_apply_location_extraction`): it inserts the
+  new locations (an existing name key — a location added meanwhile — is
+  reused with its text unchanged, never a 23505), inserts the scene rows
+  `ai` with `ON CONFLICT DO NOTHING` (a row written meanwhile wins; counted
+  as kept), never updates a location, and completes the run through the
+  run's guard; idempotent by run id. A saved location removed meanwhile
+  drops its scenes (left unmapped, counted unplaced). Its stored result is
+  `{ newLocations: [{ id, name }], mappedScenes, unplacedScenes, keptScenes }`
+  (no description text: that lives in `media_locations`). A story filled to
+  40 by hand while the run was out refuses the whole answer (atomic): the
+  run is settled `SAVE_FAILED` and refunded, not counted toward the failure
+  budget — honest and rare; the alternative, a partial apply that creates
+  what fits, is the PO's call (§4 item 24). An apply that committed but whose
+  answer was lost is never refunded.
+- **Free edits** (no AI, no charge, no quota): add a location; save its name,
+  description and notes (compare-and-swap on the revision the page showed →
+  `LOCATION_CHANGED`; a same-text save changes nothing); move one scene of
+  an episode's current generated version to a location or to "No location"
+  (another version → `SCRIPT_CHANGED`, before writing; the user's row is
+  inserted, or an existing row's location set and it becomes the user's;
+  rows of earlier versions are history and never move — an episode outside
+  the current outline may be moved too: harmless, and the page lists only
+  outlined ones); merge A into B (`media_merge_locations`: A's rows in every
+  version move to B keeping who assigned them, A is removed, B's text
+  unchanged; compare-and-swap on A's revision); remove a location
+  (compare-and-swap; its rows go with it). Merge and remove pass one helper,
+  `assertLocationRemovable()`, where Phases 3–4 will refuse a location used
+  by an approved image or a shot. Every edit passes the media gate, takes
+  the user from the session and the location by user and story; names are
+  unique per story (the service compares them normalized,
+  `LOCATION_NAME_TAKEN`; the database's key, `lower(btrim(name))`, is a
+  weaker backstop). Rate-limited per user (`RATE_LIMITS.locationEdits`,
+  300 a day, failing open like the other free edits: the 40 cap and the
+  compare-and-swap bound what an edit can do); no analytics event.
+- **Locks:** the 40 cap is counted under the story's advisory lock, which
+  every insert and rename takes. The merge takes no advisory lock: a rename
+  locks its row before the story lock, so a merge that took the story lock
+  first could deadlock with it (found in review); it locks its two rows in
+  id order instead (`scripts/db/media-concurrency.sh` tests 8–10: the cap
+  under 8 racers, merge against a rename while an extraction holds the
+  source, an extraction reusing the name of a location being removed).
+- **Gate and paid-run rules** as D-22: refused (`MEDIA_UNAVAILABLE` /
+  `NO_MEDIA_ACCESS`) exactly when the story page hides the media section,
+  after a replay is answered; the carry-over does nothing then. The text
+  tools' shared quota; one visual-bible run per story at a time across all
+  kinds (`GENERATION_IN_PROGRESS`; the looks and the locations each show the
+  other's run as busy, never as their own); the charge
+  `visual_bible:{run id}`, ledger description "Location extraction", the
+  refund under Phase 1's shared description; the sweep settles interrupted
+  runs of every kind.
+- **Limits and prompt size** (`lib/config/visual-bible.ts`; the SQL literals
+  are pinned to them by `tests/media-locations-sql.test.ts`): 40 locations
+  per story, 20 new per run; a name ≤ 80 characters, a description ≤ 800
+  (≤ 400 drafted), notes ≤ 300 (≤ 120 drafted); at most 240 scene groups.
+  The prompt stays within 80,000 characters for the worst CJK stories (240
+  scenes, 40 maximal saved locations): aliases, then description excerpts,
+  then snippets are cut to fit, never the groups, names or numbering. That
+  always-sent part is about 57,000 characters for a maximal CJK story; text
+  made mostly of characters JSON escapes (only model output or a user's
+  location names) can push a prompt past 80,000 — accepted: it costs input
+  tokens, and a prompt the model can't take fails and is refunded.
+- **Provider schema (R-13):** compact, all fields required, no unions
+  (`locationExtractionSchema`: locations with `existing` 0 or a saved
+  number, name, description, notes and groups; `unplaced`), compile-checked
+  with `max_tokens: 1` on every model in `SUPPORTED_MODELS` (2026-10-18, all
+  accepted) and pinned in `tests/ai-provider-schemas.test.ts`. Output cap
+  16,000 tokens, 180 s per attempt, at most 2 attempts (worst case $0.32 of
+  output, like the cast's looks). The prompt asks for 2–4 sentences: a
+  concise answer with 20 new places is about 6,500 tokens; one with every
+  field at its schema maximum (about 16,500 tokens) would be cut off and
+  refunded.
+- **Content rule for places (D-21 adapted; provisional, part of §4 item
+  20):** describe places, never people — no person at all, no plot; never a
+  real person or likeness, never a real, identifiable private place (a real
+  city or public landmark may set the scene); a name may keep the scripts'
+  wording, including the story's fictional owner of the place (苏家宴会厅);
+  nothing sexualized, no gore; written in the story's language, place names
+  never translated (its own production-designer system prompt, pinned by
+  `tests/visual-bible-location-prompts.test.ts`). To watch in the paid
+  acceptance test: whether the model still drops an owner's name.
+- **The page:** the carry-over runs before the reads; locations are listed
+  by creation, then normalized name, then id (one apply creates its
+  locations at the same instant); a scene whose location vanished between
+  two reads is shown as not mapped. Every current scene is reachable: the
+  cards' scene lists, "Not mapped yet" and "No location", each with a "Move
+  to…" select.
+- **Chinese terms (proposed, `docs/i18n-glossary.md`):** 场景 is a location
+  only (the section 角色与场景); the script's own location field stays 地点;
+  a scene stays 场 / 场次 — the two strings that used 场景 for a scene were
+  reworded (场次密度, 场次和信息密度, `// PO-REVIEW`), and
+  `tests/i18n-terms.test.ts` keeps it so. Extract = 提取场景, outdated = 基于旧版剧本,
+  carried = 沿用旧版剧本, merge = 合并, move = 移到, no location = 不指定场景,
+  day / night notes = 日景说明 / 夜景说明.
+- **Known limitations of Phase 2:** a replayed extraction answers without
+  its summary (the page reloads the locations anyway); with media
+  available, each story-page load reads the scripts twice (the carry-over
+  with the service role, then the page through RLS: a few small queries per
+  outlined episode); while an extraction runs in the same tab, the cast
+  cards' Save, Generate and Approve stay enabled (they wait, as a notice
+  says; only the look-draft buttons are disabled); the database's name key
+  is weaker than the service's normalization, so two names that differ only
+  in Unicode form or in a case Postgres' `lower()` doesn't fold can coexist
+  when saved at the same moment (the service checks before it writes) or
+  written directly in SQL — the user can merge them.
 
 ## 3. Provider facts (read 2026-10-10)
 
@@ -966,6 +1166,19 @@ signature's documented test vector was recomputed locally (no call to Kling).
     drafted) as part of item 20; the proposed Chinese terms (造型, AI 建议,
     采用 — `docs/i18n-glossary.md`) and the Chinese copy marked
     `// PO-REVIEW`; the Phase 1 limitations listed in D-22.
+24. **Locations (D-23; R-15 Phase 2, awaiting the PO's review):** confirm
+    or change the provisional extraction price (10 credits,
+    `VISUAL_BIBLE_CREDIT_COSTS.EXTRACT_LOCATIONS`) once real output is
+    measured; the content rule for
+    places as part of item 20 (and whether the model keeps owners' names in
+    place names, to watch in the paid acceptance test); a story filled to 40
+    locations during an extraction refusing the whole answer (refunded) or a
+    partial apply instead; the limits (40 per story, 20 new per run); the
+    proposed Chinese terms (提取场景, 对应, 基于旧版剧本, 沿用旧版剧本, 合并,
+    移到, 不指定场景, 日景说明 / 夜景说明 — `docs/i18n-glossary.md`), the
+    场次 rewording and the Chinese copy marked `// PO-REVIEW` (the ledger
+    labels included: AI 提取场景, and the shared refund reworded to AI
+    起草造型或提取场景未完成); the Phase 2 limitations listed in D-23.
 
 Still open after P1.4 (summary): retention days (item 4); the 18+ position
 (10); the region restriction (11); Kling's written commercial terms (2, 14);
@@ -974,4 +1187,5 @@ provisional credit prices and caps (1) and the P1.2–P1.4 defaults (13, 16,
 19); the default clip audio mode (3); Vercel Pro and Supabase Pro (8); the
 content policy (20); the public copy (21); the processors in the privacy
 policy (22, with Google's in the checklist §4.1). Added by R-15 Phase 1: the
-visual bible's prices, content rule and terms (23).
+visual bible's prices, content rule and terms (23). Added by R-15 Phase 2:
+the locations' price, content rule, cap behaviour, limits and terms (24).

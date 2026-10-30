@@ -12,6 +12,7 @@ import { storyOperationCost, type StoryOperation } from "@/lib/config/stories";
 import type { EpisodeSummary } from "@/lib/db/episodes";
 import type { CharacterMedia } from "@/lib/db/media";
 import type { StoryDetail, StoryVersionDetail, StoryVersionSummary } from "@/lib/db/stories";
+import type { StoryLocations } from "@/lib/visual-bible/types";
 import { sampleEpisodeOutline, sampleStoryBible } from "@/tests/support/fake-ai";
 
 /*
@@ -46,6 +47,9 @@ const mocks = vi.hoisted(() => ({
   getAvailability: vi.fn(),
   settleMedia: vi.fn(),
   settleLooks: vi.fn(),
+  carryLocations: vi.fn(),
+  getStoryLookDrafts: vi.fn(),
+  getStoryLocations: vi.fn(),
   getMediaService: vi.fn(),
   listStoryCharacterMedia: vi.fn(),
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -71,7 +75,21 @@ vi.mock("@/lib/stories/actions", () => ({
 }));
 vi.mock("@/lib/stories/service", () => ({ getStoryService: () => ({ settleUnfinished: mocks.settleUnfinished }) }));
 vi.mock("@/lib/media/service", () => ({ getMediaService: mocks.getMediaService }));
-vi.mock("@/lib/visual-bible/service", () => ({ getVisualBibleService: () => ({ settleUnfinished: mocks.settleLooks }) }));
+vi.mock("@/lib/visual-bible/service", () => ({
+  getVisualBibleService: () => ({ settleUnfinished: mocks.settleLooks, carryLocationScenes: mocks.carryLocations }),
+}));
+// R-15: the cast's drafted looks and (phase 2) the story's locations, read with the references.
+vi.mock("@/lib/db/visual-bible", () => ({ getStoryLookDrafts: mocks.getStoryLookDrafts, getStoryLocations: mocks.getStoryLocations }));
+vi.mock("@/lib/visual-bible/actions", () => ({
+  draftCastLooksAction: vi.fn(),
+  redraftCharacterLookAction: vi.fn(),
+  extractLocationsAction: vi.fn(),
+  createLocationAction: vi.fn(),
+  updateLocationAction: vi.fn(),
+  moveSceneAction: vi.fn(),
+  mergeLocationsAction: vi.fn(),
+  removeLocationAction: vi.fn(),
+}));
 vi.mock("@/lib/db/media", () => ({ listStoryCharacterMedia: mocks.listStoryCharacterMedia }));
 vi.mock("@/lib/media/actions", () => ({
   saveCharacterProfileAction: vi.fn(),
@@ -112,6 +130,15 @@ const { default: NewStoryPage } = await import("@/app/(app)/dashboard/stories/ne
 const { default: StoriesPage } = await import("@/app/(app)/dashboard/stories/page");
 
 const SCRIPT_COST = `${formatCredits(episodeOperationCost("episode"))} credits`;
+
+const NO_LOCATIONS: StoryLocations = {
+  locations: [],
+  noLocation: [],
+  notMapped: [],
+  summary: { scenes: 0, mapped: 0, carried: 0, noLocation: 0, outdated: 0, notMapped: 0, unmapped: 0 },
+  processing: null,
+  lastFailure: null,
+};
 const ENTRY_COST = `${formatCredits(storyOperationCost("episode", 10))} credits`;
 
 const UPDATED = "2026-10-05T10:00:00.000Z";
@@ -226,6 +253,9 @@ beforeEach(() => {
   mocks.settleMedia.mockResolvedValue(undefined);
   mocks.getMediaService.mockImplementation(() => ({ getAvailability: mocks.getAvailability, settleUnfinished: mocks.settleMedia }));
   mocks.settleLooks.mockResolvedValue(undefined);
+  mocks.carryLocations.mockResolvedValue(0);
+  mocks.getStoryLookDrafts.mockResolvedValue({ drafts: {}, skipped: {}, processing: null, lastFailure: null });
+  mocks.getStoryLocations.mockResolvedValue(NO_LOCATIONS);
   mocks.listStoryCharacterMedia.mockResolvedValue([]);
   seed();
 });
@@ -645,5 +675,139 @@ describe("story page: character references (invite-only media)", () => {
     mocks.listStoryCharacterMedia.mockResolvedValue([mediaEntry("Mara Quinn")]);
     const html = await renderStory();
     expect(html).toContain("you have 3 credits. More credits can't be added right now; your saved work stays available.");
+  });
+});
+
+describe("story page: characters & locations (R-15 phase 2)", () => {
+  const SECTION = "character-references-heading";
+  const NOT_MAPPED = (count: number): StoryLocations => ({
+    ...NO_LOCATIONS,
+    notMapped: Array.from({ length: count }, (_, index) => ({
+      episodeId: "00000000-0000-4000-8000-000000000101",
+      episodeNumber: 1,
+      episodeVersionId: "00000000-0000-4000-8000-000000000801",
+      sceneNumber: index + 1,
+      location: `Pier ${index + 1}`,
+      timeOfDay: "day",
+      status: "not_mapped",
+      locationId: null,
+      earlier: null,
+    })),
+    summary: { scenes: count, mapped: 0, carried: 0, noLocation: 0, outdated: 0, notMapped: count, unmapped: count },
+  });
+
+  beforeEach(() => {
+    mocks.getAvailability.mockResolvedValue({ available: true, imageProvider: "gemini" });
+  });
+
+  it("renames the section and adds the Locations subsection after the characters", async () => {
+    mocks.getStoryLocations.mockResolvedValue(NOT_MAPPED(2));
+    const html = await renderStory();
+    expect(html).toContain(`<h2 id="${SECTION}" class="text-lg font-semibold">Characters &amp; locations</h2>`.replace("&amp;", "&"));
+    const characters = html.indexOf('id="character-references-cast-heading"');
+    const locations = html.indexOf('id="character-references-locations-heading"');
+    expect(characters).toBeGreaterThan(html.indexOf(`id="${SECTION}"`));
+    expect(locations).toBeGreaterThan(characters);
+    expect(html).toMatch(/id="character-references-cast-heading"[^>]*>Characters<\/h3>/);
+    expect(html).toMatch(/id="character-references-locations-heading"[^>]*>Locations<\/h3>/);
+    expect(html).toContain("2 scenes not mapped yet");
+    expect(html).toContain(`Extract locations<span class="font-normal opacity-80"> · 10 credits</span>`);
+    expect(html).not.toContain("Character references</h2>");
+  });
+
+  it("gives every element a unique id (the subsections' headings don't reuse the story content's)", async () => {
+    mocks.getStoryLocations.mockResolvedValue(NOT_MAPPED(3));
+    const html = await renderStory();
+    const ids = [...html.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]);
+    expect(ids.length).toBeGreaterThan(10);
+    expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([]);
+  });
+
+  it("runs the free carry-over only when media is available, before the locations are read", async () => {
+    await renderStory();
+    expect(mocks.carryLocations).toHaveBeenCalledWith(USER_ID, STORY_ID);
+    expect(mocks.getStoryLocations).toHaveBeenCalledWith(STORY_ID, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(mocks.carryLocations.mock.invocationCallOrder[0]).toBeLessThan(mocks.getStoryLocations.mock.invocationCallOrder[0]);
+
+    mocks.carryLocations.mockClear();
+    mocks.getStoryLocations.mockClear();
+    for (const reason of ["no_access", "disabled", "no_spend_caps", "no_image_provider"]) {
+      mocks.getAvailability.mockResolvedValue({ available: false, reason });
+      const html = await renderStory();
+      expect(html).not.toContain(SECTION);
+      expect(html).not.toContain("character-references-locations-heading");
+      expect(html).not.toContain("Characters & locations");
+    }
+    expect(mocks.carryLocations).not.toHaveBeenCalled();
+    expect(mocks.getStoryLocations).not.toHaveBeenCalled();
+  });
+
+  it("still renders the page when the carry-over fails or throws", async () => {
+    mocks.carryLocations.mockRejectedValue(new Error("db down"));
+    const rejected = await renderStory();
+    expect(rejected).toContain(SECTION);
+    expect(rejected).toContain('id="character-references-locations-heading"');
+    expect(mocks.logger.error).toHaveBeenCalledWith("visual_bible.carry_failed", expect.objectContaining({ userId: USER_ID, storyId: STORY_ID }));
+
+    mocks.carryLocations.mockImplementation(() => {
+      throw new Error("not configured");
+    });
+    expect(await renderStory()).toContain('id="character-references-locations-heading"');
+  });
+
+  it("doesn't run the carry-over for a story id that isn't one (the page 404s)", async () => {
+    mocks.readStory.mockResolvedValue(null);
+    const page = StoryPage({ params: Promise.resolve({ id: "not-a-story" }), searchParams: Promise.resolve({}) } as Parameters<typeof StoryPage>[0]);
+    await expect(page).rejects.toThrow("NEXT_NOT_FOUND");
+    expect(mocks.carryLocations).not.toHaveBeenCalled();
+  });
+
+  it("isn't read while an earlier version is viewed", async () => {
+    seed({
+      detail: story({ currentVersionId: V2 }),
+      versions: [version(V2, { versionNumber: 2, baseVersionId: V1 }), version(V1)],
+      contents: { [V1]: withOutline(), [V2]: withOutline() },
+    });
+    const viewing = await renderStory({ version: V1 });
+    expect(viewing).not.toContain("character-references-locations-heading");
+    expect(mocks.getStoryLocations).not.toHaveBeenCalled();
+  });
+
+  it("reads the current version's outline (none: no episodes)", async () => {
+    seed({ contents: { [V1]: bibleOnly() } });
+    await renderStory();
+    expect(mocks.getStoryLocations).toHaveBeenCalledWith(STORY_ID, []);
+  });
+
+  it("says so when the locations can't be read, and keeps the characters", async () => {
+    mocks.getStoryLocations.mockResolvedValue(null);
+    const html = await renderStory();
+    expect(html).toContain("Locations couldn't be loaded.");
+    expect(html).toContain(">Mara Quinn</h3>");
+    expect(html).not.toContain("Extract locations");
+
+    mocks.getStoryLocations.mockRejectedValue(new Error("db down"));
+    expect(await renderStory()).toContain("Locations couldn't be loaded.");
+  });
+
+  it("disables the extraction with the page's reason: no AI provider, or a story generation running", async () => {
+    mocks.getStoryLocations.mockResolvedValue(NOT_MAPPED(1));
+    mocks.isAIConfigured.mockReturnValue(false);
+    expect(await renderStory()).toContain("Extracting locations with AI isn't available here");
+
+    mocks.isAIConfigured.mockReturnValue(true);
+    seed({ versions: [version(FAILED, { status: "processing", kind: "character", target: 0, versionNumber: null, baseVersionId: V1, completedAt: null }), version(V1)] });
+    expect(await renderStory()).toContain("A story generation is running. Wait for it to finish: locations are extracted");
+  });
+
+  it("gives the extraction the page's balance and the server's top-up path", async () => {
+    mocks.getStoryLocations.mockResolvedValue(NOT_MAPPED(1));
+    mocks.getCreditSummary.mockResolvedValue({ status: "ready", balance: 4, lifetimeCredits: 100 });
+    mocks.getCreditTopUpPath.mockResolvedValue({ kind: "unavailable" } satisfies CreditTopUpPath);
+    const page = readFileSync("app/(app)/dashboard/stories/[id]/page.tsx", "utf8");
+    expect(page).toContain("cost: VISUAL_BIBLE_CREDIT_COSTS.EXTRACT_LOCATIONS");
+    const html = await renderStory();
+    // Dialog contents render only when open (in the browser); the trigger states the price.
+    expect(html).toContain("Extract locations<span class=\"font-normal opacity-80\"> · 10 credits</span>");
   });
 });

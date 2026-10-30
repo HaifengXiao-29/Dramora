@@ -55,3 +55,49 @@ export const VISUAL_BIBLE_DIGEST = {
  * refunded, by the user's next run or the maintenance sweep.
  */
 export const VISUAL_BIBLE_STALE_AFTER_MS = 6 * 60 * 1000;
+
+/**
+ * Locations (R-15 phase 2): story-scoped places with a visual description,
+ * and the mapping of each script scene to one of them. The user's own text
+ * may be longer than what an extraction drafts. Must match the CHECK
+ * constraints and the per-story cap on public.media_locations.
+ */
+export const VISUAL_BIBLE_LOCATION_LIMITS = {
+  /** Locations one story may have (the database enforces it under a lock). */
+  perStory: 40,
+  /** New locations one extraction may add (and never more than perStory leaves room for). */
+  newPerRun: 20,
+  /** A location's name as the user types it (and as an extraction drafts it). */
+  nameMax: 80,
+  /** A location's description as the user types it. */
+  descriptionMax: 800,
+  /** A location's day or night notes as the user types them. */
+  notesMax: 300,
+  /** A description an extraction drafts. */
+  draftDescriptionMax: 400,
+  /** Day or night notes an extraction drafts. */
+  draftNotesMax: 120,
+} as const;
+
+/**
+ * What an extraction's prompt may carry (lib/visual-bible/digest.ts builds it,
+ * deterministically): the scenes no location covers yet, grouped by their
+ * script location text (normalized), the bible's overview and world, and the
+ * story's saved locations as fixed entries. A story has at most 240 scenes
+ * (20 episodes × 12), so at most 240 groups; every group is always sent, only
+ * the snippets and the saved locations' excerpts are cut to fit.
+ */
+export const VISUAL_BIBLE_LOCATION_DIGEST = {
+  /** Scene groups an extraction sends (every unmapped scene of the current outline fits: 20 × 12). */
+  groupsMax: 240,
+  /** One group's snippet of its first scene's visual direction or action ("…" when cut). */
+  snippetMaxChars: 120,
+  /** All groups' snippets together (later groups get none once it is spent). */
+  snippetCharsTotal: 12_000,
+  /** A saved location's description excerpt in the fixed entries. */
+  existingDescriptionChars: 200,
+  /** The script spellings already mapped to a saved location, listed as its aliases. */
+  existingAliasesMax: 8,
+  /** The whole prompt (the task and every block), checked by the worst-case test. */
+  promptMaxChars: 80_000,
+} as const;

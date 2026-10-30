@@ -40,7 +40,7 @@ import {
   type StoryDetail,
   type StoryVersionSummary,
 } from "@/lib/db/stories";
-import { getStoryLookDrafts } from "@/lib/db/visual-bible";
+import { getStoryLocations, getStoryLookDrafts } from "@/lib/db/visual-bible";
 import { formatDateTime } from "@/lib/format";
 import { creditsLabel, type AppI18n } from "@/lib/i18n/app";
 import { t } from "@/lib/i18n/format";
@@ -50,8 +50,9 @@ import { rich } from "@/lib/i18n/rich";
 import { logger } from "@/lib/logger";
 import { getMediaService, type MediaAvailability } from "@/lib/media/service";
 import { getStoryService } from "@/lib/stories/service";
+import { storyIdSchema } from "@/lib/validation/story";
 import { getVisualBibleService } from "@/lib/visual-bible/service";
-import type { StoryLookDrafts } from "@/lib/visual-bible/types";
+import type { StoryLocations, StoryLookDrafts } from "@/lib/visual-bible/types";
 
 /**
  * Generation server actions run on this page and wait for the model (up to
@@ -94,8 +95,11 @@ async function settleInterrupted(userId: string) {
  * looks (R-15; their runs are gated like media): settle this user's
  * interrupted starts and runs and retry pending refunds before reading — an
  * interrupted draft then shows as failed and refunded instead of vanishing.
+ * Next to them, the free location carry-over (R-15 phase 2, S-10): a newer
+ * script that keeps a scene's place and time keeps its location, before the
+ * page reads the locations. Idempotent, never in the way of the page.
  */
-async function loadMediaAvailability(userId: string): Promise<MediaAvailability> {
+async function loadMediaAvailability(userId: string, storyId: string): Promise<MediaAvailability> {
   let availability: MediaAvailability;
   try {
     availability = await getMediaService().getAvailability(userId);
@@ -112,6 +116,12 @@ async function loadMediaAvailability(userId: string): Promise<MediaAvailability>
       Promise.resolve()
         .then(() => getVisualBibleService().settleUnfinished(userId))
         .catch((error: unknown) => logger.error("visual_bible.detail_settle_failed", { userId, error })),
+      // Only for a well-formed story id (anything else 404s below); the service checks ownership itself.
+      storyIdSchema.safeParse(storyId).success
+        ? Promise.resolve()
+            .then(() => getVisualBibleService().carryLocationScenes(userId, storyId))
+            .catch((error: unknown) => logger.error("visual_bible.carry_failed", { userId, storyId, error }))
+        : null,
     ]);
   }
   return availability;
@@ -137,6 +147,21 @@ async function loadLookDrafts(storyId: string, currentVersionId: string | null):
     return await getStoryLookDrafts(storyId, currentVersionId);
   } catch (error) {
     logger.warn("visual_bible.detail_drafts_failed", { error });
+    return null;
+  }
+}
+
+/**
+ * The story's locations and their scenes (R-15 phase 2; the user's own rows,
+ * through RLS), for the episodes of the current version's outline, or null
+ * when unreadable — the Locations subsection then says so and offers
+ * nothing.
+ */
+async function loadLocations(storyId: string, outlineEpisodeNumbers: readonly number[]): Promise<StoryLocations | null> {
+  try {
+    return await getStoryLocations(storyId, outlineEpisodeNumbers);
+  } catch (error) {
+    logger.warn("visual_bible.detail_locations_failed", { error });
     return null;
   }
 }
@@ -221,7 +246,7 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
   const i18n = getAppI18n(await getRequestLocale());
   const m = i18n.m.stories.storyPage;
 
-  const [, media] = await Promise.all([settleInterrupted(user.id), loadMediaAvailability(user.id)]);
+  const [, media] = await Promise.all([settleInterrupted(user.id), loadMediaAvailability(user.id, id)]);
 
   // Uncached: settling may have just changed it.
   const story = await readStory(id);
@@ -260,10 +285,15 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
   const characterNames = shown?.content?.bible.characters.map((character) => character.name) ?? [];
   // Character references belong to the current version's cast: never shown with an earlier version, or to users without media.
   const referenceCast = media.available && !viewing ? (currentVersion?.content?.bible.characters ?? null) : null;
-  // The cast's drafted looks (R-15) go with its references: same gate, same version.
-  const [characterMedia, lookDrafts] = referenceCast
-    ? await Promise.all([loadCharacterMedia(story.id), loadLookDrafts(story.id, story.currentVersionId)])
-    : [null, null];
+  // The cast's drafted looks (R-15) and the story's locations (phase 2) go with its references: same gate, same version.
+  const outlineEpisodeNumbers = currentVersion?.content?.outline?.episodes.map((episode) => episode.number) ?? [];
+  const [characterMedia, lookDrafts, storyLocations] = referenceCast
+    ? await Promise.all([
+        loadCharacterMedia(story.id),
+        loadLookDrafts(story.id, story.currentVersionId),
+        loadLocations(story.id, outlineEpisodeNumbers),
+      ])
+    : [null, null, null];
 
   const processing = versions.find((version) => version.status === "processing") ?? null;
   const failure = processing ? null : unresolvedFailure(story, versions);
@@ -272,6 +302,8 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
   const balance = credits.status === "ready" ? credits.balance : null;
   const looksCopy = i18n.m.media.looks.gate;
   const lookBlockedReason = !available ? looksCopy.aiUnavailable : processing ? looksCopy.storyRunning : null;
+  const locationsCopy = i18n.m.media.locations.gate;
+  const locationBlockedReason = !available ? locationsCopy.aiUnavailable : processing ? locationsCopy.storyRunning : null;
 
   const project = story.projectId ? (projects.find((p) => p.id === story.projectId) ?? null) : null;
   const projectOptions = withCurrentOption(
@@ -488,6 +520,16 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
                           character: VISUAL_BIBLE_CREDIT_COSTS.REDRAFT_CHARACTER_LOOK,
                         },
                         blockedReason: lookBlockedReason,
+                      }
+                    : undefined
+                }
+                locations={
+                  story.currentVersionId
+                    ? {
+                        data: storyLocations,
+                        baseStoryVersionId: story.currentVersionId,
+                        cost: VISUAL_BIBLE_CREDIT_COSTS.EXTRACT_LOCATIONS,
+                        blockedReason: locationBlockedReason,
                       }
                     : undefined
                 }

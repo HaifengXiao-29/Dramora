@@ -65,6 +65,7 @@ export const credits = {
       videoClip: "Video clip",
       castLooks: "Cast looks draft",
       characterLook: "Character look redraft",
+      locations: "Location extraction",
       analysisRefund: "Refund: drama analysis did not complete",
       storyRefund: "Refund: story generation did not complete",
       episodeRefund: "Refund: episode script did not complete",

@@ -30,7 +30,8 @@ import { sampleAnalysis, toProviderAnalysis } from "@/tests/support/fake-ai";
  * lib/ai/anthropic.ts (accepted = stopped at max_tokens; a refusal is a 400):
  * every operation on every model in SUPPORTED_MODELS (claude-sonnet-5-5,
  * claude-opus-5-5, claude-fable-5-1). The visual bible's looks operations
- * (R-15) were checked the same way on 2026-10-13.
+ * (R-15) were checked the same way on 2026-10-13, and its locations operation
+ * (extractLocations) on 2026-10-18.
  *
  * A failure here means a provider schema changed — its zod schema, or the zod
  * or Anthropic SDK version that renders it. Check the new schema against the
@@ -144,6 +145,15 @@ const VERIFIED: Record<AIOperationName, Shape> = {
     properties: 6,
     optional: 0,
     arrays: 2,
+    unions: 0,
+  },
+  extractLocations: {
+    bytes: 2014,
+    sha256: "759ad69c32e8926f6c4201e152751b0df742e93ed7db8e871097c5ec5f70fc50",
+    objects: 2,
+    properties: 8,
+    optional: 0,
+    arrays: 3,
     unions: 0,
   },
 };

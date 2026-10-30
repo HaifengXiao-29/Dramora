@@ -229,12 +229,17 @@ describe("media events", () => {
 });
 
 describe("visual bible events", () => {
-  it("record the operation (cast_looks or character_look) and nothing else: never a name, look or direction", () => {
-    for (const operation of ["cast_looks", "character_look"] as const) {
+  it("record the operation (cast_looks, character_look or locations) and nothing else: never a name, look, place or direction", () => {
+    for (const operation of ["cast_looks", "character_look", "locations"] as const) {
       expect(parseEventProperties("visual_bible_generated", { operation }).success, operation).toBe(true);
       expect(parseEventProperties("visual_bible_generation_failed", { operation, reason: "INTERNAL" }).success, operation).toBe(true);
     }
-    expect(parseEventProperties("visual_bible_generated", { operation: "locations" }).success).toBe(false);
+    // Only the catalog's kinds: an unknown one (a later phase's) is refused.
+    expect(parseEventProperties("visual_bible_generated", { operation: "location_reference" }).success).toBe(false);
+    expect(parseEventProperties("visual_bible_generated", { operation: "locations", location: "宴会厅" })).toEqual({
+      success: false,
+      fields: ["location"],
+    });
     expect(parseEventProperties("visual_bible_generated", {}).success).toBe(false);
     expect(parseEventProperties("visual_bible_generated", { operation: "cast_looks", character: "Mara" })).toEqual({
       success: false,
@@ -317,7 +322,11 @@ describe("creditUsage", () => {
     expect(creditUsage({ visual_bible_run_id: "r", operation: "draw me a face" })).toEqual({ feature: "visual_bible", operation: "other" });
     // Never a story charge, although it names the story.
     expect(creditUsage({ story_id: "s", story_version_id: "v", visual_bible_run_id: "r", operation: "cast_looks" }).feature).toBe("visual_bible");
-    for (const operation of ["cast_looks", "character_look"] as const) {
+    expect(creditUsage({ story_id: "s", visual_bible_run_id: "r", operation: "locations" })).toEqual({
+      feature: "visual_bible",
+      operation: "locations",
+    });
+    for (const operation of ["cast_looks", "character_look", "locations"] as const) {
       expect(parseEventProperties("credits_used", { ...SAMPLES.credits_used, feature: "visual_bible", operation }).success, operation).toBe(true);
     }
     expect(parseEventProperties("credits_refunded", { amount: 3, feature: "visual_bible" }).success).toBe(true);

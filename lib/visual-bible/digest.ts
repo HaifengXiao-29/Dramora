@@ -1,9 +1,15 @@
-import type { EpisodeScript } from "@/lib/ai/schemas/episode";
+import type { EpisodeScript, Scene } from "@/lib/ai/schemas/episode";
 import type { StoryBible, StoryCharacter } from "@/lib/ai/schemas/story";
 import { lookNameKey, type NumberedName } from "@/lib/ai/schemas/visual-bible";
 import { TIMES_OF_DAY, type TimeOfDay } from "@/lib/config/episodes";
 import { MEDIA_LIMITS } from "@/lib/config/media";
-import { VISUAL_BIBLE_DIGEST, VISUAL_BIBLE_LIMITS } from "@/lib/config/visual-bible";
+import {
+  VISUAL_BIBLE_DIGEST,
+  VISUAL_BIBLE_LIMITS,
+  VISUAL_BIBLE_LOCATION_DIGEST,
+  VISUAL_BIBLE_LOCATION_LIMITS,
+} from "@/lib/config/visual-bible";
+import { normalizeLocation, type NumberedLocation, type NumberedSceneGroup } from "@/lib/visual-bible/locations";
 
 /**
  * What a visual-bible draft reads (review item R-15), built on the server,
@@ -43,13 +49,13 @@ export function collapse(text: string): string {
 }
 
 /**
- * A scene location's normalized form (also how identical place names are
- * grouped later, R-15 phase 2): NFKC (full-width → half-width), whitespace
- * collapsed and trimmed, lower-cased.
+ * A scene location's normalized form: NFKC (full-width → half-width),
+ * whitespace collapsed and trimmed, lower-cased. The one normalization of
+ * location text (lib/visual-bible/locations.ts): it groups the places a
+ * character appears in here, an extraction's scenes (buildLocationDigest)
+ * and decides carry-over.
  */
-export function normalizeLocation(text: string): string {
-  return collapse(text.normalize("NFKC")).toLowerCase();
-}
+export { normalizeLocation };
 
 /** At most `max` UTF-16 code units, never inside a surrogate pair; a cut ends with "…". */
 export function clip(text: string, max: number): string {
@@ -350,5 +356,259 @@ export function buildLookDigest(input: {
       looks: savedLooksDigest(cast, input.savedLooks),
       scripts: scriptDigest(input.bible, cast, input.scripts),
     },
+  };
+}
+
+// ---------------------------------------------------------------- locations
+
+/*
+ * What a location extraction reads (R-15 phase 2; decision S-5): the scenes
+ * no location covers yet, grouped by their script location text
+ * (normalizeLocation), the bible's overview and world, and the story's saved
+ * locations as fixed numbered entries. Pure and deterministic: the same input
+ * in any order gives the same digest. Bounded by VISUAL_BIBLE_LOCATION_DIGEST,
+ * every length counted on the JSON the prompt carries (escapes included):
+ * the story, every group (at most groupsMax: 20 episodes × 12 scenes) and
+ * every saved location's number and name are always sent; the snippets
+ * (within snippetCharsTotal), the saved locations' description excerpts and
+ * their aliases (up to existingAliasesMax each) are added in that order while
+ * the blocks stay within the budget — so they are what gets cut.
+ *
+ * The prompt module fences every block as data (lib/ai/prompts/visual-bible.ts);
+ * this module only selects, collapses whitespace and cuts.
+ */
+
+/** An unmapped scene an extraction reads: its episode's number and the scene (its generated version's content). A caller may add fields: the groups keep the objects it passed. */
+export type LocationDigestScene = { episodeNumber: number; scene: Scene };
+
+/** A saved location (media_locations) as an extraction reads it. */
+export type ExistingLocationInput = {
+  id: string;
+  name: string;
+  description: string;
+  /** The script location texts already mapped to it, in any order (duplicates and its own name are dropped). */
+  aliases: readonly string[];
+};
+
+/** A scene group as the server keeps it: its number in <scene_groups>, its normalized location text and its scenes in script order. */
+export type LocationSceneGroup<S> = NumberedSceneGroup<S> & { key: string; scenes: S[] };
+
+/** One line of <scene_groups>. */
+export type SceneGroupEntry = {
+  number: number;
+  /** The scripts' spellings of the place (the same once normalized), in order of appearance. */
+  spellings: string[];
+  times: TimeOfDay[];
+  /** The scenes, as "E3S2" (episode 3, scene 2). */
+  scenes: string[];
+  /** The first scene's opening action and visual direction, cut short; absent once the snippet budget is spent. */
+  snippet?: string;
+};
+
+/** One line of <existing_locations>. */
+export type ExistingLocationEntry = {
+  number: number;
+  name: string;
+  /** An excerpt of its description (existingDescriptionChars); empty when it has none, or once the budget is spent. */
+  description: string;
+  /** Script location texts already mapped to it. */
+  aliases: string[];
+};
+
+/** Everything an extraction's prompt carries, by block. */
+export type LocationDigest = {
+  /** <story>: the bible's overview and world. */
+  story: { overview: StoryBible["overview"]; world: StoryBible["world"] };
+  /** <scene_groups>: every group of unmapped scenes. */
+  groups: SceneGroupEntry[];
+  /** <existing_locations>: the saved locations (empty: none yet). */
+  existing: ExistingLocationEntry[];
+};
+
+/** The text of each block, unfenced: the story as indented JSON, each list one compact JSON object per line. */
+export function locationDigestBodies(digest: LocationDigest): { story: string; sceneGroups: string; existingLocations: string } {
+  return {
+    story: JSON.stringify(digest.story, null, 1),
+    sceneGroups: digest.groups.map((entry) => JSON.stringify(entry)).join("\n"),
+    existingLocations: digest.existing.map((entry) => JSON.stringify(entry)).join("\n"),
+  };
+}
+
+/** The blocks' text together (what the prompt's budget counts besides its task and tags). */
+function bodiesLength(digest: LocationDigest): number {
+  const bodies = locationDigestBodies(digest);
+  return bodies.story.length + bodies.sceneGroups.length + bodies.existingLocations.length;
+}
+
+/** The characters a string adds inside its JSON quotes: its length, escapes counted ('"' → '\"', U+0001 → '\u0001'). */
+function jsonChars(text: string): number {
+  return JSON.stringify(text).length - 2;
+}
+
+/**
+ * The unmapped scenes grouped by their location text once normalized, in
+ * script order (episode, then scene): groups are numbered 1…n by first
+ * appearance, each with its scenes in order. A scene given twice (same
+ * episode and scene number) counts once. At most groupsMax groups (every
+ * scene of a maximal story fits; any beyond would stay unmapped).
+ */
+export function groupScenesByLocation<S extends LocationDigestScene>(scenes: readonly S[]): LocationSceneGroup<S>[] {
+  const ordered = [...scenes].sort((a, b) => a.episodeNumber - b.episodeNumber || a.scene.number - b.scene.number);
+  const seen = new Set<string>();
+  const groups = new Map<string, LocationSceneGroup<S>>();
+  for (const entry of ordered) {
+    const ref = `${entry.episodeNumber}:${entry.scene.number}`;
+    if (seen.has(ref)) continue;
+    seen.add(ref);
+    const key = normalizeLocation(entry.scene.location);
+    const group = groups.get(key);
+    if (group) group.scenes.push(entry);
+    else if (groups.size < VISUAL_BIBLE_LOCATION_DIGEST.groupsMax) groups.set(key, { number: groups.size + 1, key, scenes: [entry] });
+  }
+  return [...groups.values()];
+}
+
+/** A scene's snippet: its first action line and its visual direction, on one line, cut to snippetMaxChars. */
+function sceneSnippet(scene: Scene): string {
+  const action = scene.lines.find((line) => line.kind === "action")?.text ?? "";
+  return clip(collapse(`${action} ${scene.visualDirection}`), VISUAL_BIBLE_LOCATION_DIGEST.snippetMaxChars);
+}
+
+/** A <scene_groups> line without its snippet: what is always sent. */
+function sceneGroupEntry(group: LocationSceneGroup<LocationDigestScene>): SceneGroupEntry {
+  const used = new Set(group.scenes.map((entry) => entry.scene.timeOfDay));
+  return {
+    number: group.number,
+    spellings: [...new Set(group.scenes.map((entry) => collapse(entry.scene.location)))],
+    times: TIMES_OF_DAY.map((time) => time.value).filter((time) => used.has(time)),
+    scenes: group.scenes.map((scene) => `E${scene.episodeNumber}S${scene.scene.number}`),
+  };
+}
+
+/** The saved locations in a stable order (normalized name, then id) — whatever order they were read in — at most perStory. */
+function orderedExisting(existing: readonly ExistingLocationInput[]): ExistingLocationInput[] {
+  const keyed = existing.map((location) => ({ location, key: normalizeLocation(location.name) }));
+  keyed.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.location.id < b.location.id ? -1 : a.location.id > b.location.id ? 1 : 0));
+  return keyed.slice(0, VISUAL_BIBLE_LOCATION_LIMITS.perStory).map(({ location }) => location);
+}
+
+/** A saved location's alias candidates: distinct once normalized, never its own name, in a stable order, at most existingAliasesMax. */
+function aliasCandidates(location: ExistingLocationInput): string[] {
+  const own = normalizeLocation(location.name);
+  const byKey = new Map<string, string>();
+  for (const alias of location.aliases) {
+    const key = normalizeLocation(alias);
+    if (key === "" || key === own) continue;
+    const spelling = collapse(alias);
+    const kept = byKey.get(key);
+    // The same spelling whatever the read's order: the smallest of the place's spellings.
+    if (kept === undefined || spelling < kept) byKey.set(key, spelling);
+  }
+  return [...byKey.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .slice(0, VISUAL_BIBLE_LOCATION_DIGEST.existingAliasesMax)
+    .map(([, spelling]) => spelling);
+}
+
+/**
+ * The digest of an extraction. `groups` and `existing` are the numbering the
+ * answer is keyed by (planLocationExtraction): they never depend on
+ * `maxChars` (the prompt passes what promptMaxChars leaves after its task and
+ * tags; the default is promptMaxChars), which only decides what is added to
+ * what is always sent (the story, every group's spellings, times and scenes,
+ * every saved location's number and name), in this order, while the blocks'
+ * text stays within it:
+ * 1. the groups' snippets, in group order, while their JSON also stays within
+ *    snippetCharsTotal;
+ * 2. the saved locations' description excerpts, in number order;
+ * 3. their aliases, one round at a time (every location's first alias, then
+ *    every location's second…).
+ * The first item that doesn't fit ends the filling: nothing after it is
+ * added, not even a shorter item that might still fit, so the extras are cut
+ * from the last up and the cut stays predictable (the aliases first, then
+ * the description excerpts, then the snippets). Only the snippets' own total
+ * ends just their step. Only what is always sent can exceed `maxChars`: a
+ * maximal story's is about 57k characters of CJK text, so only text made
+ * mostly of characters JSON escapes ('"', '\', control characters) could
+ * push it over.
+ */
+export function buildLocationDigest<S extends LocationDigestScene>(input: {
+  bible: StoryBible;
+  scenes: readonly S[];
+  existing: readonly ExistingLocationInput[];
+  maxChars?: number;
+}): { groups: LocationSceneGroup<S>[]; existing: NumberedLocation[]; digest: LocationDigest } {
+  const groups = groupScenesByLocation(input.scenes);
+  const saved = orderedExisting(input.existing);
+  const digest: LocationDigest = {
+    story: { overview: input.bible.overview, world: input.bible.world },
+    groups: groups.map(sceneGroupEntry),
+    existing: saved.map((location, index) => ({
+      number: index + 1,
+      name: clip(collapse(location.name), VISUAL_BIBLE_LOCATION_LIMITS.nameMax),
+      description: "",
+      aliases: [],
+    })),
+  };
+
+  const maxChars = input.maxChars ?? VISUAL_BIBLE_LOCATION_DIGEST.promptMaxChars;
+  let total = bodiesLength(digest);
+  /** Each list line's length: its JSON's. */
+  const lengths = new Map<object, number>([...digest.groups, ...digest.existing].map((entry) => [entry, JSON.stringify(entry).length]));
+  /** Whether the blocks still fit with `entry`'s line replaced by `next` (counted when it does; the caller then updates the entry). */
+  const fits = <T extends object>(entry: T, next: T) => {
+    const before = lengths.get(entry)!;
+    const after = JSON.stringify(next).length;
+    if (total - before + after > maxChars) return false;
+    total += after - before;
+    lengths.set(entry, after);
+    return true;
+  };
+
+  /** Set once an item didn't fit: nothing more is added. */
+  let spent = false;
+
+  // 1. Snippets: within their own total too (counted on their JSON, escapes included).
+  let snippetChars = 0;
+  for (const [index, entry] of digest.groups.entries()) {
+    const snippet = sceneSnippet(groups[index].scenes[0].scene);
+    if (snippet === "") continue;
+    const chars = jsonChars(snippet);
+    if (snippetChars + chars > VISUAL_BIBLE_LOCATION_DIGEST.snippetCharsTotal) break;
+    if (!fits(entry, { ...entry, snippet })) {
+      spent = true;
+      break;
+    }
+    snippetChars += chars;
+    entry.snippet = snippet;
+  }
+
+  // 2. The saved locations' description excerpts.
+  for (const [index, entry] of digest.existing.entries()) {
+    if (spent) break;
+    const description = clip(collapse(saved[index].description), VISUAL_BIBLE_LOCATION_DIGEST.existingDescriptionChars);
+    if (description === "") continue;
+    if (fits(entry, { ...entry, description })) entry.description = description;
+    else spent = true;
+  }
+
+  // 3. Their aliases, one round at a time; a location's aliases stay a prefix of its candidates.
+  const candidates = saved.map(aliasCandidates);
+  for (let round = 0; round < VISUAL_BIBLE_LOCATION_DIGEST.existingAliasesMax && !spent; round++) {
+    for (const [index, entry] of digest.existing.entries()) {
+      const alias = candidates[index][round];
+      if (alias === undefined) continue;
+      if (!fits(entry, { ...entry, aliases: [...entry.aliases, alias] })) {
+        spent = true;
+        break;
+      }
+      entry.aliases.push(alias);
+    }
+  }
+
+  return {
+    groups,
+    existing: saved.map((location, index) => ({ number: index + 1, id: location.id, name: location.name })),
+    digest,
   };
 }

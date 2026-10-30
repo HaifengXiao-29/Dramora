@@ -111,8 +111,31 @@ marks them `// PO-REVIEW` (lib/i18n/messages/zh-CN/app/media.ts, `looks`).
 | default wardrobe | 默认服装 | proposed | The profile field stays 服装. |
 | consistent traits | 固定特征 | proposed | Already the profile field's label (Phase 2). |
 
-Later phases add location terms (场景 for a location, 地点 for the script's
-location field, 场 / 场次 for a scene — plan decision 13).
+Phase 2 (locations on the story page; lib/i18n/messages/zh-CN/app/media.ts,
+`locations`, marked `// PO-REVIEW`):
+
+| English | 简体中文 | Status | Notes |
+|---|---|---|---|
+| location (a place the story's scenes happen in) | 场景 | PO | The section is 角色与场景 (Characters & locations); its subsections 角色 / 场景. |
+| the script's location field | 地点 | PO | What a scene's heading says (e.g. 第 2 场 · 苏家宴会厅 · 夜): the script's own text, never translated. |
+| scene | 场 / 场次 | PO | Unchanged: "Episode 2 · Scene 3" → 第 2 集 · 第 3 场. |
+| extract locations (with AI) | 提取场景 | proposed | Again: 重新提取. |
+| map (a scene to a location) | 对应 | proposed | "N scenes not mapped yet" → N 场还没有对应场景; the list "Not mapped yet" → 尚未对应. |
+| based on an earlier script (outdated mapping) | 基于旧版剧本 | proposed | The card's list: 来自旧版剧本. |
+| kept from the earlier script (carried) | 沿用旧版剧本 | proposed | |
+| merge (locations) | 合并 | proposed | "Merge into…" → 合并到…. |
+| move (a scene) | 移到 | proposed | "Move to…" → 移到…. |
+| No location | 不指定场景 | proposed | |
+| day / night notes | 日景说明 / 夜景说明 | proposed | |
+
+**场景 / 场次 rule.** 场景 means a location only; a script's scene is 场 /
+场次. The two strings that used 场景 for "scene" now say 场次 (the analyzer's
+场次密度 and the public tool page's 场次和信息密度, `// PO-REVIEW`); the
+keyframe hint 关键帧只呈现场景 ("the keyframe shows the scene only") stays — it
+reads as "only the setting". `tests/i18n-terms.test.ts` enforces it: a
+Chinese message whose English says "scene" but not "location", "setting" or
+"place" must not contain 场景, except the messages on its allow-list (each
+with its reason).
 
 Writing rules the app adds:
 

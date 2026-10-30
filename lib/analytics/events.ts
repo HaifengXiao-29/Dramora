@@ -51,8 +51,8 @@ const visualBibleFailureReason = z.enum(codes<VisualBibleErrorCode>(VISUAL_BIBLE
 const storyOperation = z.enum(STORY_OPERATIONS as [StoryOperation, ...StoryOperation[]]);
 const episodeOperation = z.enum(EPISODE_OPERATIONS as [EpisodeOperation, ...EpisodeOperation[]]);
 const mediaJobKind = z.enum(MEDIA_JOB_KINDS);
-/** The visual bible's run kinds (review item R-15): a whole-cast looks draft, one character's redraft. */
-export const VISUAL_BIBLE_OPERATIONS = ["cast_looks", "character_look"] as const satisfies readonly VisualBibleRunKind[];
+/** The visual bible's run kinds (review item R-15): a whole-cast looks draft, one character's redraft, a location extraction. */
+export const VISUAL_BIBLE_OPERATIONS = ["cast_looks", "character_look", "locations"] as const satisfies readonly VisualBibleRunKind[];
 const visualBibleOperation = z.enum(VISUAL_BIBLE_OPERATIONS);
 const sourceKind = z.enum(SOURCE_KINDS.map((kind) => kind.value) as [string, ...string[]]);
 const paidPlan = z.enum(PAID_PLAN_IDS);
@@ -63,7 +63,8 @@ export const CREDIT_FEATURES = ["analyzer", "story", "episode", "media", "visual
 /**
  * The operation a credit deduction paid for (derived from the credit metadata).
  * Media jobs: "image" (a character reference or a keyframe) and "video" (a clip).
- * The visual bible: "cast_looks" (every character's look) and "character_look" (one redrafted).
+ * The visual bible: "cast_looks" (every character's look), "character_look" (one redrafted)
+ * and "locations" (the story's locations extracted).
  */
 export const CREDIT_OPERATIONS = [
   "analyze_drama",
@@ -142,13 +143,14 @@ export const ANALYTICS_EVENTS = {
   },
   visual_bible_generated: {
     scope: "user",
-    description: "A visual bible draft completed: looks drafted for the whole cast, or one character's look redrafted.",
+    description:
+      "A visual bible draft completed: looks drafted for the whole cast, one character's look redrafted, or the story's locations extracted.",
     properties: z.strictObject({ operation: visualBibleOperation }),
   },
   visual_bible_generation_failed: {
     scope: "user",
     description:
-      "A visual bible draft failed (nothing stays charged), including one that drafted no look at all (REFUSED). Refusals that started nothing (no media access, media unavailable, limits, stale page, missing story, bible or character, a run in progress) aren't recorded; insufficient credits is.",
+      "A visual bible draft failed (nothing stays charged), including one that drafted no look at all (REFUSED). Refusals that started nothing (no media access, media unavailable, limits, stale page, missing story, bible, character or scripts, a character the story makes a minor, nothing to extract, the location limit, a run in progress) aren't recorded; insufficient credits is.",
     properties: z.strictObject({ operation: visualBibleOperation, reason: visualBibleFailureReason }),
   },
   media_job_started: {

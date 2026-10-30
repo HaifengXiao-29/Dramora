@@ -50,7 +50,8 @@ insert into public.episode_versions
   (id, episode_id, user_id, request_id, kind, credits_charged, provider, model, prompt_version, schema_version)
 values ('a7000000-0000-4000-8000-0000000e5a01', 'a7000000-0000-4000-8000-0000000e0a01',
         'a7a7a7a7-0000-4000-8000-000000000001', gen_random_uuid(), 'episode', 0, 'fake', 'm', 'v1', 'v1');
-update public.episode_versions set status = 'completed', content = '{"title": "e1", "scenes": [{"number": 1}]}',
+update public.episode_versions
+   set status = 'completed', content = '{"title": "e1", "scenes": [{"number": 1, "location": "Lighthouse", "timeOfDay": "night"}]}',
        script_text = 'EPISODE 1'
  where id = 'a7000000-0000-4000-8000-0000000e5a01';
 -- Media (20261010134700_media.sql): a character, a shot of scene 1 of that
@@ -86,6 +87,17 @@ values ('a7000000-0000-4000-8000-0000000b1b01', 'a7a7a7a7-0000-4000-8000-0000000
         10, 'fake', 'm', 'v1', 'v1');
 update public.visual_bible_runs set status = 'completed', result = '{"characters": [], "skipped": []}'
  where id = 'a7000000-0000-4000-8000-0000000b1b01';
+-- A location (20261018220708_media_locations.sql) and scene 1 of the
+-- completed script version mapped to it by hand.
+insert into public.media_locations (id, user_id, story_id, name, description)
+values ('a7000000-0000-4000-8000-0000000c1c01', 'a7a7a7a7-0000-4000-8000-000000000001',
+        'a7000000-0000-4000-8000-0000000005a1', 'Lighthouse', 'A white tower on a rock.');
+insert into public.media_location_scenes
+  (user_id, story_id, episode_id, episode_version_id, scene_number, source_location, source_time_of_day, location_id,
+   assigned_by)
+values ('a7a7a7a7-0000-4000-8000-000000000001', 'a7000000-0000-4000-8000-0000000005a1',
+        'a7000000-0000-4000-8000-0000000e0a01', 'a7000000-0000-4000-8000-0000000e5a01', 1, 'Lighthouse', 'night',
+        'a7000000-0000-4000-8000-0000000c1c01', 'user');
 reset role;
 
 -- Ann's row count per user table, as the superuser sees them.
@@ -102,7 +114,7 @@ begin
     'profiles', 'projects', 'credit_balances', 'credit_transactions', 'subscriptions',
     'drama_analyses', 'stories', 'story_versions', 'episodes', 'episode_versions',
     'media_characters', 'media_shots', 'media_shot_characters', 'media_jobs', 'media_assets',
-    'visual_bible_runs'
+    'visual_bible_runs', 'media_locations', 'media_location_scenes'
   ] loop
     execute format('select count(*) from public.%I where %I = $1', t,
                    case when t = 'profiles' then 'id' else 'user_id' end)
@@ -125,7 +137,7 @@ begin
   assert (select current_version_id from public.episodes where id = 'a7000000-0000-4000-8000-0000000e0a01')
          = 'a7000000-0000-4000-8000-0000000e5a01', 'fixture: the completed episode version is current';
   perform set_config('test.counts', counts::text, true);
-  raise notice 'PASS fixtures: Ann has a row in each of the 16 user tables';
+  raise notice 'PASS fixtures: Ann has a row in each of the 18 user tables';
 end $$;
 
 -- The guard is a RESTRICTIVE policy for all commands on each of those tables.
@@ -133,9 +145,9 @@ do $$
 begin
   assert (select count(*) from pg_policies
            where schemaname = 'public' and policyname = 'Anonymous sessions have no access'
-             and permissive = 'RESTRICTIVE' and cmd = 'ALL' and roles = '{authenticated}') = 16,
+             and permissive = 'RESTRICTIVE' and cmd = 'ALL' and roles = '{authenticated}') = 18,
     'one restrictive FOR ALL guard per user table';
-  raise notice 'PASS the anonymous guard is a restrictive FOR ALL policy on all 16 user tables';
+  raise notice 'PASS the anonymous guard is a restrictive FOR ALL policy on all 18 user tables';
 end $$;
 
 

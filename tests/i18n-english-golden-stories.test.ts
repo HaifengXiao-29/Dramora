@@ -13,8 +13,9 @@ import { formatDateTime } from "@/lib/format";
 import { t } from "@/lib/i18n/format";
 import { getAppI18n } from "@/lib/i18n/messages";
 import { describeStoryFailure } from "@/lib/stories/errors";
-import { describeLookFailure } from "@/lib/visual-bible/errors";
-import type { FailedLookRun, LookDraft, StoryLookDrafts } from "@/lib/visual-bible/types";
+import { describeLocationFailure, describeLookFailure } from "@/lib/visual-bible/errors";
+import { groupLocationScenes, summarizeLocationScenes } from "@/lib/visual-bible/locations";
+import type { FailedLookRun, LocationScene, LookDraft, StoryLocation, StoryLocations, StoryLookDrafts } from "@/lib/visual-bible/types";
 import { sampleCharacter, sampleEpisodeOutline, sampleStoryBible } from "@/tests/support/fake-ai";
 
 import { GOLDEN_NOW, englishLeaks, golden, json, renderHtml, visibleText } from "./support/i18n-golden";
@@ -186,10 +187,37 @@ const looks = vi.hoisted(() => {
     redraftCharacterLookAction: vi.fn(),
   };
 });
-vi.mock("@/lib/db/visual-bible", () => ({ getStoryLookDrafts: looks.getStoryLookDrafts }));
+// R-15 phase 2: the story's locations, read with the references (none unless a case says otherwise; reset below).
+const places = vi.hoisted(() => {
+  const none = () => ({
+    locations: [],
+    noLocation: [],
+    notMapped: [],
+    summary: { scenes: 0, mapped: 0, carried: 0, noLocation: 0, outdated: 0, notMapped: 0, unmapped: 0 },
+    processing: null,
+    lastFailure: null,
+  });
+  return {
+    none,
+    getStoryLocations: vi.fn(async (): Promise<unknown> => none()),
+    extractLocationsAction: vi.fn(),
+    createLocationAction: vi.fn(),
+    updateLocationAction: vi.fn(),
+    moveSceneAction: vi.fn(),
+    mergeLocationsAction: vi.fn(),
+    removeLocationAction: vi.fn(),
+  };
+});
+vi.mock("@/lib/db/visual-bible", () => ({ getStoryLookDrafts: looks.getStoryLookDrafts, getStoryLocations: places.getStoryLocations }));
 vi.mock("@/lib/visual-bible/actions", () => ({
   draftCastLooksAction: looks.draftCastLooksAction,
   redraftCharacterLookAction: looks.redraftCharacterLookAction,
+  extractLocationsAction: places.extractLocationsAction,
+  createLocationAction: places.createLocationAction,
+  updateLocationAction: places.updateLocationAction,
+  moveSceneAction: places.moveSceneAction,
+  mergeLocationsAction: places.mergeLocationsAction,
+  removeLocationAction: places.removeLocationAction,
 }));
 vi.mock("@/lib/db/stories", () => ({
   readStory: mocks.readStory,
@@ -1397,6 +1425,158 @@ const LOOK_FIXTURE_TEXT = [
   ...["TIMEOUT", "REFUSED"].map((code) => describeLookFailure(code)),
 ];
 
+// ------------------------------------------------------------------ R-15 phase 2: the story's locations (new keys)
+
+const LOC_RUN = "00000000-0000-4000-8000-0000000008b1";
+const LAMP_ROOM = "00000000-0000-4000-8000-0000000008a1";
+const HARBOR_OFFICE = "00000000-0000-4000-8000-0000000008a2";
+const KITCHEN = "00000000-0000-4000-8000-0000000008a3";
+const EP1 = { episodeId: "00000000-0000-4000-8000-000000000101", episodeNumber: 1, episodeVersionId: "00000000-0000-4000-8000-000000000801" };
+const EP2 = { episodeId: "00000000-0000-4000-8000-000000000102", episodeNumber: 2, episodeVersionId: "00000000-0000-4000-8000-000000000802" };
+
+function storyLocation(id: string, name: string, extra: Partial<StoryLocation> = {}): StoryLocation {
+  return {
+    id,
+    name,
+    description: "",
+    dayNotes: "",
+    nightNotes: "",
+    origin: "extracted",
+    revision: 1,
+    createdAt: "2026-10-12T09:00:00.000Z",
+    updatedAt: "2026-10-12T09:00:00.000Z",
+    ...extra,
+  };
+}
+
+const LOCATIONS_FIXTURE = {
+  lampRoom: storyLocation(LAMP_ROOM, "Lighthouse lamp room", {
+    description: "A round iron room at the top of a 1920s lighthouse: brass lamp housing, salt-streaked glass, a narrow catwalk outside.",
+    dayNotes: "Flat grey sea light through the glass.",
+    nightNotes: "The lamp sweeps the room every few seconds.",
+    revision: 3,
+  }),
+  harborOffice: storyLocation(HARBOR_OFFICE, "Harbor office", { origin: "user" }),
+  kitchen: storyLocation(KITCHEN, "Quinn family kitchen", { description: "A narrow cottage kitchen with a cast-iron stove." }),
+};
+
+function locationScene(
+  episode: typeof EP1,
+  sceneNumber: number,
+  location: string,
+  timeOfDay: string,
+  status: LocationScene["status"],
+  locationId: string | null = null,
+  earlier: LocationScene["earlier"] = null,
+): LocationScene {
+  return { ...episode, sceneNumber, location, timeOfDay, status, locationId, earlier };
+}
+
+/** Every state a scene can be in: mapped, carried, "No location", based on an earlier script, not mapped. */
+const POPULATED_SCENES: LocationScene[] = [
+  locationScene(EP1, 1, "Lighthouse — lamp room", "day", "mapped", LAMP_ROOM),
+  locationScene(EP1, 2, "Harbor office", "night", "carried", HARBOR_OFFICE),
+  locationScene(EP1, 3, "Quinn kitchen", "dawn", "no_location"),
+  locationScene(EP2, 1, "Lamp room, lighthouse top", "night", "outdated", LAMP_ROOM, {
+    episodeVersionId: "00000000-0000-4000-8000-000000000892",
+    location: "Lighthouse — lamp room",
+    timeOfDay: "night",
+  }),
+  locationScene(EP2, 2, "Fish market", "day", "not_mapped"),
+];
+
+function storyLocations(locations: StoryLocation[], scenes: LocationScene[], extra: Partial<StoryLocations> = {}): StoryLocations {
+  return { ...groupLocationScenes(locations, scenes), summary: summarizeLocationScenes(scenes), processing: null, lastFailure: null, ...extra };
+}
+
+const populatedLocations = (extra: Partial<StoryLocations> = {}) =>
+  storyLocations([LOCATIONS_FIXTURE.lampRoom, LOCATIONS_FIXTURE.harborOffice, LOCATIONS_FIXTURE.kitchen], POPULATED_SCENES, extra);
+
+/** Before the first extraction: three scenes, no location yet. */
+const firstRunLocations = () =>
+  storyLocations(
+    [],
+    [
+      locationScene(EP1, 1, "Lighthouse — lamp room", "day", "not_mapped"),
+      locationScene(EP1, 2, "Harbor office", "night", "not_mapped"),
+      locationScene(EP2, 1, "Lamp room, lighthouse top", "night", "not_mapped"),
+    ],
+  );
+
+function locationFailure(extra: Partial<FailedLookRun> = {}): FailedLookRun {
+  return {
+    runId: "00000000-0000-4000-8000-0000000008f1",
+    kind: "locations",
+    targetNameKey: null,
+    errorCode: "INVALID_OUTPUT",
+    creditsCharged: 10,
+    refunded: false,
+    at: "2026-10-12T10:00:00.000Z",
+    ...extra,
+  };
+}
+
+/** The story page with media available and these locations (the cases' English data is in LOCATION_FIXTURE_TEXT). */
+function locationsPage(data: StoryLocations | null, setup: () => void = () => seed()) {
+  mocks.getAvailability.mockResolvedValue(MEDIA_GEMINI);
+  setup();
+  places.getStoryLocations.mockImplementation(async () => data);
+  return renderStoryPage();
+}
+
+const LOCATION_PAGE_CASES: Case[] = [
+  ["story-page-media-locations-first-run.html", () => locationsPage(firstRunLocations())],
+  ["story-page-media-locations-populated.html", () => locationsPage(populatedLocations())],
+  [
+    "story-page-media-locations-all-mapped.html",
+    () =>
+      locationsPage(
+        storyLocations(
+          [LOCATIONS_FIXTURE.lampRoom],
+          [locationScene(EP1, 1, "Lighthouse — lamp room", "day", "mapped", LAMP_ROOM), locationScene(EP1, 2, "Lighthouse — lamp room", "night", "carried", LAMP_ROOM)],
+        ),
+      ),
+  ],
+  [
+    // Started in another tab (or before a reload): the subsection polls, and the cast's drafts wait too.
+    "story-page-media-locations-processing.html",
+    () => locationsPage(populatedLocations({ processing: { runId: LOC_RUN, kind: "locations", startedAt: "2026-10-13T11:59:00.000Z" } })),
+  ],
+  [
+    // The cast's looks are being drafted: the extraction waits (one visual-bible run per story).
+    "story-page-media-locations-looks-processing.html",
+    () => {
+      const processing = { runId: LOOK_RUN, kind: "cast_looks" as const, startedAt: "2026-10-13T11:59:00.000Z" };
+      looks.getStoryLookDrafts.mockImplementation(async () => lookDrafts({ processing: { ...processing, targetNameKey: null } }));
+      return locationsPage(storyLocations([], firstRunLocations().notMapped, { processing }));
+    },
+  ],
+  ["story-page-media-locations-failed.html", () => locationsPage(populatedLocations({ lastFailure: locationFailure() }))],
+  [
+    "story-page-media-locations-low-balance.html",
+    () => {
+      mocks.getCreditSummary.mockResolvedValue({ status: "ready", balance: 5, lifetimeCredits: 100 });
+      mocks.getCreditTopUpPath.mockResolvedValue({ kind: "unavailable" });
+      return locationsPage(firstRunLocations());
+    },
+  ],
+  [
+    "story-page-media-locations-ai-unavailable.html",
+    () => {
+      mocks.isAIConfigured.mockReturnValue(false);
+      return locationsPage(firstRunLocations());
+    },
+  ],
+  ["story-page-media-locations-unreadable.html", () => locationsPage(null)],
+];
+
+/** The locations cases' own English: data (locations, the scripts' places) and the server's failure line (phase 3). */
+const LOCATION_FIXTURE_TEXT = [
+  ...strings(LOCATIONS_FIXTURE),
+  ...strings(POPULATED_SCENES.map((scene) => [scene.location, scene.earlier?.location ?? ""])),
+  describeLocationFailure("INVALID_OUTPUT"),
+];
+
 const STORY_STATES: [string, StoryState][] = [
   ["draft", { kind: "draft" }],
   ["generating", { kind: "generating" }],
@@ -2101,6 +2281,12 @@ beforeEach(() => {
   looks.getStoryLookDrafts.mockImplementation(async () => looks.none());
 });
 
+// R-15 phase 2: no locations unless a case says otherwise.
+beforeEach(() => {
+  places.getStoryLocations.mockReset();
+  places.getStoryLocations.mockImplementation(async () => places.none());
+});
+
 /** Every queued hook answer was used: the render reached the state its golden names. */
 function expectQueuesUsed() {
   expect(mocks.stateOverrides, "unused useState overrides").toEqual([]);
@@ -2164,6 +2350,43 @@ describe("the cast's drafted looks on the story page (R-15; new renders)", () =>
     });
     await renderStoryPage({ version: V1 });
     expect(looks.getStoryLookDrafts).not.toHaveBeenCalled();
+  });
+});
+
+describe("the story's locations on the story page (R-15 phase 2; new renders)", () => {
+  it.each(LOCATION_PAGE_CASES)("page %s", async (name, build) => {
+    golden(AREA, name, html(await build()));
+    expectQueuesUsed();
+  });
+
+  it("reads them with the references only: the current version's outline, media available", async () => {
+    seed({ contents: { [V1]: withOutline(3) } });
+    await locationsPage(populatedLocations(), () => seed({ contents: { [V1]: withOutline(3) } }));
+    expect(places.getStoryLocations).toHaveBeenCalledWith(STORY_ID, [1, 2, 3]);
+
+    places.getStoryLocations.mockClear();
+    mocks.getAvailability.mockResolvedValue({ available: false, reason: "no_access" });
+    seed();
+    const unavailable = visibleText(html(await renderStoryPage()));
+    expect(places.getStoryLocations).not.toHaveBeenCalled();
+    expect(unavailable).not.toContain(EN.m.media.locations.title);
+    expect(unavailable).not.toContain(EN.m.media.references.sectionTitle);
+
+    mocks.getAvailability.mockResolvedValue(MEDIA_GEMINI);
+    seed({
+      detail: story({ currentVersionId: V2 }),
+      versions: [version(V2, { versionNumber: 2, baseVersionId: V1 }), version(V1)],
+      contents: { [V1]: withOutline(), [V2]: withOutline() },
+    });
+    await renderStoryPage({ version: V1 });
+    expect(places.getStoryLocations).not.toHaveBeenCalled();
+  });
+
+  it("covers every case once (unique golden names, none shared with the cases above)", () => {
+    const names = LOCATION_PAGE_CASES.map(([name]) => name);
+    const earlier = new Set([...PAGE_CASES, ...LOOK_PAGE_CASES, ...COMPONENT_CASES].map(([name]) => name));
+    expect(new Set(names).size).toBe(names.length);
+    expect(names.filter((name) => earlier.has(name))).toEqual([]);
   });
 });
 
@@ -2357,6 +2580,19 @@ describe("zh-CN", () => {
     expect(englishLeaks(attributes, [...FIXTURE_TEXT, ...LOOK_FIXTURE_TEXT]), "English app copy in accessible names").toEqual([]);
     // The section's AI row speaks Chinese (unless the drafts couldn't be read: then its notice does).
     expect(text).toContain(name.endsWith("unreadable.html") ? ZH.m.media.looks.unreadable : ZH.m.media.looks.intro);
+    expectQueuesUsed();
+  });
+
+  it.each(LOCATION_PAGE_CASES)("page %s (R-15 locations)", async (name, build) => {
+    const markup = zhHtml(await build());
+    const text = visibleText(markup);
+    const fixtures = [...FIXTURE_TEXT, ...LOCATION_FIXTURE_TEXT];
+    expect(englishLeaks(text, fixtures), "English app copy in the Chinese render").toEqual([]);
+    const attributes = [...markup.matchAll(/ (?:aria-label|alt|title|placeholder)="([^"]*)"/g)].map((match) => visibleText(match[1])).join(" \n ");
+    expect(englishLeaks(attributes, fixtures), "English app copy in accessible names").toEqual([]);
+    // The section's heading and the Locations subsection speak Chinese (unless the locations couldn't be read: then its notice does).
+    expect(text).toContain(ZH.m.media.references.sectionTitle);
+    expect(text).toContain(name.endsWith("unreadable.html") ? ZH.m.media.locations.unreadable : ZH.m.media.locations.description);
     expectQueuesUsed();
   });
 

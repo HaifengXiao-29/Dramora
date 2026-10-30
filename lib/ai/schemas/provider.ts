@@ -9,7 +9,7 @@ import {
   episodeRegenerationSchema,
   storyBibleSchema,
 } from "@/lib/ai/schemas/story";
-import { castLooksSchema } from "@/lib/ai/schemas/visual-bible";
+import { castLooksSchema, locationExtractionSchema } from "@/lib/ai/schemas/visual-bible";
 
 /**
  * The output schema each paid AI operation sends the provider (the adapter
@@ -21,7 +21,8 @@ import { castLooksSchema } from "@/lib/ai/schemas/visual-bible";
  * Every entry is checked against the real API with a max_tokens: 1 compile
  * check on each of SUPPORTED_MODELS (lib/ai/config.ts) before
  * tests/ai-provider-schemas.test.ts pins the JSON it sends (the first eight
- * on 2026-10-11, the visual bible's looks operations, R-15, on 2026-10-13):
+ * on 2026-10-11, the visual bible's looks operations, R-15, on 2026-10-13,
+ * its location extraction, R-15 phase 2, on 2026-10-18):
  * changing any of them (or the zod or SDK version that renders them), or
  * adding a model, means checking them again before updating the pin.
  */
@@ -38,4 +39,6 @@ export const PROVIDER_SCHEMAS = {
   // The visual bible's looks (R-15): one answer contract, keyed by the character's number in <cast>.
   draftCastLooks: castLooksSchema,
   redraftCharacterLook: castLooksSchema,
+  // The visual bible's locations (R-15 phase 2, 2026-10-18): groups and saved locations by number, all fields required, no union.
+  extractLocations: locationExtractionSchema,
 } as const satisfies Record<AIOperationName, z.ZodType>;

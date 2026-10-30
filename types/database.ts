@@ -287,6 +287,74 @@ isOneToOne: false
       referencedColumns: ["id","user_id"]
     }
                   ]
+                },"media_location_scenes": {
+                  Row: {
+                    "assigned_by": string,"created_at": string,"episode_id": string,"episode_version_id": string,"location_id": string | null,"run_id": string | null,"scene_number": number,"source_location": string,"source_time_of_day": string,"story_id": string,"updated_at": string,"user_id": string
+                  }
+                  Insert: {
+                    "assigned_by": string,"created_at"?: string,"episode_id": string,"episode_version_id": string,"location_id"?: string | null,"run_id"?: string | null,"scene_number": number,"source_location": string,"source_time_of_day": string,"story_id": string,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "assigned_by"?: string,"created_at"?: string,"episode_id"?: string,"episode_version_id"?: string,"location_id"?: string | null,"run_id"?: string | null,"scene_number"?: number,"source_location"?: string,"source_time_of_day"?: string,"story_id"?: string,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "media_location_scenes_episode_owner_fk"
+      columns: ["episode_id","user_id"]
+isOneToOne: false
+      referencedRelation: "episodes"
+      referencedColumns: ["id","user_id"]
+    },{
+      foreignKeyName: "media_location_scenes_location_fk"
+      columns: ["location_id","story_id"]
+isOneToOne: false
+      referencedRelation: "media_locations"
+      referencedColumns: ["id","story_id"]
+    },{
+      foreignKeyName: "media_location_scenes_run_id_fkey"
+      columns: ["run_id"]
+isOneToOne: false
+      referencedRelation: "visual_bible_runs"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "media_location_scenes_story_owner_fk"
+      columns: ["story_id","user_id"]
+isOneToOne: false
+      referencedRelation: "stories"
+      referencedColumns: ["id","user_id"]
+    },{
+      foreignKeyName: "media_location_scenes_version_fk"
+      columns: ["episode_version_id","episode_id"]
+isOneToOne: false
+      referencedRelation: "episode_versions"
+      referencedColumns: ["id","episode_id"]
+    }
+                  ]
+                },"media_locations": {
+                  Row: {
+                    "created_at": string,"day_notes": string,"description": string,"extracted_by_run_id": string | null,"id": string,"name": string,"name_key": string,"night_notes": string,"origin": string,"revision": number,"story_id": string,"updated_at": string,"user_id": string
+                  }
+                  Insert: {
+                    "created_at"?: string,"day_notes"?: string,"description"?: string,"extracted_by_run_id"?: string | null,"id"?: string,"name": string,"name_key"?: string,"night_notes"?: string,"origin"?: string,"revision"?: number,"story_id": string,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "created_at"?: string,"day_notes"?: string,"description"?: string,"extracted_by_run_id"?: string | null,"id"?: string,"name"?: string,"name_key"?: string,"night_notes"?: string,"origin"?: string,"revision"?: number,"story_id"?: string,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "media_locations_extracted_by_run_id_fkey"
+      columns: ["extracted_by_run_id"]
+isOneToOne: false
+      referencedRelation: "visual_bible_runs"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "media_locations_story_owner_fk"
+      columns: ["story_id","user_id"]
+isOneToOne: false
+      referencedRelation: "stories"
+      referencedColumns: ["id","user_id"]
+    }
+                  ]
                 },"media_shot_characters": {
                   Row: {
                     "character_id": string,"shot_id": string,"user_id": string
@@ -643,6 +711,9 @@ isOneToOne: false
               "amount": number,"applied": boolean,"balance_after": number,"transaction_id": string
             }[]
                            },
+"media_apply_location_extraction":
+{ Args: { "p_input_tokens": number,"p_latency_ms": number,"p_model": string,"p_new_locations": Json,"p_output_tokens": number,"p_run_id": string,"p_scenes": Json,"p_unplaced_scenes": number,"p_user_id": string }; Returns: Json
+                           },
 "media_claim_jobs":
 { Args: { "p_lease_seconds": number,"p_limit": number,"p_slots": Json,"p_worker": string }; Returns: {
               "actual_usd_micros": number | null,
@@ -686,6 +757,9 @@ isOneToOne: false
                            },
 "media_finalize_spend":
 { Args: { "p_actual_micros": number,"p_job_id": string,"p_release": boolean }; Returns: undefined
+                           },
+"media_merge_locations":
+{ Args: { "p_source_id": string,"p_source_revision": number,"p_target_id": string,"p_user_id": string }; Returns: Json
                            },
 "media_reserve_spend":
 { Args: { "p_estimate_micros": number,"p_global_day_cap": number,"p_global_month_cap": number,"p_job_id": string,"p_user_day_cap": number,"p_user_id": string,"p_user_month_cap": number }; Returns: boolean
