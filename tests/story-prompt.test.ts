@@ -377,6 +377,10 @@ describe("buildEpisodeOutlinePrompt", () => {
       `Task: write the episode outline for the story in <story>: exactly ${episodeCount} episodes, numbered 1 to ${episodeCount} in order, each about 120 seconds.`,
     );
     expect(fenced(prompt, "brief")).toContain(`Episodes: ${episodeCount}, about 120 seconds each`);
+    // Continuity (2026-10-29): every hook after the first picks up the previous cliffhanger.
+    expect(taskOf(prompt)).toContain(
+      "Every episode after the first opens by picking up the previous episode's cliffhanger: its hook answers or carries on that moment, and a time jump is bridged rather than skipped.",
+    );
   });
 
   it("fences the bible and, on regeneration, the current outline", () => {
@@ -461,7 +465,15 @@ describe("buildOutlineEpisodePrompt", () => {
 
   it.each([
     [1, ["rewrite episode 1 of the outline", "lead into episode 2's hook"], ["follow on from"]],
-    [3, ["rewrite episode 3 of the outline", "follow on from episode 2", "lead into episode 4's hook"], []],
+    [
+      3,
+      [
+        "rewrite episode 3 of the outline",
+        "follow on from episode 2 (its hook picks up episode 2's cliffhanger)",
+        "lead into episode 4's hook (its cliffhanger is what episode 4 opens on)",
+      ],
+      [],
+    ],
     [5, ["rewrite episode 5 of the outline", "follow on from episode 4"], ["lead into"]],
   ] as const)("frames episode %i by its neighbours", (number, includes, excludes) => {
     const prompt = buildOutlineEpisodePrompt({ brief: brief(), bible: sampleStoryBible(), outline, number, direction: null });

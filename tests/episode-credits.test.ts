@@ -41,7 +41,8 @@ describe("Episode Generator credit costs", () => {
 
 describe("Episode Generator AI operations", () => {
   it("have their own prompt versions; scripts and scenes answer in the package schema, dialogue in its own", () => {
-    expect(AI_OPERATIONS.generateEpisodeScript.promptVersion).toBe("episode-script-v2");
+    // v3: the script also reads how the previous episode's script ends; v4: and the names the story established (lib/episodes/continuity.ts).
+    expect(AI_OPERATIONS.generateEpisodeScript.promptVersion).toBe("episode-script-v4");
     expect(AI_OPERATIONS.regenerateEpisodeScene.promptVersion).toBe("episode-scene-v2");
     // A regenerated scene produces a full script in the same stored format.
     expect(AI_OPERATIONS.regenerateEpisodeScene.schemaVersion).toBe(AI_OPERATIONS.generateEpisodeScript.schemaVersion);

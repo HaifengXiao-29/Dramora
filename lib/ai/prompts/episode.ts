@@ -73,18 +73,51 @@ function storyContext(bible: StoryBible) {
   };
 }
 
-/** The episode's own outline entry in full, its neighbours as titles and summaries. */
-function outlineContext(outline: EpisodeOutline, number: number) {
+/**
+ * How the previous episode's script actually ends (lib/episodes/continuity.ts):
+ * the tail of the screenplay the user sees — their edited text when they
+ * edited it — and the characters it puts on screen. Data, fenced inside
+ * <outline>; null when that episode has no script yet.
+ */
+export type PreviousEpisodeEnding = {
+  number: number;
+  title: string;
+  /** The last part of its screenplay (its final scene and ending cliffhanger), bounded. */
+  writtenEnding: string;
+  /** Everyone who appears in its scenes, in order of first appearance. */
+  writtenCharacters: string[];
+};
+
+/** The episode's own outline entry in full, its neighbours as titles and summaries, and how the previous script ends. */
+function outlineContext(outline: EpisodeOutline, number: number, previousEnding: PreviousEpisodeEnding | null = null) {
   const summary = (n: number) => {
     const episode = outline.episodes.find((e) => e.number === n);
     return episode ? { number: episode.number, title: episode.title, summary: episode.summary, cliffhanger: episode.cliffhanger } : null;
   };
+  const previous = summary(number - 1);
+  const written =
+    previous && previousEnding?.number === number - 1
+      ? { writtenEnding: previousEnding.writtenEnding, writtenCharacters: previousEnding.writtenCharacters }
+      : null;
   return {
-    previousEpisode: summary(number - 1),
+    previousEpisode: previous ? { ...previous, ...written } : null,
     thisEpisode: outline.episodes.find((e) => e.number === number) ?? null,
     nextEpisode: summary(number + 1),
   };
 }
+
+/**
+ * The rule for names the story established beyond its cast (lib/episodes/continuity.ts
+ * storyNames, e.g. the father the outline names in episode 1): an episode that
+ * mentions such a person must use that name, not invent another.
+ */
+const NAMES_TASK = `"establishedNames" in <story> are the people the story has already named: whenever this episode mentions one of them, use that exact name — never invent a different one.`;
+
+/** The continuity rule when the previous episode's script is known (test round of 2026-10-29). */
+const CONTINUITY_TASK =
+  `"previousEpisode" in <outline> also shows how its script actually ends ("writtenEnding") and who appears in it ("writtenCharacters"). ` +
+  `Open by picking up from that final moment — answer or carry on its cliffhanger — as you deliver this episode's hook; if the outline jumps in time, bridge the gap with a line or an image. ` +
+  `Keep every name, object, injury, promise and fact it established consistent; never rename a character or a person it named.`;
 
 export function buildEpisodeScriptPrompt(input: {
   brief: StoryBrief;
@@ -93,9 +126,19 @@ export function buildEpisodeScriptPrompt(input: {
   number: number;
   /** The current script when rewriting the whole episode. */
   previous: EpisodeScript | null;
+  /** How episode number − 1's current script ends; null or left out when it has none. */
+  previousEnding?: PreviousEpisodeEnding | null;
+  /** People the story named beyond its cast (storyNames less the cast); left out or empty when none. */
+  establishedNames?: readonly string[];
   direction: string | null;
 }): string {
-  const base = `Task: write the script of episode ${input.number}, following "thisEpisode" in <outline>. It must open on that episode's hook, deliver its conflict and major events, and end on its cliffhanger, leading into "nextEpisode" when there is one. Number the scenes 1, 2, 3… in order.`;
+  const opening = `Task: write the script of episode ${input.number}, following "thisEpisode" in <outline>. It must open on that episode's hook, deliver its conflict and major events, and end on its cliffhanger, leading into "nextEpisode" when there is one. Number the scenes 1, 2, 3… in order.`;
+  const previousEnding = input.previousEnding ?? null;
+  const hasPrevious = input.number > 1 && previousEnding?.number === input.number - 1;
+  const names = [...new Set((input.establishedNames ?? []).map(line).filter(Boolean))];
+  const rules = [opening, hasPrevious ? CONTINUITY_TASK : null, names.length > 0 ? NAMES_TASK : null];
+  const base = rules.filter(Boolean).join("\n");
+  const story = names.length > 0 ? { ...storyContext(input.bible), establishedNames: names } : storyContext(input.bible);
   const revision = input.previous
     ? input.direction?.trim()
       ? "Rewrite the current script in <script> as <direction> asks; keep what the direction doesn't touch."
@@ -105,8 +148,8 @@ export function buildEpisodeScriptPrompt(input: {
   return join([
     revision ? `${base}\n${revision}` : base,
     briefBlock(input.brief),
-    jsonBlock("story", storyContext(input.bible)),
-    jsonBlock("outline", outlineContext(input.outline, input.number)),
+    jsonBlock("story", story),
+    jsonBlock("outline", outlineContext(input.outline, input.number, previousEnding)),
     input.previous ? jsonBlock("script", input.previous) : null,
     directionBlock(input.direction),
   ]);

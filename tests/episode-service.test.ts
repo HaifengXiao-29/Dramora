@@ -45,6 +45,7 @@ import {
   type EpisodeRepository,
   type EpisodeVersionRow,
 } from "@/lib/episodes/repository";
+import { previousEpisodeEnding } from "@/lib/episodes/continuity";
 import { renderScreenplay } from "@/lib/episodes/screenplay";
 import {
   createEpisodeService,
@@ -654,6 +655,64 @@ describe("generate — episode script", () => {
     );
     expect(sent.prompt).toContain("Task: write the script of episode 10,");
     expect(sent.prompt).toContain("Platform: TikTok");
+  });
+
+  it("hands the next script how the previous episode's current script ends — the user's edited text when they edited it", async () => {
+    const { service, store, provider } = setup();
+    const story = store.seedStory();
+    const two = store.seedEpisode(story, 2);
+    const previous = sampleEpisodeScript(3);
+    store.seedVersion(two, { content: previous, script_text: "EPISODE 2\n\nEDITED BY THE USER: Mara keeps the key." });
+    provider.respondWith(sampleEpisodeScript());
+
+    await service.generate(store.generation(story, { episodeNumber: 3 }));
+
+    expect(provider.requests[0].prompt).toBe(
+      buildEpisodeScriptPrompt({
+        brief: toStoryBrief(story),
+        bible: sampleStoryBible(),
+        outline: sampleEpisodeOutline(10),
+        number: 3,
+        previous: null,
+        previousEnding: previousEpisodeEnding({ number: 2, script: previous, scriptText: "EPISODE 2\n\nEDITED BY THE USER: Mara keeps the key." }),
+        direction: null,
+      }),
+    );
+    expect(provider.requests[0].prompt).toContain("EDITED BY THE USER: Mara keeps the key.");
+  });
+
+  it("hands the script the names the story established beyond its cast (the outline's 许建山)", async () => {
+    const { service, store, provider } = setup();
+    const content = withOutline(10);
+    const bible = { ...content.bible, characters: content.bible.characters.map((c, i) => ({ ...c, name: ["许棠", "顾承泽", "周巍"][i], relationships: [] })) };
+    const outline = { ...content.outline!, episodes: content.outline!.episodes.map((e, i) => (i === 0 ? { ...e, summary: "她听见父亲许建山的名字。" } : e)) };
+    const story = store.seedStory({ bible, outline });
+    provider.respondWith(sampleEpisodeScript());
+
+    await service.generate(store.generation(story, { episodeNumber: 8 }));
+
+    expect(provider.requests[0].prompt).toBe(
+      buildEpisodeScriptPrompt({ brief: toStoryBrief(story), bible, outline, number: 8, previous: null, establishedNames: ["许建山"], direction: null }),
+    );
+    expect(provider.requests[0].prompt).toContain('"establishedNames": [\n  "许建山"\n ]');
+  });
+
+  it("writes from the outline alone when the previous episode has no script, or it can't be read", async () => {
+    const { service, store, provider } = setup();
+    const noScript = store.seedStory();
+    store.seedEpisode(noScript, 2);
+    const unreadable = store.seedStory();
+    store.seedVersion(store.seedEpisode(unreadable, 2), { content: { not: "a script" } as Json });
+    provider.respondWith(sampleEpisodeScript()).respondWith(sampleEpisodeScript());
+
+    await service.generate(store.generation(noScript, { episodeNumber: 3 }));
+    await service.generate(store.generation(unreadable, { episodeNumber: 3 }));
+    const plain = (story: StoryRecord) =>
+      buildEpisodeScriptPrompt({ brief: toStoryBrief(story), bible: sampleStoryBible(), outline: sampleEpisodeOutline(10), number: 3, previous: null, direction: null });
+
+    expect(provider.requests[0].prompt).toBe(plain(noScript));
+    expect(provider.requests[1].prompt).toBe(plain(unreadable));
+    expect(vi.mocked(logger.warn).mock.calls.map(([event]) => event)).toContain("episodes.previous_ending_unreadable");
   });
 
   it("rewrites the whole episode as a new version built on the current one; the earlier version is unchanged", async () => {

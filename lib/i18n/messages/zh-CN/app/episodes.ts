@@ -121,6 +121,11 @@ export const episodes: AppMessages["episodes"] = {
     balance: "余额：<amount>{amount}</amount>",
     otherEpisodes: "其他分集",
     versionMissing: "这个版本无法查看，可能没有完成。现在显示的是当前版本。",
+    nameCheck: {
+      title: "可能的人名不一致",
+      item: "剧本里写的是「{written}」，和故事里的「{known}」只差一个字，是同一个人吗？",
+      hint: "如果写错了，可以免费编辑剧本，或重新生成这一场。",
+    },
     viewing: {
       title: "你正在查看第 {number} 版",
       titleWithCurrent: "你正在查看第 {number} 版（当前版本为第 {current} 版）",

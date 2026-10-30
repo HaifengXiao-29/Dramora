@@ -130,6 +130,12 @@ export const episodes = {
     balance: "Balance: <amount>{amount}</amount>",
     otherEpisodes: "Other episodes",
     versionMissing: "That version isn't available — it may not have completed. Showing the current version.",
+    /** Names in the script one character away from a name the story established (lib/episodes/continuity.ts). */
+    nameCheck: {
+      title: "Possible name mix-up",
+      item: "The script says “{written}”, one letter away from “{known}” in the story. The same person?",
+      hint: "If it's a mistake, edit the script (free) or rewrite the scene.",
+    },
     viewing: {
       title: "You're viewing version {number}",
       titleWithCurrent: "You're viewing version {number} (the current version is {current})",

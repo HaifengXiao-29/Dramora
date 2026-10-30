@@ -92,7 +92,7 @@ export const AI_OPERATIONS = {
   },
   /** Episode-by-episode outline for the story's episode count (at most 20). */
   generateEpisodeOutline: {
-    promptVersion: "episode-outline-v2",
+    promptVersion: "episode-outline-v3",
     schemaVersion: "episode-outline-v2",
     maxOutputTokens: 16_000,
     temperature: null,
@@ -114,7 +114,7 @@ export const AI_OPERATIONS = {
   },
   /** One episode of the outline, rewritten in the context of its neighbours. */
   regenerateOutlineEpisode: {
-    promptVersion: "outline-episode-v2",
+    promptVersion: "outline-episode-v3",
     schemaVersion: "outline-episode-v2",
     maxOutputTokens: 6_000,
     temperature: null,
@@ -129,7 +129,7 @@ export const AI_OPERATIONS = {
    * (withSpeakersInCast, lib/ai/schemas/episode.ts); the provider schema is v2's.
    */
   generateEpisodeScript: {
-    promptVersion: "episode-script-v2",
+    promptVersion: "episode-script-v4",
     schemaVersion: "episode-script-v3",
     maxOutputTokens: 16_000,
     temperature: null,

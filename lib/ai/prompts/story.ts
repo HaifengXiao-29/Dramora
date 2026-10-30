@@ -137,7 +137,7 @@ export function buildEpisodeOutlinePrompt(input: {
   direction: string | null;
 }): string {
   const n = input.brief.episodeCount;
-  const base = `Task: write the episode outline for the story in <story>: exactly ${n} episodes, numbered 1 to ${n} in order, each about ${input.brief.episodeLengthSeconds} seconds. The episodes must carry the season arc from its beginning to its resolution, and each must end on a cliffhanger that leads into the next (the last may resolve the season or leave a deliberate hook).`;
+  const base = `Task: write the episode outline for the story in <story>: exactly ${n} episodes, numbered 1 to ${n} in order, each about ${input.brief.episodeLengthSeconds} seconds. The episodes must carry the season arc from its beginning to its resolution, and each must end on a cliffhanger that leads into the next (the last may resolve the season or leave a deliberate hook). Every episode after the first opens by picking up the previous episode's cliffhanger: its hook answers or carries on that moment, and a time jump is bridged rather than skipped.`;
   const revision = input.previous
     ? input.direction?.trim()
       ? "Revise the current outline in <outline> as <direction> asks; keep what the direction doesn't touch."
@@ -194,8 +194,8 @@ export function buildOutlineEpisodePrompt(input: {
   const task = [
     `Task: rewrite episode ${input.number} of the outline in <outline>${input.direction?.trim() ? ", as <direction> asks" : ", with a stronger hook, conflict and cliffhanger"}.`,
     `It keeps the number ${input.number} and must stay consistent with the story bible in <story>`,
-    input.number > 1 ? `, follow on from episode ${input.number - 1}` : "",
-    input.number < last ? ` and lead into episode ${input.number + 1}'s hook` : "",
+    input.number > 1 ? `, follow on from episode ${input.number - 1} (its hook picks up episode ${input.number - 1}'s cliffhanger)` : "",
+    input.number < last ? ` and lead into episode ${input.number + 1}'s hook (its cliffhanger is what episode ${input.number + 1} opens on)` : "",
     ". Return only this episode.",
   ].join("");
 

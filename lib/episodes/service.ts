@@ -11,6 +11,7 @@ import {
   buildDialoguePrompt,
   buildEpisodeScriptPrompt,
   buildScenePrompt,
+  type PreviousEpisodeEnding,
 } from "@/lib/ai/prompts/episode";
 import type { AIProvider } from "@/lib/ai/provider";
 import { getAIQuota } from "@/lib/ai/quota";
@@ -32,6 +33,7 @@ import {
 } from "@/lib/config/episodes";
 import { isCreditError } from "@/lib/credits/errors";
 import { deductCredits, refundCredits } from "@/lib/credits/service";
+import { establishedNames, previousEpisodeEnding } from "@/lib/episodes/continuity";
 import { EpisodeError, type EpisodeFailureCode } from "@/lib/episodes/errors";
 import {
   EPISODE_BUSY,
@@ -178,6 +180,30 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
   }
 
   /**
+   * How the previous episode's current script ends (lib/episodes/continuity.ts),
+   * for the next episode's script; null for episode 1, when it has no script,
+   * or when it can't be read (logged — the script is then written from the
+   * outline alone, as before).
+   */
+  async function loadPreviousEnding(userId: string, storyId: string, number: number): Promise<PreviousEpisodeEnding | null> {
+    if (number <= 1) return null;
+    try {
+      const episode = await repo.findEpisode(userId, storyId, number - 1);
+      if (!episode?.current_version_id) return null;
+      const stored = await repo.findVersionContent(userId, episode.id, episode.current_version_id);
+      const parsed = parseStoredEpisodeScript(stored?.content);
+      if (!parsed.success) {
+        logger.warn("episodes.previous_ending_unreadable", { episodeId: episode.id, versionId: episode.current_version_id });
+        return null;
+      }
+      return previousEpisodeEnding({ number: number - 1, script: parsed.data, scriptText: stored?.scriptText ?? null });
+    } catch (error) {
+      logger.warn("episodes.previous_ending_failed", { storyId, episodeNumber: number - 1, error });
+      return null;
+    }
+  }
+
+  /**
    * The base-version check runs before the claim; a change that completed (or
    * a restore) in between would slip past it. Once claimed, nothing else can
    * change the episode, so checking again is final. Undoes the claim (nothing
@@ -257,8 +283,18 @@ export function createEpisodeService(deps: EpisodeServiceDeps) {
     if (request.operation === "episode") {
       if (!storyContent || !outline) throw new EpisodeError("OUTLINE_REQUIRED");
       if (!outline.episodes.some((e) => e.number === number)) throw new EpisodeError("EPISODE_NOT_FOUND");
+      const previousEnding = await loadPreviousEnding(request.userId, story.id, number);
       plan = {
-        prompt: buildEpisodeScriptPrompt({ brief, bible: storyContent.bible, outline, number, previous: current, direction }),
+        prompt: buildEpisodeScriptPrompt({
+          brief,
+          bible: storyContent.bible,
+          outline,
+          number,
+          previous: current,
+          previousEnding,
+          establishedNames: establishedNames(storyContent.bible, outline),
+          direction,
+        }),
         schema: PROVIDER_SCHEMAS.generateEpisodeScript,
         validate: parseEpisodeScript,
       };

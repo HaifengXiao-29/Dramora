@@ -35,6 +35,7 @@ import {
 import { listStoryCharacterMedia, listVersionShots, type CharacterMedia, type ShotMedia } from "@/lib/db/media";
 import { readStory, readStoryVersion } from "@/lib/db/stories";
 import { EPISODE_ERROR_MESSAGES } from "@/lib/episodes/errors";
+import { nearMissNames } from "@/lib/episodes/continuity";
 import { renderScreenplay } from "@/lib/episodes/screenplay";
 import { getEpisodeService } from "@/lib/episodes/service";
 import { formatDateTime } from "@/lib/format";
@@ -161,6 +162,9 @@ const loadWorkspace = cache(async (storyId: string, episodeNumber: number) => {
   return {
     media,
     story,
+    /** The current bible, for the name check (lib/episodes/continuity.ts); null when unreadable. */
+    bible: storyVersion?.content?.bible ?? null,
+    outline,
     hasOutline: outline !== null,
     outlineNumbers: outline?.episodes.map((entry) => entry.number) ?? [],
     outlineEpisode: outline?.episodes.find((entry) => entry.number === episodeNumber) ?? null,
@@ -222,7 +226,7 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
 
   const workspace = await loadWorkspace(id, episodeNumber);
   if (!workspace) notFound();
-  const { media, story, hasOutline, outlineNumbers, outlineEpisode, episode, versions, current } = workspace;
+  const { media, story, bible, outline, hasOutline, outlineNumbers, outlineEpisode, episode, versions, current } = workspace;
 
   const processing = versions.find((version) => version.status === "processing") ?? null;
   // Episodes come from the outline; one that left it stays reachable while it has a script.
@@ -285,6 +289,8 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
   const pinCandidate = shown ? (shown.kind === "edit" ? generatedAncestor(shown, versions) : shown) : null;
   const pin = pinCandidate?.status === "completed" ? pinCandidate : null;
   const showShots = video !== null && shown !== null && episode !== null && scriptText !== null;
+  // A name one character away from one the story established: a hint only, never a refusal.
+  const nameMismatches = bible && scriptText !== null ? nearMissNames(bible, outline, scriptText) : [];
   const [shotList, characterMedia, pinScript] =
     showShots && pin && episode && shown
       ? await Promise.all([
@@ -504,6 +510,22 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
                 creditPath={creditPath}
                 i18n={i18n}
               />
+            ) : null}
+
+            {/* Last in the column: a slot added above would shift the shot form's generated ids. */}
+            {nameMismatches.length > 0 ? (
+              <Alert role="status">
+                <CircleAlert />
+                <AlertTitle>{copy.nameCheck.title}</AlertTitle>
+                <AlertDescription>
+                  <ul className="list-disc space-y-1 pl-5">
+                    {nameMismatches.map((mismatch) => (
+                      <li key={mismatch.written}>{t(copy.nameCheck.item, { written: mismatch.written, known: mismatch.known })}</li>
+                    ))}
+                  </ul>
+                  <p className="mt-2">{copy.nameCheck.hint}</p>
+                </AlertDescription>
+              </Alert>
             ) : null}
           </div>
 

@@ -16,6 +16,8 @@ export const EPISODE_LIMITS = {
   directionMax: 500,
   /** Screenplay text, generated or edited. */
   scriptTextMax: 40_000,
+  /** The tail of the previous episode's screenplay handed to the next episode's script (lib/episodes/continuity.ts). */
+  previousEndingMax: 1_500,
   /**
    * Versions kept per episode: generations and edits; failed attempts don't
    * count (they have a separate bound of 1,000). Matches the database trigger.
