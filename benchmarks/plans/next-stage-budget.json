@@ -1,5 +1,12 @@
 {
-  "approval": null,
+  "approval": {
+    "by": "Product Owner",
+    "at": "2026-10-31",
+    "note": "\"Approve A only\", the answer to \"Which live work do you approve, once you've confirmed the console balance?\"; $30 global budget with caps A $12, B $8, C $7, D $5; run workstream A only (adjudicate compile check, generation, blind run), then report; guards-v2 unchanged. B, C and D each need a new approval."
+  },
+  "approvedWorkstreams": [
+    "A"
+  ],
   "baselineLedgerUsd": 57.77,
   "globalBudgetUsd": 30,
   "workstreamCapsUsd": {

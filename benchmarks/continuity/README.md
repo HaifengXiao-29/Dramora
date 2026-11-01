@@ -80,6 +80,12 @@ Continuity settings added: `BENCH_DETECTOR`, `BENCH_REPAIRER` (default: the dete
 `seeds-v2`, the unused premises). Each subject result carries a trace (models, prompt and
 schema versions, `GUARD_VERSION`, input and ground-truth hashes, times).
 
+The plan's approval lists the workstreams it covers (`approvedWorkstreams`); any other
+refuses. `npm run bench:blind:report` (`BENCH_BLIND_RUN=<run id>`) re-renders a blind run
+from its saved seasons and `human-labels.json` into `report-rescored.md` — no API call,
+`report.md` is never overwritten. Workstream A's results:
+`benchmarks/continuity/findings-2026-11-01-workstream-a.md`.
+
 ## Budget
 
 A subject starts only when the budget still covers its whole worst case on

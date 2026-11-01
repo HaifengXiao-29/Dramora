@@ -28,7 +28,8 @@
     "bench:continuity:live": "BENCH_LIVE=true vitest run --config vitest.bench.config.mts benchmarks/cli/continuity.task.ts",
     "bench:continuity:rescore": "vitest run --config vitest.bench.config.mts benchmarks/cli/continuity-rescore.task.ts",
     "bench:next-stage:dry": "vitest run --config vitest.bench.config.mts benchmarks/cli/next-stage-dry.task.ts",
-    "bench:blind:live": "vitest run --config vitest.bench.config.mts benchmarks/cli/blind.task.ts"
+    "bench:blind:live": "vitest run --config vitest.bench.config.mts benchmarks/cli/blind.task.ts",
+    "bench:blind:report": "vitest run --config vitest.bench.config.mts benchmarks/cli/blind-report.task.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.131.0",

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { BudgetGuard, ConcurrencyLimiter } from "@/benchmarks/budget";
@@ -308,7 +308,29 @@ export function summarizeBlind(results: readonly BlindSeasonResult[], labels: Hu
   const models = [...new Set(results.flatMap((r) => r.adjudications.map((a) => a.model)))];
   const agree = judged.filter((v) => (v.classes[models[0]] === "genuine_error") === (v.classes[models[1]] === "genuine_error")).length;
   const human = verdicts.filter((v) => v.human !== null);
+  // Pre-registered splits (plan §5): by the model that wrote the season, and the primary detector's run-to-run stability.
+  const writers = [...new Set(results.map((r) => writerOf(r.seasonId)))];
+  const byWriter = writers.map((writer) => {
+    const mine = verdicts.filter((v) => writerOf(v.seasonId) === writer);
+    return { writer, seasons: results.filter((r) => writerOf(r.seasonId) === writer).length, clusters: mine.length, genuine: mine.filter((v) => v.consensus === "genuine").length, contested: mine.filter((v) => v.consensus === "contested").length };
+  });
+  const repeated = runs.filter((key) => key.endsWith("#2")).map((second) => {
+    const first = second.replace(/#2$/, "#1");
+    const either = verdicts.filter((v) => v.cluster.foundBy.includes(first) || v.cluster.foundBy.includes(second));
+    const both = either.filter((v) => v.cluster.foundBy.includes(first) && v.cluster.foundBy.includes(second));
+    const genuineEither = either.filter((v) => v.consensus === "genuine");
+    return { model: first.replace(/#1$/, ""), both: both.length, either: either.length, genuineBoth: genuineEither.filter((v) => both.includes(v)).length, genuineEither: genuineEither.length };
+  });
+  const detectorModels = [...new Set(runs.map((key) => key.replace(/#\d+$/, "")))];
+  const overlap = detectorModels.length === 2 ? (() => {
+    const by = (model: string, v: ClusterVerdict) => v.cluster.foundBy.some((key) => key.startsWith(`${model}#`));
+    const genuine = verdicts.filter((v) => v.consensus === "genuine");
+    return { models: detectorModels, both: genuine.filter((v) => by(detectorModels[0], v) && by(detectorModels[1], v)).length, onlyFirst: genuine.filter((v) => by(detectorModels[0], v) && !by(detectorModels[1], v)).length, onlySecond: genuine.filter((v) => !by(detectorModels[0], v) && by(detectorModels[1], v)).length };
+  })() : null;
   return {
+    byWriter,
+    stability: repeated,
+    overlap,
     seasons: results.length,
     episodes: results.reduce((sum, r) => sum + r.episodes, 0),
     clusters: verdicts.length,
@@ -326,30 +348,56 @@ export function summarizeBlind(results: readonly BlindSeasonResult[], labels: Hu
   };
 }
 
+/** The model that wrote a season (season ids are `<run>/<model>/<genre>`). */
+const writerOf = (seasonId: string) => seasonId.split("/")[1] ?? "unknown";
+
 const pct = (k: number, n: number) => (n === 0 ? "–" : `${Math.round((k / n) * 100)}% (${k}/${n})`);
 const interval = (ci: [number, number] | null) => (ci ? `${Math.round(ci[0] * 100)}–${Math.round(ci[1] * 100)}%` : "n/a");
 
 export function renderBlindReport(s: ReturnType<typeof summarizeBlind>, meta: { runId: string; spentUsd: number; budgetStopped: boolean; seasonsPlanned: number }): string {
-  const lines = [
+  const table = (...rows: string[]) => rows.join("\n");
+  const blocks = [
     `# Blind natural-script benchmark — ${meta.runId}`,
     `${s.seasons} of ${meta.seasonsPlanned} season(s) (${s.episodes} episodes), ${s.clusters} distinct flags. Spent $${meta.spentUsd.toFixed(2)}${meta.budgetStopped ? " — the budget stopped the run" : ""}.`,
     "**No ground truth exists for natural errors.** \"Genuine\" means both adjudicator models classified the flag genuine_error; it is a judgment, not a measurement. Recall cannot be computed: the relative recall below is the share of consensus-genuine flags a detector found among those *any* detector found.",
     "## Per detector run",
-    "| Run | Flags raised | Quote not at its ref (dropped) | Distinct verified | Genuine by consensus | Precision (Wilson, flag-level) | Precision (season bootstrap) | Contested | Relative recall |",
-    "|---|---:|---:|---:|---:|---|---|---:|---|",
-    ...s.perRun.map((r) => `| ${r.key} | ${r.flagged} | ${r.droppedQuotes} | ${r.verified} | ${r.genuineByConsensus} | ${pct(r.genuineByConsensus, r.verified)} ${interval(r.precisionCi)} | ${interval(r.precisionSeasonCi)} | ${r.contested} | ${pct(...r.relativeRecall)} |`),
+    table(
+      "| Run | Flags raised | Quote not at its ref (dropped) | Distinct verified | Genuine by consensus | Precision (Wilson, flag-level) | Precision (season bootstrap) | Contested | Relative recall |",
+      "|---|---:|---:|---:|---:|---|---|---:|---|",
+      ...s.perRun.map((r) => `| ${r.key} | ${r.flagged} | ${r.droppedQuotes} | ${r.verified} | ${r.genuineByConsensus} | ${pct(r.genuineByConsensus, r.verified)} ${interval(r.precisionCi)} | ${interval(r.precisionSeasonCi)} | ${r.contested} | ${pct(...r.relativeRecall)} |`),
+    ),
+    "## By the model that wrote the season",
+    table(
+      "| Writer | Seasons | Distinct flags | Genuine by consensus | Contested |",
+      "|---|---:|---:|---:|---:|",
+      ...s.byWriter.map((w) => `| ${w.writer} | ${w.seasons} | ${w.clusters} | ${pct(w.genuine, w.clusters)} | ${w.contested} |`),
+    ),
+    "## Stability and overlap",
+    ...s.stability.map((r) => `${r.model}, two runs on the same seasons: ${pct(r.both, r.either)} of the flags either run raised were raised by both; of the consensus-genuine ones, ${pct(r.genuineBoth, r.genuineEither)}.`),
+    s.overlap ? `Consensus-genuine flags by detector model: both ${s.overlap.both}, only ${s.overlap.models[0]} ${s.overlap.onlyFirst}, only ${s.overlap.models[1]} ${s.overlap.onlySecond}.` : "",
     "## Adjudicators",
     `Agreement on genuine vs not: ${pct(...s.adjudicatorAgreement)}. Agreement is not correctness: both models may share a blind spot.`,
-    "| Adjudicator | " + ADJUDICATION_CLASSES.join(" | ") + " |",
-    "|---|" + ADJUDICATION_CLASSES.map(() => "---:").join("|") + "|",
-    ...Object.entries(s.classCounts).map(([model, counts]) => `| ${model} | ${ADJUDICATION_CLASSES.map((c) => counts[c]).join(" | ")} |`),
+    table(
+      "| Adjudicator | " + ADJUDICATION_CLASSES.join(" | ") + " |",
+      "|---|" + ADJUDICATION_CLASSES.map(() => "---:").join("|") + "|",
+      ...Object.entries(s.classCounts).map(([model, counts]) => `| ${model} | ${ADJUDICATION_CLASSES.map((c) => counts[c]).join(" | ")} |`),
+    ),
     `Human-review workload: ${s.reviewWorkload} of ${s.clusters} flags need a person (not rejected by both, or flagged for review); ${s.seasons ? (s.reviewWorkload / s.seasons).toFixed(1) : "–"} per season.`,
     s.human
       ? `Human labels: ${s.human.labelled} flags labelled, ${s.human.genuine} genuine. Adjudicator agreement with the person: ${Object.entries(s.human.adjudicatorAccuracy).map(([m, [k, n]]) => `${m} ${pct(k as number, n as number)}`).join("; ")}.`
       : "Human labels: none yet (review-sheet.md → human-labels.json).",
     `Cost: $${s.costUsd.toFixed(2)} in all, $${s.seasons ? (s.costUsd / s.seasons).toFixed(2) : "–"} per season, $${s.episodes ? ((s.costUsd / s.episodes) * 1000).toFixed(0) : "–"} per 1,000 episodes (detection + adjudication only).`,
   ];
-  return `${lines.join("\n\n")}\n`;
+  return `${blocks.filter(Boolean).join("\n\n")}\n`;
+}
+
+/** Reads a blind run's saved seasons (for an offline re-render; no API call). */
+export function readBlindResults(dir: string): BlindSeasonResult[] {
+  const seasonsDir = join(dir, "seasons");
+  return readdirSync(seasonsDir)
+    .filter((name) => name.endsWith(".json"))
+    .sort()
+    .map((name) => JSON.parse(readFileSync(join(seasonsDir, name), "utf8")) as BlindSeasonResult);
 }
 
 /** One row per flag for a person: everything needed to label it, nothing about which model raised it. */

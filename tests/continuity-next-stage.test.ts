@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ADVERSARIAL_PLAN, INJECTION_FORBIDDEN, buildAdversarialCatalog } from "@/benchmarks/continuity/adversarial";
-import { clusterFlags, readHumanLabels, runBlind, seasonBootstrap, shuffledOrder, summarizeBlind, type DetectorRun } from "@/benchmarks/continuity/blind";
+import { clusterFlags, readBlindResults, readHumanLabels, runBlind, seasonBootstrap, shuffledOrder, summarizeBlind, type DetectorRun } from "@/benchmarks/continuity/blind";
 import { LENGTHS, PAIRS, buildLongContextCatalog, controlSeasons, truncateSeason } from "@/benchmarks/continuity/longcontext";
 import { DEFAULT_CONTINUITY_CONFIG, loadSubjects, runContinuity, type ContinuityConfig } from "@/benchmarks/continuity/runner";
 import { loadSourceSeasons, type SourceSeason } from "@/benchmarks/continuity/sources";
@@ -44,7 +44,7 @@ function workspace(plan: Partial<BudgetPlan> | null = {}, ledger: Record<string,
   if (plan) {
     writeFileSync(
       planPath,
-      JSON.stringify({ approval: { by: "PO", at: "2026-10-30", note: "test" }, baselineLedgerUsd: 10, globalBudgetUsd: 30, workstreamCapsUsd: { A: 12, B: 8, C: 7, D: 5 }, ...plan }),
+      JSON.stringify({ approval: { by: "PO", at: "2026-10-30", note: "test" }, approvedWorkstreams: ["A", "B", "C", "D"], baselineLedgerUsd: 10, globalBudgetUsd: 30, workstreamCapsUsd: { A: 12, B: 8, C: 7, D: 5 }, ...plan }),
     );
   }
   return { outDir, planPath };
@@ -58,6 +58,11 @@ describe("the next-stage budget plan (fail closed)", () => {
     expect(() => workstreamBudget(readBudgetPlan(unapproved.planPath), "A", unapproved.outDir)).toThrow(/isn't approved/);
     const zero = workspace({ globalBudgetUsd: 0 });
     expect(() => workstreamBudget(readBudgetPlan(zero.planPath), "A", zero.outDir)).toThrow(/zero/);
+    const onlyA = workspace({ approvedWorkstreams: ["A"] });
+    expect(workstreamBudget(readBudgetPlan(onlyA.planPath), "A", onlyA.outDir).runBudgetUsd).toBe(12);
+    expect(() => workstreamBudget(readBudgetPlan(onlyA.planPath), "B", onlyA.outDir)).toThrow(/isn't approved yet/);
+    const missing = workspace({ approvedWorkstreams: undefined });
+    expect(() => readBudgetPlan(missing.planPath)).toThrow(/approved workstreams/);
     expect(outDir).toBeTruthy();
   });
 
@@ -242,7 +247,16 @@ describe("the blind natural-script benchmark", () => {
     // Opus says genuine, Sonnet unsupported: contested, so no flag counts as genuine by consensus.
     expect(summary.perRun.every((r) => r.genuineByConsensus === 0 && r.contested === r.verified)).toBe(true);
     expect(summary.adjudicatorAgreement).toEqual([0, 2]);
-    expect(readFileSync(join(result.dir, "report.md"), "utf8")).toContain("No ground truth exists for natural errors");
+    const report = readFileSync(join(result.dir, "report.md"), "utf8");
+    expect(report).toContain("No ground truth exists for natural errors");
+    // Table rows stay together (a blank line would end the table).
+    expect(report).not.toMatch(/\|\n\n\|/);
+    // The pre-registered splits: by writer, Sonnet's two runs, and which detector found what.
+    expect(summary.byWriter).toEqual([{ writer: "claude-sonnet-5-5", seasons: 2, clusters: 2, genuine: 0, contested: 2 }]);
+    expect(summary.stability).toEqual([{ model: "claude-sonnet-5-5", both: 2, either: 2, genuineBoth: 0, genuineEither: 0 }]);
+    expect(summary.overlap).toMatchObject({ both: 0, onlyFirst: 0, onlySecond: 0 });
+    // An offline re-render reads the saved seasons back to the same summary.
+    expect(summarizeBlind(readBlindResults(result.dir), null).perRun).toEqual(summary.perRun);
   });
 
   it("uses a person's labels when they exist, and reports adjudicator agreement with them", async () => {
@@ -337,7 +351,7 @@ describe("the next-stage estimator", () => {
     for (const ws of ["A", "B", "C", "D"]) expect(plan.lines.some((l) => l.workstream === ws)).toBe(true);
     for (const l of plan.lines) expect(l.worstUsd).toBeGreaterThanOrEqual(l.expectedUsd);
     expect(plan.lines.find((l) => l.step.startsWith("blind detection, Sonnet"))!.basis).toMatch(/measured/);
-    const markdown = renderNextStageDryRun(plan, { plan: { approval: null, baselineLedgerUsd: 10, globalBudgetUsd: 30, workstreamCapsUsd: { A: 12, B: 8, C: 7, D: 5 } }, ledgerUsd: 10 });
+    const markdown = renderNextStageDryRun(plan, { plan: { approval: null, approvedWorkstreams: [], baselineLedgerUsd: 10, globalBudgetUsd: 30, workstreamCapsUsd: { A: 12, B: 8, C: 7, D: 5 } }, ledgerUsd: 10 });
     expect(markdown).toContain("not approved — every live run refuses");
     expect(markdown).toContain("no unseen season exists");
   });

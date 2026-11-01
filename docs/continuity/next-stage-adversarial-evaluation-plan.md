@@ -1,8 +1,11 @@
 # Script Doctor V2 — next-stage adversarial evaluation plan (Stage A)
 
-Status: **Stage A complete: plan, infrastructure, deterministic tests and dry run. No live
-call has been made and no credit has been spent.** Every live run refuses until the Product
-Owner approves the budget plan (`benchmarks/plans/next-stage-budget.json`, `approval: null`).
+Status: Stage A (plan, infrastructure, deterministic tests and dry run) was finished
+2026-10-31 without a live call. **Workstream A was approved by the PO on 2026-10-31 and ran
+on 2026-11-01 (UTC), spending $4.67 of its $12 cap; results:
+`benchmarks/continuity/findings-2026-11-01-workstream-a.md`.** B, C and D still refuse
+(`approvedWorkstreams: ["A"]` in `benchmarks/plans/next-stage-budget.json`); each needs its
+own approval.
 
 Companion files:
 

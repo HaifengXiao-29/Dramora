@@ -19,6 +19,8 @@ export type Workstream = (typeof WORKSTREAMS)[number];
 export type BudgetPlan = {
   /** The PO's approval (who, when, which message); null until approved — no live run before. */
   approval: { by: string; at: string; note: string } | null;
+  /** The workstreams the approval covers; every other one refuses (each needs its own approval). */
+  approvedWorkstreams: Workstream[];
   /** The ledger total when the plan was made: spend before it never counts against it. */
   baselineLedgerUsd: number;
   /** Everything the next stage may spend, all workstreams together. */
@@ -39,6 +41,7 @@ export function readBudgetPlan(path: string): BudgetPlan {
   if (!Number.isFinite(plan.baselineLedgerUsd) || plan.baselineLedgerUsd < 0) throw new BudgetPlanError("The plan's baseline is invalid.");
   if (!Number.isFinite(plan.globalBudgetUsd) || plan.globalBudgetUsd < 0) throw new BudgetPlanError("The plan's global budget is invalid.");
   for (const ws of WORKSTREAMS) if (!Number.isFinite(caps[ws]) || caps[ws] < 0) throw new BudgetPlanError(`Workstream ${ws} has no valid cap.`);
+  if (!Array.isArray(plan.approvedWorkstreams) || plan.approvedWorkstreams.some((ws) => !WORKSTREAMS.includes(ws))) throw new BudgetPlanError("The plan's approved workstreams are invalid.");
   return plan;
 }
 
@@ -55,6 +58,7 @@ export type WorkstreamBudget = {
 export function workstreamBudget(plan: BudgetPlan, workstream: Workstream, outDir: string): WorkstreamBudget {
   if (!plan.approval) throw new BudgetPlanError("The budget plan isn't approved: no live run.");
   if (plan.globalBudgetUsd <= 0) throw new BudgetPlanError("The budget plan's global budget is zero: no live run.");
+  if (!plan.approvedWorkstreams.includes(workstream)) throw new BudgetPlanError(`Workstream ${workstream} isn't approved yet: no live run.`);
   const runs = readSpend(outDir).runs;
   const total = Object.values(runs).reduce((sum, run) => sum + run.spentUsd, 0);
   const spentGlobalUsd = Math.max(0, total - plan.baselineLedgerUsd);
