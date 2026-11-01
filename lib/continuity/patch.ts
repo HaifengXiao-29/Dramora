@@ -30,6 +30,14 @@ import { bibleStrings, episodeEntries, foldWidth, lineRef, sceneRef, episodeRef,
  * In a user-edited episode only the matched words of that one text line change.
  */
 
+/**
+ * The version of the guards below, recorded with every benchmark result.
+ * Bump it whenever a guard's rule changes. guards-v2 (2026-10-30): the
+ * less-stated value, deletion, rewrite, user-edited episode, story bible and
+ * incomplete-fix guards of benchmarks/continuity/findings-2026-10-30.md.
+ */
+export const GUARD_VERSION = "guards-v2";
+
 export type PatchRisk = "minor" | "major";
 
 export type Patch = {

@@ -62,6 +62,24 @@ Only after the product owner approved the dry run. Settings: `BENCH_RUN_BUDGET_U
 (default 70, at most 80), `BENCH_HARD_CAP_USD` (90, counted across runs in
 `benchmarks/runs/spend.json`), `BENCH_CONCURRENCY` (3), `BENCH_MAX_ROUND`.
 
+## Next stage (workstreams A–D)
+
+Plan: `docs/continuity/next-stage-adversarial-evaluation-plan.md`; dry run (no API call):
+`npm run bench:next-stage:dry` → `benchmarks/plans/next-stage-dry-run.md`.
+
+Every live run — generation (`bench:live`), continuity, blind (`bench:blind:live`) and
+compile checks — now needs `BENCH_WORKSTREAM` (A, B, C or D) and takes its budget from
+`benchmarks/plans/next-stage-budget.json`: it refuses while `approval` is null, and a run
+gets the lesser of its workstream's cap left and the global budget left since the
+baseline. Run ids end in `-ws<X>` so the ledger attributes every dollar.
+
+Continuity settings added: `BENCH_DETECTOR`, `BENCH_REPAIRER` (default: the detector),
+`BENCH_EVALUATOR`, `BENCH_REPAIR` (`false`: detect only), `BENCH_EVALUATION`
+(`planned` / `failures` / `all` / `none`), `BENCH_CASES` (`seeded` / `adversarial` /
+`long_context`), `BENCH_SOURCE_RUNS`. Generation: `BENCH_SEED_SET` (`seeds-v1` /
+`seeds-v2`, the unused premises). Each subject result carries a trace (models, prompt and
+schema versions, `GUARD_VERSION`, input and ground-truth hashes, times).
+
 ## Budget
 
 A subject starts only when the budget still covers its whole worst case on

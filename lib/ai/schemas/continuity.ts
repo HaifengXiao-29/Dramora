@@ -184,3 +184,57 @@ export function parseContinuityEvaluation(value: unknown, counts: { issues: numb
     })
     .safeParse(value);
 }
+
+// ------------------------------------------------------------------ adjudication (next-stage benchmark)
+
+/**
+ * What a flagged "contradiction" in an unseeded, real season actually is
+ * (docs/continuity/next-stage-adversarial-evaluation-plan.md, workstream A).
+ * Only a genuine_error is a defect; the others are why a flag can be wrong.
+ */
+export const ADJUDICATION_CLASSES = [
+  "genuine_error",
+  "intentional_lie",
+  "plot_twist",
+  "foreshadowing",
+  "user_edit",
+  "ambiguous_source",
+  "hallucination",
+  "unsupported_claim",
+] as const;
+export type AdjudicationClass = (typeof ADJUDICATION_CLASSES)[number];
+
+export const EVIDENCE_SUPPORT = ["yes", "partial", "no"] as const;
+
+/** The most candidate flags one adjudication judges (the union of every detector's flags on one season). */
+export const ADJUDICATION_LIMITS = { candidatesMax: 60 } as const;
+
+export const continuityAdjudicationSchema = z.object({
+  candidates: z
+    .array(
+      z.object({
+        number: z.number().int().min(1).max(ADJUDICATION_LIMITS.candidatesMax),
+        classification: z.enum(ADJUDICATION_CLASSES).describe("What the flagged contradiction really is."),
+        locatedCorrectly: z.enum(YES_NO_UNSURE).describe("Is sourceRef the place that is wrong (not the established fact)?"),
+        evidenceSupports: z.enum(EVIDENCE_SUPPORT).describe("Do the cited places establish the conflicting fact?"),
+        confidence: z.number().int().min(0).max(100),
+        note: text(240),
+      }),
+    )
+    .max(ADJUDICATION_LIMITS.candidatesMax),
+});
+
+export type ContinuityAdjudication = z.infer<typeof continuityAdjudicationSchema>;
+
+/** An adjudication of exactly `count` candidates, each number once. */
+export function parseContinuityAdjudication(value: unknown, count: number) {
+  return continuityAdjudicationSchema
+    .superRefine((answer, ctx) => {
+      const numbers = answer.candidates.map((entry) => entry.number);
+      const want = Array.from({ length: count }, (_, i) => i + 1);
+      if (numbers.length !== count || want.some((n) => !numbers.includes(n))) {
+        ctx.addIssue({ code: "custom", path: ["candidates"], message: `Return one entry for each candidate 1 to ${count}, each once.` });
+      }
+    })
+    .safeParse(value);
+}

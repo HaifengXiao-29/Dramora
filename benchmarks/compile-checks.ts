@@ -31,6 +31,8 @@ export type CompileCheck = {
   /** Status and error type only, never a message. */
   detail: string | null;
   checkedAt: string;
+  /** Tokens the check was billed for (an accepted check: its input and one output token). */
+  usage?: { inputTokens: number; outputTokens: number };
 };
 
 type CompileChecksFile = { checks: CompileCheck[] };
@@ -77,6 +79,7 @@ export const CHECKED_OPERATIONS = {
   detectContinuity: "d79ccf5d93c09eaf8bc1dd99007955a5fae9e9b30af4f3eea5d003f61054a22e",
   repairContinuity: "f0e262bc2b2a14c83f3bd57ea1d9a79ca5b9f453bf6bb8fc158900029933f66c",
   evaluateContinuity: "3cfab885e629288a3023efaaa68e8c14b2fa1f24c5ba8f9fbe6d757c7083a106",
+  adjudicateContinuity: "1ba04ee1849c5716031f4d41b79e4e8e1c9b118e823b3cd572d2bac3324aa6b9",
 } as const satisfies Partial<Record<AIOperationName, string>>;
 
 export type CheckedOperation = keyof typeof CHECKED_OPERATIONS;
@@ -123,8 +126,9 @@ export async function runCompileChecks(options: {
     for (const model of options.models ?? SUPPORTED_MODELS) {
       let result: CompileCheck["result"] = "accepted";
       let detail: string | null = null;
+      let usage: CompileCheck["usage"];
       try {
-        await options.providerFor(model).generateStructured({
+        const answered = await options.providerFor(model).generateStructured({
           operation: "compile_check",
           system: "Compile check.",
           prompt: "Reply.",
@@ -134,13 +138,15 @@ export async function runCompileChecks(options: {
           effort: null,
           timeoutMs: 60_000,
         });
+        usage = answered.usage;
       } catch (error) {
+        if (isAIError(error) && error.usage) usage = error.usage;
         if (!(isAIError(error) && error.code === "OUTPUT_TOO_LONG")) {
           result = isAIError(error) && error.code === "REQUEST_REJECTED" ? "refused" : "error";
           detail = isAIError(error) ? [error.code, error.details?.status, error.details?.type].filter((part) => part !== undefined).join(" ") : "INTERNAL";
         }
       }
-      results.push({ operation, sha256, model, result, detail, checkedAt: options.now().toISOString() });
+      results.push({ operation, sha256, model, result, detail, checkedAt: options.now().toISOString(), ...(usage ? { usage } : {}) });
     }
   }
   const file: CompileChecksFile = { checks: [...readCompileChecks(options.path), ...results] };

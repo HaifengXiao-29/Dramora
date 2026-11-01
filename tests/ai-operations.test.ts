@@ -54,6 +54,7 @@ const SMALL: AIOperationName[] = [
   "redraftCharacterLook",
   "judgeBenchmarkSeason",
   "repairContinuity",
+  "adjudicateContinuity",
 ];
 
 describe("AI operation time budgets", () => {

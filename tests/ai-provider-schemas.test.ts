@@ -173,6 +173,8 @@ const VERIFIED: Record<AIOperationName, Shape> = {
   // the benchmark refuses to call them before that.
   detectContinuity: { bytes: 2175, sha256: "d79ccf5d93c09eaf8bc1dd99007955a5fae9e9b30af4f3eea5d003f61054a22e", objects: 3, properties: 12, optional: 0, arrays: 2, unions: 0 },
   repairContinuity: { bytes: 1899, sha256: "f0e262bc2b2a14c83f3bd57ea1d9a79ca5b9f453bf6bb8fc158900029933f66c", objects: 3, properties: 11, optional: 0, arrays: 3, unions: 0 },
+  // Next-stage benchmark (2026-10-30). PROVISIONAL like the three above until its compile check is recorded.
+  adjudicateContinuity: { bytes: 1213, sha256: "1ba04ee1849c5716031f4d41b79e4e8e1c9b118e823b3cd572d2bac3324aa6b9", objects: 2, properties: 7, optional: 0, arrays: 1, unions: 0 },
   evaluateContinuity: { bytes: 2719, sha256: "3cfab885e629288a3023efaaa68e8c14b2fa1f24c5ba8f9fbe6d757c7083a106", objects: 5, properties: 19, optional: 0, arrays: 4, unions: 0 },
 };
 

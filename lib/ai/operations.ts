@@ -299,6 +299,23 @@ export const AI_OPERATIONS = {
     deadlineMs: DEADLINE_MS,
     maxAttempts: 2,
   },
+  /**
+   * Next-stage benchmark (workstream A, docs/continuity/next-stage-adversarial-evaluation-plan.md):
+   * an independent model classifies every flag raised on an unseeded, real
+   * season — genuine error, intentional lie, twist, foreshadowing, user
+   * edit, ambiguous source, hallucination or unsupported claim. Benchmark
+   * only, gated by its compile check like the other Script Doctor operations.
+   */
+  adjudicateContinuity: {
+    promptVersion: "continuity-adjudicate-v1",
+    schemaVersion: "continuity-adjudicate-v1",
+    maxOutputTokens: 6_000,
+    temperature: null,
+    effort: LOW_EFFORT,
+    timeoutMs: SMALL_TIMEOUT_MS,
+    deadlineMs: DEADLINE_MS,
+    maxAttempts: 2,
+  },
 } as const satisfies Record<string, AIOperationConfig & { creditCost?: number }>;
 
 export type AIOperationName = keyof typeof AI_OPERATIONS;

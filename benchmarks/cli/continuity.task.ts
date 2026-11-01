@@ -7,7 +7,9 @@ import { liveProviders } from "@/benchmarks/cli/providers";
 import { COMPILE_CHECKS_PATH, compileCheck } from "@/benchmarks/compile-checks";
 import { renderDryRun, renderRunReport } from "@/benchmarks/continuity/report";
 import { DEFAULT_CONTINUITY_CONFIG, estimateSubject, loadSubjects, runContinuity, type ContinuityConfig } from "@/benchmarks/continuity/runner";
+import { WORKSTREAMS } from "@/benchmarks/plans/budget-plan";
 import { readSpend, runIdFor, totalSpent } from "@/benchmarks/runner";
+import { SUPPORTED_MODELS } from "@/lib/ai/config";
 
 /**
  * `npm run bench:continuity:dry` (estimate and coverage, no API call) and
@@ -21,10 +23,25 @@ function number(raw: string | undefined, fallback: number, min: number, max: num
   return value;
 }
 
+function pick<T extends string>(raw: string | undefined, allowed: readonly T[], fallback: T, name: string): T {
+  if (!raw?.trim()) return fallback;
+  if (!(allowed as readonly string[]).includes(raw.trim())) throw new Error(`${name}: expected one of ${allowed.join(", ")}.`);
+  return raw.trim() as T;
+}
+
 function configFromEnv(env: NodeJS.ProcessEnv): ContinuityConfig {
   const d = DEFAULT_CONTINUITY_CONFIG;
+  const detector = pick(env.BENCH_DETECTOR, SUPPORTED_MODELS, d.detector, "BENCH_DETECTOR");
   return {
     ...d,
+    detector,
+    repairer: pick(env.BENCH_REPAIRER, SUPPORTED_MODELS, detector, "BENCH_REPAIRER"),
+    evaluator: pick(env.BENCH_EVALUATOR, SUPPORTED_MODELS, d.evaluator, "BENCH_EVALUATOR"),
+    repair: env.BENCH_REPAIR?.trim() !== "false",
+    evaluation: pick(env.BENCH_EVALUATION, ["planned", "failures", "all", "none"] as const, d.evaluation, "BENCH_EVALUATION"),
+    workstream: env.BENCH_WORKSTREAM?.trim() ? pick(env.BENCH_WORKSTREAM, WORKSTREAMS, "A", "BENCH_WORKSTREAM") : null,
+    caseSource: pick(env.BENCH_CASES, ["seeded", "adversarial", "long_context"] as const, d.caseSource, "BENCH_CASES"),
+    sourceRuns: env.BENCH_SOURCE_RUNS?.trim() ? env.BENCH_SOURCE_RUNS.split(",").map((run) => run.trim()) : d.sourceRuns,
     dryRun: env.BENCH_LIVE?.trim() !== "true",
     runBudgetUsd: number(env.BENCH_RUN_BUDGET_USD, d.runBudgetUsd, 0, 80),
     hardCapUsd: number(env.BENCH_HARD_CAP_USD, d.hardCapUsd, 0, 1000),
@@ -65,6 +82,8 @@ it("runs the Script Doctor benchmark", async () => {
     return;
   }
 
+  // Every live run from now on belongs to an approved next-stage workstream (fail closed).
+  if (!config.workstream) throw new Error("A live run needs BENCH_WORKSTREAM (A, B, C or D) and the approved budget plan.");
   const run = await runContinuity(config, { providerFor: liveProviders(), gate, now, log: (line) => process.stdout.write(`${line}\n`) });
   writeFileSync(join(run.dir, "report.md"), renderRunReport({ results: run.results, catalog: run.catalog, spentUsd: run.summary.spentUsd, budgetStopped: run.summary.budgetStopped, runId: run.runId, config }));
   process.stdout.write(`\nRun ${run.runId} → ${run.dir}/report.md — spent $${run.summary.spentUsd.toFixed(4)}.\n`);

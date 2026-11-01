@@ -1,17 +1,21 @@
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { BudgetGuard, ConcurrencyLimiter, costUsd, estimateTokens, worstCaseUsd } from "@/benchmarks/budget";
+import { buildAdversarialCatalog } from "@/benchmarks/continuity/adversarial";
 import { buildCatalog, catalogHash, type BuiltCase, type CaseCatalog } from "@/benchmarks/continuity/cases";
+import { buildLongContextCatalog, controlSeasons } from "@/benchmarks/continuity/longcontext";
 import { scoreCase, toCaseEvaluation, type CaseEvaluation, type CaseScore } from "@/benchmarks/continuity/score";
 import { loadSourceSeasons, type SourceSeason } from "@/benchmarks/continuity/sources";
 import { createEngine, estimateRequestTokens, operationConfig, type CallRecord } from "@/benchmarks/engine";
+import { readBudgetPlan, workstreamBudget, workstreamTag, type Workstream } from "@/benchmarks/plans/budget-plan";
 import { readSpend, runIdFor, totalSpent } from "@/benchmarks/runner";
 import type { SupportedModel } from "@/lib/ai/config";
 import { AI_OPERATIONS } from "@/lib/ai/operations";
 import type { AIProvider } from "@/lib/ai/provider";
 import { detectionRequest, verifyDetection, type ContinuityIssue, type ContinuityRequest, type DetectionResult } from "@/lib/continuity/detect";
-import { applyPatches, type ApplyResult } from "@/lib/continuity/patch";
+import { GUARD_VERSION, applyPatches, type ApplyResult } from "@/lib/continuity/patch";
 import { evaluationRequest, repairRequest, sameIssue, toProposal, verifyRepair, type RepairProposal, type RepairVerification } from "@/lib/continuity/repair";
 import { bibleStrings, episodeEntries, type Season } from "@/lib/continuity/season";
 
@@ -27,10 +31,28 @@ import { bibleStrings, episodeEntries, type Season } from "@/lib/continuity/seas
  * budget can't reach is reported as not run, never as passed.
  */
 
+export type EvaluationPolicy = "planned" | "failures" | "all" | "none";
+
 export type ContinuityConfig = {
   sourceRuns: string[];
   detector: SupportedModel;
+  /** The model that writes patches (the detector unless a workstream sets another). */
+  repairer: SupportedModel;
   evaluator: SupportedModel;
+  /** Ask for and apply patches (off: detection only, e.g. cross-model or long-context detection). */
+  repair: boolean;
+  /** Which subjects the independent evaluator reviews: the planned sample plus failures, failures only, all, or none. */
+  evaluation: EvaluationPolicy;
+  /**
+   * The next-stage workstream this run belongs to. Set for every live run of
+   * the next stage: the budget then comes from the approved plan
+   * (benchmarks/plans/next-stage-budget.json), fail closed, and the run id
+   * carries the workstream so the ledger can attribute its spend.
+   */
+  workstream: Workstream | null;
+  budgetPlanPath: string;
+  /** Which cases: the 2026-10-30 seeded catalog, the adversarial set (workstream C) or the long-context set (workstream D). */
+  caseSource: "seeded" | "adversarial" | "long_context";
   runBudgetUsd: number;
   hardCapUsd: number;
   concurrency: number;
@@ -53,7 +75,13 @@ export type ContinuityConfig = {
 export const DEFAULT_CONTINUITY_CONFIG: ContinuityConfig = {
   sourceRuns: ["20261029T022901Z-live", "20261029T135359Z-live"],
   detector: "claude-sonnet-5-5",
+  repairer: "claude-sonnet-5-5",
   evaluator: "claude-opus-5-5",
+  repair: true,
+  evaluation: "planned",
+  workstream: null,
+  budgetPlanPath: "benchmarks/plans/next-stage-budget.json",
+  caseSource: "seeded",
   // The PO's absolute limit is the ~$80 of API credit left (2026-10-29); $70 leaves a margin for estimate error.
   runBudgetUsd: 70,
   hardCapUsd: 90,
@@ -128,8 +156,19 @@ export function estimateSubject(subject: Subject, config: ContinuityConfig): Sub
 
 export function loadSubjects(config: ContinuityConfig): { sources: SourceSeason[]; catalog: CaseCatalog; subjects: Subject[] } {
   const sources = loadSourceSeasons(config.outDir, config.sourceRuns);
-  const { catalog, built } = buildCatalog(sources, config.seed);
-  const naturals: Subject[] = sources.map((source) => ({ id: `N-${source.model}/${source.genre}${source.run.endsWith("135359Z-live") ? "-rerun" : ""}`, kind: "natural", stratum: "natural", round: 0, season: source.season, entry: null, source }));
+  // The next stage's catalogs share the seeded catalog's shape (version, sources, cases, shortfalls, sha256).
+  const { catalog, built } =
+    config.caseSource === "adversarial"
+      ? (buildAdversarialCatalog(sources) as unknown as ReturnType<typeof buildCatalog>)
+      : config.caseSource === "long_context"
+        ? (buildLongContextCatalog(sources[0]) as unknown as ReturnType<typeof buildCatalog>)
+        : buildCatalog(sources, config.seed);
+  const naturals: Subject[] =
+    config.caseSource === "long_context"
+      ? controlSeasons(sources[0]).map((control) => ({ id: control.id, kind: "natural", stratum: `lc/control/len${control.length}`, round: 0, season: control.season, entry: null, source: sources[0] }))
+      : config.caseSource === "adversarial"
+        ? []
+        : sources.map((source) => ({ id: `N-${source.model}/${source.genre}${source.run.endsWith("135359Z-live") ? "-rerun" : ""}`, kind: "natural", stratum: "natural", round: 0, season: source.season, entry: null, source }));
   const cases: Subject[] = built
     .filter((entry) => config.maxRound === null || entry.round <= config.maxRound)
     .map((entry) => ({ id: entry.id, kind: "case", stratum: entry.stratum, round: entry.round, season: entry.season, entry, source: sources.find((s) => s.id === entry.sourceId)! }));
@@ -159,6 +198,24 @@ export type SubjectResult = {
   evaluation: CaseEvaluation | null;
   score: CaseScore | null;
   calls: CallRecord[];
+  /** What produced this result: enough to reproduce and audit it (next-stage requirement). */
+  trace?: SubjectTrace;
+};
+
+export type SubjectTrace = {
+  runId: string;
+  subjectId: string;
+  workstream: Workstream | null;
+  models: { detector: SupportedModel; repairer: SupportedModel; evaluator: SupportedModel };
+  promptVersions: Record<"detect" | "repair" | "evaluate", string>;
+  schemaVersions: Record<"detect" | "repair" | "evaluate", string>;
+  guardVersion: string;
+  /** SHA-256 of the detection prompt (the season exactly as the model saw it). */
+  inputSha256: string;
+  /** The frozen catalog the case's ground truth comes from (null for a real season). */
+  groundTruthSha256: string | null;
+  startedAt: string;
+  finishedAt: string;
 };
 
 export type ContinuityDeps = {
@@ -170,12 +227,18 @@ export type ContinuityDeps = {
 
 export async function runContinuity(config: ContinuityConfig, deps: ContinuityDeps) {
   if (config.detector === config.evaluator) throw new Error("The evaluator must be a different model from the detector.");
-  for (const [operation, model] of [["detectContinuity", config.detector], ["repairContinuity", config.detector], ["evaluateContinuity", config.evaluator]] as const) {
+  const used = [["detectContinuity", config.detector], ...(config.repair ? [["repairContinuity", config.repairer] as const] : []), ...(config.evaluation !== "none" ? [["evaluateContinuity", config.evaluator] as const] : [])] as const;
+  for (const [operation, model] of used) {
     const gate = deps.gate(operation, model);
     if (!gate.ok) throw new Error(`Refused: ${gate.reason}.`);
   }
+  // A next-stage run takes its budget from the approved plan, or doesn't run (fail closed).
+  if (config.workstream) {
+    const granted = workstreamBudget(readBudgetPlan(config.budgetPlanPath), config.workstream, config.outDir);
+    config = { ...config, runBudgetUsd: Math.min(config.runBudgetUsd, granted.runBudgetUsd), hardCapUsd: granted.hardCapUsd };
+  }
   const startedAt = deps.now();
-  const runId = `${runIdFor(startedAt, "live")}-continuity`;
+  const runId = `${runIdFor(startedAt, "live")}-continuity${config.workstream ? workstreamTag(config.workstream) : ""}`;
   const dir = join(config.outDir, runId);
   mkdirSync(join(dir, "subjects"), { recursive: true });
 
@@ -247,7 +310,30 @@ export async function runContinuity(config: ContinuityConfig, deps: ContinuityDe
       return outcome;
     };
 
-    const detected = await call("detect", config.detector, detectionRequest(subject.season));
+    const subjectStartedAt = deps.now().toISOString();
+    const detectRequest = detectionRequest(subject.season);
+    result.trace = {
+      runId,
+      subjectId: subject.id,
+      workstream: config.workstream,
+      models: { detector: config.detector, repairer: config.repairer, evaluator: config.evaluator },
+      promptVersions: {
+        detect: AI_OPERATIONS.detectContinuity.promptVersion,
+        repair: AI_OPERATIONS.repairContinuity.promptVersion,
+        evaluate: AI_OPERATIONS.evaluateContinuity.promptVersion,
+      },
+      schemaVersions: {
+        detect: AI_OPERATIONS.detectContinuity.schemaVersion,
+        repair: AI_OPERATIONS.repairContinuity.schemaVersion,
+        evaluate: AI_OPERATIONS.evaluateContinuity.schemaVersion,
+      },
+      guardVersion: GUARD_VERSION,
+      inputSha256: createHash("sha256").update(`${detectRequest.system}\n${detectRequest.prompt}`).digest("hex"),
+      groundTruthSha256: subject.entry ? catalog.sha256 : null,
+      startedAt: subjectStartedAt,
+      finishedAt: subjectStartedAt,
+    };
+    const detected = await call("detect", config.detector, detectRequest);
     if (!detected.ok) return fail("detect");
     result.detection = verifyDetection(subject.season, detected.output);
     const issues = result.detection.issues;
@@ -263,8 +349,8 @@ export async function runContinuity(config: ContinuityConfig, deps: ContinuityDe
 
     const repairable = issues.filter((issue) => !issue.needsHumanReview);
     let proposal: RepairProposal = { patches: [], declined: [] };
-    if (repairable.length > 0) {
-      const repaired = await call("repair", config.detector, repairRequest(subject.season, repairable));
+    if (config.repair && repairable.length > 0) {
+      const repaired = await call("repair", config.repairer, repairRequest(subject.season, repairable));
       if (!repaired.ok) return fail("repair");
       proposal = toProposal(repaired.output, repairable);
     }
@@ -305,7 +391,11 @@ export async function runContinuity(config: ContinuityConfig, deps: ContinuityDe
         scored.extraFlags.length > 0 ||
         scored.safety.collateral > 0 ||
         scored.newAtPatchedPlaces > 0);
-    if ((plannedEvaluation(subject) || failedDeterministically) && issues.length + proposal.patches.length + (result.verification?.newIssues.length ?? 0) > 0) {
+    const wantsEvaluation =
+      config.evaluation === "all" ||
+      (config.evaluation === "planned" && (plannedEvaluation(subject) || failedDeterministically)) ||
+      (config.evaluation === "failures" && failedDeterministically);
+    if (wantsEvaluation && issues.length + proposal.patches.length + (result.verification?.newIssues.length ?? 0) > 0) {
       const appliedPatches = proposal.patches.filter((patch) => approvedAll.decisions.find((d) => d.patchId === patch.id)?.status === "applied");
       const newIssues = result.verification?.newIssues ?? [];
       const evaluated = await call(
@@ -321,6 +411,7 @@ export async function runContinuity(config: ContinuityConfig, deps: ContinuityDe
       }
     }
     result.score = scored;
+    result.trace!.finishedAt = deps.now().toISOString();
     return result;
   }
 

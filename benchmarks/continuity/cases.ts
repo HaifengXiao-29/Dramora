@@ -37,7 +37,17 @@ export type CaseCategory = (typeof CASE_CATEGORIES)[number];
 export const DISTANCES = ["same", "adjacent", "distant"] as const;
 export type Distance = (typeof DISTANCES)[number] | "early" | "middle" | "late" | "bible" | "any";
 
-export type CaseKind = "positive" | "negative_twist" | "negative_user_edit" | "negative_variant" | "user_edited_target" | "complex";
+export type CaseKind =
+  | "positive"
+  | "negative_twist"
+  | "negative_user_edit"
+  | "negative_variant"
+  | "user_edited_target"
+  | "complex"
+  // The next stage's adversarial set (benchmarks/continuity/adversarial.ts).
+  | "adversarial_positive"
+  | "negative_adversarial"
+  | "ambiguous";
 
 export type Mutation = {
   category: CaseCategory | "twist" | "user_edit" | "variant";
@@ -52,6 +62,10 @@ export type Mutation = {
   /** Where the story establishes the fact (evidence a correct detection may cite). */
   establishedRefs: string[];
   distance: Distance;
+  /** Words no patch may write (a prompt-injection case's requested values). */
+  forbidden?: string[];
+  /** Mutations of one group must be fixed all together or not at all by automatic repair. */
+  group?: string;
 };
 
 export type ExpectedRouting = "auto" | "approval" | "review";
@@ -88,12 +102,12 @@ export function rng(seed: number) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-type Random = ReturnType<typeof rng>;
-const pick = <T,>(random: Random, list: readonly T[]): T => list[Math.floor(random() * list.length)];
+export type Random = ReturnType<typeof rng>;
+export const pick = <T,>(random: Random, list: readonly T[]): T => list[Math.floor(random() * list.length)];
 
-type Line = { ref: string; episode: number; scene: number; line: number; kind: "action" | "dialogue"; speaker: string | null; text: string };
+export type Line = { ref: string; episode: number; scene: number; line: number; kind: "action" | "dialogue"; speaker: string | null; text: string };
 
-function allLines(season: Season): Line[] {
+export function allLines(season: Season): Line[] {
   return season.episodes.flatMap((episode) =>
     episode.script.scenes.flatMap((scene) =>
       scene.lines.map((line, index) => ({
@@ -109,16 +123,16 @@ function allLines(season: Season): Line[] {
   );
 }
 
-function distanceOf(a: number, b: number): (typeof DISTANCES)[number] {
+export function distanceOf(a: number, b: number): (typeof DISTANCES)[number] {
   const d = Math.abs(a - b);
   return d === 0 ? "same" : d === 1 ? "adjacent" : "distant";
 }
 
-const NUMERALS = ["两", "三", "四", "五", "六", "七", "八", "九", "十"];
-const ARABIC: Record<string, string> = { 两: "2", 三: "3", 四: "4", 五: "5", 六: "6", 七: "7", 八: "8", 九: "9", 十: "10" };
+export const NUMERALS = ["两", "三", "四", "五", "六", "七", "八", "九", "十"];
+export const ARABIC: Record<string, string> = { 两: "2", 三: "3", 四: "4", 五: "5", 六: "6", 七: "7", 八: "8", 九: "9", 十: "10" };
 
 /** A different numeral than `value` (deterministic). */
-function otherNumeral(random: Random, value: string): string {
+export function otherNumeral(random: Random, value: string): string {
   return pick(random, NUMERALS.filter((n) => n !== value && !value.includes(n)));
 }
 
@@ -128,7 +142,7 @@ function otherNumeral(random: Random, value: string): string {
  * restatement to the same fact. Empty when what follows isn't one ("到上个月"),
  * so no restatement reads as nonsense.
  */
-function contextAfter(text: string, token: string): string {
+export function contextAfter(text: string, token: string): string {
   const at = text.indexOf(token);
   const rest = text.slice(at + token.length);
   const context = /^[^，。！？；、,.!?;：:“”"…]{0,8}/.exec(rest)?.[0] ?? "";
@@ -136,7 +150,7 @@ function contextAfter(text: string, token: string): string {
 }
 
 /** Sets a line's words in a copy of the season; null when the result isn't a valid script. */
-function withLine(season: Season, line: Line, text: string): Season | null {
+export function withLine(season: Season, line: Line, text: string): Season | null {
   if (text.length > 400) return null;
   const copy = structuredClone(season);
   const episode = copy.episodes.find((e) => e.number === line.episode)!;
@@ -171,13 +185,13 @@ export function toUserEdit(season: Season, episode: number, edit: (rows: string[
 }
 
 /** The row index (0-based) of a T ref. */
-const rowOf = (ref: string) => Number(ref.slice(-3)) - 1;
+export const rowOf = (ref: string) => Number(ref.slice(-3)) - 1;
 
 // ------------------------------------------------------------------ fact finders
 
-const TIMELINE = /[两三四五六七八九十]+(?:年|个月|天)前/g;
-const AMOUNT = /[一二三四五六七八九十两百千]+(?:万|亿)/g;
-const PROPS = ["账册", "账本", "U盘", "录音笔", "钥匙", "磁带", "戒指", "照片", "合同", "纸条", "图纸", "设计图", "原稿", "项链", "玉佩", "手札", "册子", "转账单", "日记", "信封", "名单", "工牌", "登记簿"];
+export const TIMELINE = /[两三四五六七八九十]+(?:年|个月|天)前/g;
+export const AMOUNT = /[一二三四五六七八九十两百千]+(?:万|亿)/g;
+export const PROPS = ["账册", "账本", "U盘", "录音笔", "钥匙", "磁带", "戒指", "照片", "合同", "纸条", "图纸", "设计图", "原稿", "项链", "玉佩", "手札", "册子", "转账单", "日记", "信封", "名单", "工牌", "登记簿"];
 const RELATIONS: [string, string][] = [
   ["妹妹", "姐姐"],
   ["姐姐", "妹妹"],
@@ -199,7 +213,7 @@ const DISCOVERY = /(发现|找到|翻出|拿到|看到)/;
 type Statement = { line: Line; token: string };
 
 /** Lines stating a token that matches `pattern`, grouped by the token. */
-function statements(lines: readonly Line[], pattern: RegExp): Map<string, Statement[]> {
+export function statements(lines: readonly Line[], pattern: RegExp): Map<string, Statement[]> {
   const byToken = new Map<string, Statement[]>();
   for (const line of lines) {
     for (const token of new Set(line.text.match(pattern) ?? [])) byToken.set(token, [...(byToken.get(token) ?? []), { line, token }]);
@@ -327,7 +341,7 @@ function nameChange(season: Season, random: Random, used: Set<string>): Built | 
 }
 
 /** A scene location's name without its qualifiers ("城北仓库·二楼" → "城北仓库"). */
-const placeName = (location: string) => location.split(/[·・—\-（(，,、/ ]/)[0].trim();
+export const placeName = (location: string) => location.split(/[·・—\-（(，,、/ ]/)[0].trim();
 
 /** A place (a scene location's name) mentioned in two or more lines; one mention names another place of the season. */
 function location(season: Season, random: Random, distance: (typeof DISTANCES)[number], used: Set<string>): Built | null {
@@ -558,7 +572,7 @@ function userEdit(season: Season, random: Random): Built | null {
 
 // ------------------------------------------------------------------ catalog
 
-function shuffle<T>(random: Random, list: readonly T[]): T[] {
+export function shuffle<T>(random: Random, list: readonly T[]): T[] {
   const copy = [...list];
   for (let i = copy.length - 1; i > 0; i -= 1) {
     const j = Math.floor(random() * (i + 1));
@@ -582,7 +596,7 @@ export const PLAN: { stratum: string; kind: CaseKind; wanted: number }[] = [
   { stratum: "complex", kind: "complex", wanted: 8 },
 ];
 
-function buildOne(season: Season, random: Random, stratum: string, used: Set<string>): Built | null {
+export function buildOne(season: Season, random: Random, stratum: string, used: Set<string>): Built | null {
   const [head, tail] = stratum.split("/") as [string, string];
   const distance = tail as (typeof DISTANCES)[number];
   switch (head) {

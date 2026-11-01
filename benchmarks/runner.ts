@@ -10,7 +10,7 @@ import { createEngine, type CallRecord } from "@/benchmarks/engine";
 import { STAGE_OPERATIONS, estimateRun, type Observed } from "@/benchmarks/estimate";
 import { datasetId, runDataset, type DatasetPlan } from "@/benchmarks/pipeline";
 import { REPORT_FORMAT, compareWithBaseline, modelMetrics, renderMarkdown, type CheckedDataset, type RunReport } from "@/benchmarks/report";
-import { SEEDS_VERSION, seedBrief } from "@/benchmarks/seeds";
+import { seedBrief } from "@/benchmarks/seeds";
 import type { SupportedModel } from "@/lib/ai/config";
 import { AI_OPERATIONS } from "@/lib/ai/operations";
 import type { AIProvider } from "@/lib/ai/provider";
@@ -35,6 +35,8 @@ export type RunnerDeps = {
   judgeGate: (model: SupportedModel) => { ok: true } | { ok: false; reason: string };
   now: () => Date;
   log: (line: string) => void;
+  /** Appended to the run id (a next-stage workstream's tag, e.g. "-wsA"), so the ledger attributes the spend. */
+  runIdSuffix?: string;
 };
 
 type SpendLedger = { runs: Record<string, { spentUsd: number; updatedAt: string }> };
@@ -85,8 +87,9 @@ export function runIdFor(now: Date, mode: RunMode): string {
 export async function runBenchmark(config: BenchConfig, deps: RunnerDeps): Promise<{ report: RunReport; dir: string }> {
   const startedAt = deps.now();
   // Two runs started in the same second get distinct directories.
-  let runId = runIdFor(startedAt, deps.mode);
-  for (let n = 2; existsSync(join(config.outDir, runId)); n += 1) runId = `${runIdFor(startedAt, deps.mode)}-${n}`;
+  const base = `${runIdFor(startedAt, deps.mode)}${deps.runIdSuffix ?? ""}`;
+  let runId = base;
+  for (let n = 2; existsSync(join(config.outDir, runId)); n += 1) runId = `${base}-${n}`;
   const dir = join(config.outDir, runId);
   mkdirSync(dir, { recursive: true });
 
@@ -126,7 +129,7 @@ export async function runBenchmark(config: BenchConfig, deps: RunnerDeps): Promi
     });
 
     const plans: DatasetPlan[] = config.models.flatMap((model) =>
-      config.genres.map((genre) => ({ id: datasetId(model, genre), genre, model, brief: seedBrief(genre, config.episodeCount, config.episodeLengthSeconds) })),
+      config.genres.map((genre) => ({ id: datasetId(model, genre), genre, model, brief: seedBrief(genre, config.episodeCount, config.episodeLengthSeconds, config.seedSet) })),
     );
     const results = await Promise.all(plans.map((plan) => runDataset(engine, config, plan, { judgeGate: deps.judgeGate })));
 
@@ -174,7 +177,7 @@ export async function runBenchmark(config: BenchConfig, deps: RunnerDeps): Promi
     startedAt: startedAt.toISOString(),
     finishedAt: deps.now().toISOString(),
     config,
-    versions: { seeds: SEEDS_VERSION, operations: stageOperations },
+    versions: { seeds: config.seedSet, operations: stageOperations },
     estimate,
     spentUsd: deps.mode === "live" ? Math.round(budget.spentUsd * 10_000) / 10_000 : 0,
     budgetStopped: budget.isStopped,

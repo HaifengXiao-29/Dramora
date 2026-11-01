@@ -2,7 +2,7 @@ import type { z } from "zod";
 
 import type { AIOperationName } from "@/lib/ai/operations";
 import { seasonJudgeSchema } from "@/lib/ai/schemas/benchmark";
-import { continuityDetectionSchema, continuityEvaluationSchema, continuityRepairSchema } from "@/lib/ai/schemas/continuity";
+import { continuityAdjudicationSchema, continuityDetectionSchema, continuityEvaluationSchema, continuityRepairSchema } from "@/lib/ai/schemas/continuity";
 import { dramaAnalysisProviderSchema } from "@/lib/ai/schemas/drama-analysis";
 import { dialogueRegenerationSchema, episodeScriptSchema, sceneRegenerationSchema } from "@/lib/ai/schemas/episode";
 import {
@@ -49,4 +49,6 @@ export const PROVIDER_SCHEMAS = {
   detectContinuity: continuityDetectionSchema,
   repairContinuity: continuityRepairSchema,
   evaluateContinuity: continuityEvaluationSchema,
+  // Next-stage benchmark: classes, verdicts and a note per candidate; all fields required, no union.
+  adjudicateContinuity: continuityAdjudicationSchema,
 } as const satisfies Record<AIOperationName, z.ZodType>;

@@ -1,4 +1,5 @@
 import { SUPPORTED_MODELS, type SupportedModel } from "@/lib/ai/config";
+import { SEED_SETS, type SeedSet } from "@/benchmarks/seeds";
 
 /**
  * Benchmark configuration (benchmarks/README.md). Read from BENCH_* variables
@@ -29,6 +30,8 @@ export type BenchConfig = {
   /** The independent judge. */
   judgeModel: SupportedModel;
   genres: BenchGenre[];
+  /** Which fixed seed set the briefs come from (benchmarks/seeds.ts). */
+  seedSet: SeedSet;
   /** Episodes planned in each outline (3–20) and scripts written (the first N). */
   episodeCount: number;
   scriptCount: number;
@@ -52,6 +55,7 @@ export const DEFAULT_BENCH_CONFIG: BenchConfig = {
   models: ["claude-sonnet-5-5"],
   judgeModel: "claude-opus-5-5",
   genres: [...BENCH_GENRES],
+  seedSet: "seeds-v1",
   episodeCount: 10,
   scriptCount: 3,
   episodeLengthSeconds: 90,
@@ -104,6 +108,7 @@ export function readBenchConfig(env: Readonly<Record<string, string | undefined>
     models: list(env.BENCH_MODELS, SUPPORTED_MODELS, "BENCH_MODELS") ?? d.models,
     judgeModel: model(env.BENCH_JUDGE_MODEL, "BENCH_JUDGE_MODEL") ?? d.judgeModel,
     genres: list(env.BENCH_GENRES, BENCH_GENRES, "BENCH_GENRES") ?? d.genres,
+    seedSet: list(env.BENCH_SEED_SET, Object.keys(SEED_SETS) as SeedSet[], "BENCH_SEED_SET")?.[0] ?? d.seedSet,
     episodeCount,
     scriptCount,
     episodeLengthSeconds: number(env.BENCH_EPISODE_SECONDS, "BENCH_EPISODE_SECONDS", 60, 180) ?? d.episodeLengthSeconds,

@@ -73,7 +73,7 @@ const key = (model: SupportedModel, stage: BenchStage) => `${model}/${stage}`;
 
 export function estimateRun(config: BenchConfig, observed: Observed = {}): RunEstimate {
   const lines: EstimateLine[] = [];
-  const brief = seedBrief(config.genres[0] ?? "romance", config.episodeCount, config.episodeLengthSeconds);
+  const brief = seedBrief(config.genres[0] ?? "romance", config.episodeCount, config.episodeLengthSeconds, config.seedSet);
   const bibleInput = estimateRequestTokens(
     STORY_SYSTEM_PROMPT,
     buildStoryBiblePrompt({ brief, inspiration: null, previous: null, direction: null }),

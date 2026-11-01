@@ -282,6 +282,8 @@ describe("schema versions", () => {
       // v2: up to six patches per issue (validation only; the provider schema is v1's).
       repairContinuity: "continuity-repair-v2",
       evaluateContinuity: "continuity-eval-v1",
+      // Next-stage benchmark only: introduced with storable strings.
+      adjudicateContinuity: "continuity-adjudicate-v1",
       // Introduced with storable strings (R-15 phase 2): locations keyed by group and location numbers.
       extractLocations: "locations-v1",
     });

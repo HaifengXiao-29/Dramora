@@ -1,0 +1,11 @@
+{
+  "approval": null,
+  "baselineLedgerUsd": 57.77,
+  "globalBudgetUsd": 30,
+  "workstreamCapsUsd": {
+    "A": 12,
+    "B": 8,
+    "C": 7,
+    "D": 5
+  }
+}

@@ -9,7 +9,7 @@ import type { BenchGenre } from "@/benchmarks/config";
  * Every character is an adult; none is a real person.
  */
 
-export const SEEDS_VERSION = "seeds-v1";
+export const SEEDS_VERSION = "seeds-v1" as const;
 
 type Seed = Omit<StoryBrief, "episodeCount" | "episodeLengthSeconds">;
 
@@ -61,7 +61,65 @@ const SEEDS: Record<BenchGenre, Seed> = {
   },
 };
 
-/** The brief of a genre's seed, with the run's episode count and length. */
-export function seedBrief(genre: BenchGenre, episodeCount: number, episodeLengthSeconds: number): StoryBrief {
-  return { ...SEEDS[genre], episodeCount, episodeLengthSeconds };
+/**
+ * A second, independent set (2026-10-30): new premises no earlier run used, so
+ * seasons generated from them are unseen by every prompt, guard and case built
+ * so far — the blind natural-script benchmark and the long-context season
+ * (docs/continuity/next-stage-adversarial-evaluation-plan.md). Same rules:
+ * fixed text, adults only, no real person.
+ */
+const SEEDS_V2: Record<BenchGenre, Seed> = {
+  romance: {
+    title: "错位的婚礼请柬",
+    premise:
+      "31岁的婚礼策划师许清禾接下一单天价婚礼，新郎竟是她五年前不告而别的前男友江屿。婚礼只剩三十天，新娘家族要求一切完美，江屿却在每次彩排时故意出错。许清禾在旧仓库找到一箱当年寄错地址的信，才发现当年离开的人另有隐情，而这场婚礼本身就是一个局。",
+    genre: "Romance",
+    tone: "虐中带甜，节奏紧凑",
+    targetAudience: "喜欢破镜重圆和职场情感的女性观众",
+    platform: "Short-drama app",
+  },
+  revenge: {
+    title: "拍卖槌落下之前",
+    premise:
+      "42岁的古董修复师梁砚秋被合伙人做局，用一件赝品青花瓷让她倾家荡产、名誉扫地。八年后她以匿名买家的身份重回拍卖行，手里握着当年那件瓷器的修复记录。她要在年度春拍落槌之前，让做局的三个人一个接一个在众人面前露出马脚。",
+    genre: "Revenge",
+    tone: "冷峻、步步为营、反转不断",
+    targetAudience: "喜欢复仇和行业秘闻的观众",
+    platform: "Short-drama app",
+  },
+  suspense: {
+    title: "末班地铁",
+    premise:
+      "地铁调度员周远舟在夜班监控里看见一个早已去世的同事走进末班车车厢。第二天，那节车厢的一名乘客失踪，监控却显示没有任何人下车。警方认定是设备故障，周远舟却在同事的遗物里找到一张写有下一个失踪日期的车票。他必须在那一天到来之前，弄清末班车上到底发生了什么。",
+    genre: "Suspense",
+    tone: "幽闭、紧张、线索层层递进",
+    targetAudience: "喜欢都市悬疑和心理惊悚的观众",
+    platform: "Short-drama app",
+  },
+  comedy: {
+    title: "我在相亲角替老板摆摊",
+    premise:
+      "28岁的程序员唐小鱼为了凑够首付，周末接了个怪活：替身价过亿却社恐的老板顾北辰去公园相亲角挂简历、筛对象。她把老板的条件写得天花乱坠，结果引来一群阿姨抢人，其中一位竟是老板失散多年的亲姨妈。为了不穿帮，唐小鱼只能假扮老板的“经纪人”，越演越真。",
+    genre: "Comedy",
+    tone: "轻快、误会叠加、温情收尾",
+    targetAudience: "喜欢职场喜剧和家庭温情的年轻观众",
+    platform: "Short-drama app",
+  },
+  fantasy: {
+    title: "当铺收的是记忆",
+    premise:
+      "城南有一家只在雨夜开门的当铺，掌柜沈不言收的不是金银，而是客人最珍贵的一段记忆，换来一个心愿。35岁的沈不言每收一段记忆，自己就会多出一段别人的人生。某夜，一位女子来当的记忆里，出现了沈不言自己的脸——那是他从未经历过的一生，而女子说，她要来赎回的正是他。",
+    genre: "Fantasy",
+    tone: "东方奇幻、宿命、悬念递进",
+    targetAudience: "喜欢东方奇幻和情感悬疑的观众",
+    platform: "Short-drama app",
+  },
+};
+
+export const SEED_SETS = { "seeds-v1": SEEDS, "seeds-v2": SEEDS_V2 } as const;
+export type SeedSet = keyof typeof SEED_SETS;
+
+/** The brief of a genre's seed (from `set`, default the original set), with the run's episode count and length. */
+export function seedBrief(genre: BenchGenre, episodeCount: number, episodeLengthSeconds: number, set: SeedSet = SEEDS_VERSION): StoryBrief {
+  return { ...SEED_SETS[set][genre], episodeCount, episodeLengthSeconds };
 }
