@@ -1,11 +1,12 @@
 # Script Doctor V2 — next-stage adversarial evaluation plan (Stage A)
 
 Status: Stage A (plan, infrastructure, deterministic tests and dry run) was finished
-2026-10-31 without a live call. **Workstream A was approved by the PO on 2026-10-31 and ran
-on 2026-11-01 (UTC), spending $4.67 of its $12 cap; results:
-`benchmarks/continuity/findings-2026-11-01-workstream-a.md`.** B, C and D still refuse
-(`approvedWorkstreams: ["A"]` in `benchmarks/plans/next-stage-budget.json`); each needs its
-own approval.
+2026-10-31 without a live call. **Workstream A** (approved 2026-10-31) ran 2026-11-01 UTC,
+$4.67 of its $12 cap: `benchmarks/continuity/findings-2026-11-01-workstream-a.md`.
+**Workstream C** (approved 2026-11-01) ran the same day, $5.86 of its $7 cap, 21 of 23 cases
+(2 not reached under the cap): `benchmarks/continuity/findings-2026-11-01-workstream-c.md`.
+B and D still refuse (`approvedWorkstreams: ["A", "C"]` in
+`benchmarks/plans/next-stage-budget.json`); each needs its own approval.
 
 Companion files:
 

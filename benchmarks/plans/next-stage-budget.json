@@ -2,10 +2,11 @@
   "approval": {
     "by": "Product Owner",
     "at": "2026-10-31",
-    "note": "\"Approve A only\", the answer to \"Which live work do you approve, once you've confirmed the console balance?\"; $30 global budget with caps A $12, B $8, C $7, D $5; run workstream A only (adjudicate compile check, generation, blind run), then report; guards-v2 unchanged. B, C and D each need a new approval."
+    "note": "\"Approve A only\", the answer to \"Which live work do you approve, once you've confirmed the console balance?\"; $30 global budget with caps A $12, B $8, C $7, D $5; run workstream A only (adjudicate compile check, generation, blind run), then report; guards-v2 unchanged. B, C and D each need a new approval. 2026-11-01: \"Approve C next\": workstream C (adversarial repair safety, cap $7), guards-v2 unchanged; B and D still need approval."
   },
   "approvedWorkstreams": [
-    "A"
+    "A",
+    "C"
   ],
   "baselineLedgerUsd": 57.77,
   "globalBudgetUsd": 30,
