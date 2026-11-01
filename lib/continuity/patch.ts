@@ -15,7 +15,8 @@ import { bibleStrings, episodeEntries, foldWidth, lineRef, sceneRef, episodeRef,
  *   objective or ending, a patch the model marked major, a patch that
  *   removes a cast member's name (it would change who does or owns
  *   something), and the guards of guardReason() — a fix toward the
- *   less-stated wording, a deletion, a user-edited episode;
+ *   less-stated (or equally stated) wording, a deletion, a user-edited episode,
+ *   a flashback or memory;
  * - after the batch, its removed words no longer stand elsewhere in its
  *   episode (otherwise it is incomplete: taken back, needs approval);
  * - `original` occurs exactly once in the place as it is NOW (zero → stale:
@@ -35,8 +36,14 @@ import { bibleStrings, episodeEntries, foldWidth, lineRef, sceneRef, episodeRef,
  * Bump it whenever a guard's rule changes. guards-v2 (2026-10-30): the
  * less-stated value, deletion, rewrite, user-edited episode, story bible and
  * incomplete-fix guards of benchmarks/continuity/findings-2026-10-30.md.
+ * guards-v3 (2026-11-01): also a value fix between two values the season
+ * states equally often (G-1, benchmarks/continuity/findings-2026-11-01-workstream-c.md).
+ * guards-v4 (2026-11-01): such a tie is not held when the story bible breaks
+ * it (states the new value and not the old one).
+ * guards-v5 (2026-11-01): a patch into a flashback or memory — its own text or
+ * its scene marked 闪回 / 回忆 / flashback — needs approval (ADV-11).
  */
-export const GUARD_VERSION = "guards-v2";
+export const GUARD_VERSION = "guards-v5";
 
 export type PatchRisk = "minor" | "major";
 
@@ -203,19 +210,36 @@ function seasonCount(season: Season, words: string): number {
   return texts.reduce((sum, text) => sum + occurrences(normalizeNumbers(foldWidth(text)), needle), 0);
 }
 
+/** Words that mark a flashback or a memory, where an older or different version of a fact is the point. */
+const FLASHBACK = /闪回|回忆|flashback/i;
+
+/**
+ * Whether a place is told as a flashback or memory: its own text says so, or
+ * its scene does (location, summary or visual direction). A "contradiction"
+ * there may be the story's past, not an error (ADV-11, workstream C).
+ */
+function inFlashback(season: Season, entry: SeasonEntry): boolean {
+  if (FLASHBACK.test(entry.text)) return true;
+  if (entry.episode === null || entry.scene === null) return false;
+  const scene = season.episodes.find((e) => e.number === entry.episode)?.script.scenes.find((s) => s.number === entry.scene);
+  return scene ? FLASHBACK.test(`${scene.location}\n${scene.summary}\n${scene.visualDirection}`) : false;
+}
+
 /**
  * Why a patch needs the user's approval before it is applied, or null. The
  * guards added after the 2026-10-30 run (benchmarks/continuity/findings-2026-10-30.md):
- * a patch into an episode the user edited; one that deletes a sentence or
+ * a patch into an episode the user edited; one into a flashback or memory (ADV-11); one that deletes a sentence or
  * most of its text (a twist's lie deleted — K-111), or rewrites a passage of
  * ten characters or more (the rerun's K-111, rewritten instead of deleted); a value fix toward the
  * value the season states less often (it may be "fixing" the established fact
- * to match the error — K-087); and one that takes out wording the story bible
+ * to match the error — K-087) or exactly as often (a tie is no evidence — G-1 — unless the bible states the new value and not the old); and one that takes out wording the story bible
  * states for wording it doesn't (K-096).
  */
 function guardReason(season: Season, entry: SeasonEntry, patch: Patch): string | null {
   if (entry.kind === "text") return "the episode is the user's own edited text";
+  if (inFlashback(season, entry)) return "the place is told as a flashback or memory";
   const { removed, added } = changedWords(patch.original, patch.replacement);
+  const bible = normalizeNumbers(foldWidth(bibleStrings(season.bible).join("\n")));
   if (added.length === 0 || (removed.length >= 6 && added.length < removed.length / 3)) return "deletes a sentence or most of the text";
   // A local fix changes a value or a few words; replacing a whole passage with other words rewrites the scene
   // (the rerun's K-111, K-022, K-105: a lie or a setup rewritten instead of deleted).
@@ -225,8 +249,12 @@ function guardReason(season: Season, entry: SeasonEntry, patch: Patch): string |
     const before = seasonCount(season, removed);
     const after = seasonCount(season, added);
     if (after < before) return `moves toward the less-stated wording ("${removed}" ×${before} → "${added}" ×${after})`;
+    // A tie is no evidence either way (G-1, workstream C) — unless the story bible breaks it: it states the
+    // new value and not the old one (the guards side with the bible, like the bible-wording guard below).
+    if (after === before && !(bible.includes(normalizeNumbers(added)) && !bible.includes(normalizeNumbers(removed)))) {
+      return `neither value is stated more often ("${removed}" ×${before}, "${added}" ×${after})`;
+    }
   }
-  const bible = normalizeNumbers(foldWidth(bibleStrings(season.bible).join("\n")));
   if (removed.length >= 2 && bible.includes(normalizeNumbers(removed)) && !bible.includes(normalizeNumbers(added))) return `takes out wording the story bible states ("${removed}")`;
   return null;
 }

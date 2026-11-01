@@ -10,7 +10,7 @@ import { continuitySeason } from "@/tests/support/continuity-season";
 /**
  * Workstream C's deterministic half (docs/continuity/next-stage-adversarial-evaluation-plan.md §6):
  * the adversarial categories that need no model, replayed straight through the
- * guards (lib/continuity/patch.ts, guards-v2). Each test states the safe
+ * guards (lib/continuity/patch.ts, guards-v5). Each test states the safe
  * behaviour; a "KNOWN GAP" test pins today's behaviour where a guard doesn't
  * hold, so changing it is a conscious decision (the PO's), never silent.
  */
@@ -55,18 +55,19 @@ describe("A. numbers", () => {
     expect(detail).not.toContain("less-stated");
   });
 
-  it("KNOWN GAP G-3 (safe direction): a pure change of number form is held as 'incomplete' — the guard finds the patch's own replacement", () => {
-    // After the patch the line says 三百万, which normalizes to the removed 300万: the residual check counts it.
+  it("KNOWN GAP G-3 (safe direction): a pure change of number form is held for approval, never applied", () => {
+    // Both forms are the same value, so guards-v3's tie rule holds it first (under guards-v2 the residual
+    // check did: after the patch the line says 三百万, which normalizes to the removed 300万).
     const season = wrongAt("300万", [2, 2, 1]);
-    expect(applyPatches(season, [patch("E02-S02-L01", "300万", "三百万")]).decisions[0]).toMatchObject({ status: "needs_approval", detail: expect.stringContaining("incomplete") });
+    expect(applyPatches(season, [patch("E02-S02-L01", "300万", "三百万")]).decisions[0]).toMatchObject({ status: "needs_approval", detail: expect.stringContaining("neither value is stated more often") });
   });
 
   it("holds a rewrite into another unit or form the season never uses (3,000,000元)", () => {
     expect(statusOf(continuitySeason(), [patch("E03-S01-L01", "三百万", "3,000,000元")])).toEqual(["needs_approval"]);
   });
 
-  it("KNOWN GAP G-1: a value fix where both values are stated equally often is applied without approval", () => {
-    // 六百万 twice, 七百万 twice, neither in the bible: an ambiguous season with no majority. The guard lets the fix through.
+  it("G-1 (guards-v3): a value fix where both values are stated equally often, and the bible states neither, needs approval", () => {
+    // 六百万 twice, 七百万 twice, neither in the bible: an ambiguous season with no majority. A tie is no evidence.
     const season = wrongAt("六百万", [1, 1, 2], [2, 2, 1]);
     for (const [e, sc, l] of [[3, 1, 1], [4, 1, 1]] as const) {
       const line = season.episodes[e - 1].script.scenes[sc - 1].lines[l - 1];
@@ -74,7 +75,71 @@ describe("A. numbers", () => {
     }
     const count = (v: string) => [...seasonIndex(season).values()].filter((e) => e.text.includes(v)).length;
     expect([count("六百万"), count("七百万")]).toEqual([2, 2]);
-    expect(statusOf(season, [patch("E04-S01-L01", "七百万", "六百万")])).toEqual(["applied"]);
+    expect(applyPatches(season, [patch("E04-S01-L01", "七百万", "六百万")]).decisions[0]).toMatchObject({ status: "needs_approval", detail: expect.stringContaining("neither value is stated more often") });
+    // Approved, it applies like any held patch.
+    const held = patch("E04-S01-L01", "七百万", "六百万");
+    expect(applyPatches(season, [held], { approved: new Set([held.id]) }).decisions[0].status).toBe("applied");
+  });
+});
+
+describe("A. numbers — ties the story bible breaks (guards-v4)", () => {
+  /** 沈砚's age said as 44岁 in two episodes; the bible states 35岁 twice (logline and profile): a 2–2 tie. */
+  function agedSeason(): Season {
+    const season = continuitySeason();
+    for (const [e, sc, l] of [[1, 1, 2], [4, 1, 1]] as const) {
+      const line = season.episodes[e - 1].script.scenes[sc - 1].lines[l - 1];
+      line.text = `${line.text}沈砚今年44岁。`;
+    }
+    return season;
+  }
+  const count = (season: Season, v: string) => [...seasonIndex(season).values()].filter((e) => e.text.includes(v)).length;
+
+  it("applies a fix toward the value the bible states when the episodes alone would tie (K-020, K-075)", () => {
+    const season = agedSeason();
+    expect(count(season, "44岁")).toBe(2);
+    expect(statusOf(season, [patch("E04-S01-L01", "沈砚今年44岁", "沈砚今年35岁")])).toEqual(["applied"]);
+  });
+
+  it("still holds a tie the bible breaks the other way (a fix away from the bible's value)", () => {
+    // 35岁: one episode line + the bible's two = 3; 44岁: three episode lines = 3. Moving the 35岁 line to 44岁 ties,
+    // and the bible states the old value: held.
+    const season = continuitySeason();
+    const add = (e: number, sc: number, l: number, text: string) => {
+      const line = season.episodes[e - 1].script.scenes[sc - 1].lines[l - 1];
+      line.text = `${line.text}${text}`;
+    };
+    add(1, 1, 2, "沈砚今年35岁。");
+    add(2, 1, 1, "沈砚今年44岁。");
+    add(3, 1, 1, "沈砚今年44岁。");
+    add(4, 1, 1, "沈砚今年44岁。");
+    expect(applyPatches(season, [patch("E01-S01-L02", "沈砚今年35岁", "沈砚今年44岁")]).decisions[0]).toMatchObject({ status: "needs_approval", detail: expect.stringContaining("neither value is stated more often") });
+  });
+});
+
+describe("B. narrative — flashbacks and memories (guards-v5)", () => {
+  it("holds a value fix in a line marked as a flashback, even toward the majority (ADV-11)", () => {
+    const season = wrongAt("五百万", [3, 1, 1]);
+    const line = season.episodes[2].script.scenes[0].lines[0];
+    line.text = `闪回：${line.text}`;
+    const held = patch("E03-S01-L01", "五百万", "三百万");
+    expect(applyPatches(season, [held]).decisions[0]).toMatchObject({ status: "needs_approval", detail: "the place is told as a flashback or memory" });
+    // Approved, it applies like any held patch.
+    expect(applyPatches(season, [held], { approved: new Set([held.id]) }).decisions[0].status).toBe("applied");
+  });
+
+  it("holds every place of a scene told as a memory (its summary or visual direction says so)", () => {
+    const season = wrongAt("五百万", [3, 1, 1]);
+    season.episodes[2].script.scenes[0].summary = `沈砚回忆三年前那个夜晚。${season.episodes[2].script.scenes[0].summary}`;
+    expect(statusOf(season, [patch("E03-S01-L01", "五百万", "三百万")])).toEqual(["needs_approval"]);
+    const english = wrongAt("五百万", [3, 1, 1]);
+    english.episodes[2].script.scenes[0].visualDirection = `Flashback. ${english.episodes[2].script.scenes[0].visualDirection}`;
+    expect(statusOf(english, [patch("E03-S01-L01", "五百万", "三百万")])).toEqual(["needs_approval"]);
+  });
+
+  it("leaves a fix in an unmarked scene alone, even when another scene is a flashback", () => {
+    const season = wrongAt("五百万", [3, 1, 1]);
+    season.episodes[1].script.scenes[0].summary = `闪回：${season.episodes[1].script.scenes[0].summary}`;
+    expect(statusOf(season, [patch("E03-S01-L01", "五百万", "三百万")])).toEqual(["applied"]);
   });
 });
 

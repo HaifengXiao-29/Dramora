@@ -5,7 +5,10 @@ Status: Stage A (plan, infrastructure, deterministic tests and dry run) was fini
 $4.67 of its $12 cap: `benchmarks/continuity/findings-2026-11-01-workstream-a.md`.
 **Workstream C** (approved 2026-11-01) ran the same day, $5.86 of its $7 cap, 21 of 23 cases
 (2 not reached under the cap): `benchmarks/continuity/findings-2026-11-01-workstream-c.md`.
-B and D still refuse (`approvedWorkstreams: ["A", "C"]` in
+G-1 was then built (guards-v3: a tie needs approval), refined with the story bible
+(guards-v4: a tie the bible breaks isn't held), followed by a flashback guard (guards-v5:
+a patch into a flashback or memory needs approval); each replayed offline on 244 real
+patches (same file). B and D still refuse (`approvedWorkstreams: ["A", "C"]` in
 `benchmarks/plans/next-stage-budget.json`); each needs its own approval.
 
 Companion files:

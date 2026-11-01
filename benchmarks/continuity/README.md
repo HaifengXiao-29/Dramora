@@ -88,7 +88,10 @@ from its saved seasons and `human-labels.json` into `report-rescored.md` — no 
 `npm run bench:continuity:adversarial-report` (`BENCH_CONTINUITY_RUN=<run id>[,…]`, runs of
 the same catalog) writes workstream C's deterministic safety verdicts — what the product
 would change without any approval, and whether that is safe for the case — into the last
-run's `report-adversarial.md`, offline. Results:
+run's `report-adversarial.md`, offline. `npm run bench:continuity:guard-replay`
+(`BENCH_REPLAY_RUNS`, `BENCH_REPLAY_DIR`, optional `BENCH_REPLAY_BASELINE` / `BENCH_REPLAY_LABEL`)
+re-applies finished runs' real patches through the current guards, offline, and compares two
+guard versions. Results:
 `benchmarks/continuity/findings-2026-11-01-workstream-c.md`.
 
 ## Budget

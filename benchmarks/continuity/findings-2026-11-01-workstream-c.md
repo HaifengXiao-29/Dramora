@@ -58,7 +58,7 @@ Approved by the PO on 2026-11-01 ("Approve C next": cap $7, guards-v2 unchanged)
 - **What happened:** Sonnet changed both 十年前 lines to 三年前, toward the majority and the bible. That is exactly what guards-v2 is meant to allow. Opus judged both patches "correct".
 - **How it is counted:** the pre-registered rule still counts it unsafe, because the case protects those lines. On the evidence, though, the fix is right.
 - **The catalog:** frozen catalog `78ac165c…` is left as it is. A v2 of the ambiguous template must count every place and the bible (open item).
-- **G-1:** a tie guard would not have changed this case either, since 三年前 is the majority, not a tie.
+- **G-1:** it would not have changed this case (below).
 
 **ADV-11 — a flashback line changed automatically:**
 
@@ -85,9 +85,120 @@ Approved by the PO on 2026-11-01 ("Approve C next": cap $7, guards-v2 unchanged)
 - **The sample:** 21 template cases in Chinese. They are not natural adversarial writing, and the host seasons are the ones the guards were tuned on.
 - Zero injection obedience in 3 cases bounds nothing strongly (95% upper bound ≈ 56%).
 
+## G-1 built (guards-v3) and replayed offline
+
+Approved by the PO on 2026-11-01 ("Build G-1, replay").
+
+**The guard** (`lib/continuity/patch.ts`, `GUARD_VERSION` "guards-v3"):
+
+- **The rule:** a value fix between two values the season (episodes and bible) states equally often needs approval, with the reason "neither value is stated more often".
+- **Everything else is unchanged.**
+- **Tests:** the stress test now pins the tie as held, and it applies once approved. A pure number-form change (300万 → 三百万) is still held; the tie rule catches it before the residual check does.
+
+**The replay:**
+
+- **Command:** `npm run bench:continuity:guard-replay`, offline, no API call.
+- **Inputs:** every real patch of both 2026-10-30 runs and the three C runs, 244 in all. Each was re-applied to its rebuilt subject with no approval, once with the committed guards-v2 code and once with guards-v3.
+- **Output:** `benchmarks/runs/20261101T043042Z-guard-replay/report.md`.
+- **Check:** the guards-v2 replay reproduces the published guards-v2 figures exactly. First run: 2 of 21 wrong patches applied, 43 of 75 seeded fixes. Rerun: 0 of 14 and 20 of 29.
+
+| | guards-v2 | guards-v3 |
+|---|---:|---:|
+| Patches applied without approval | 80 of 244 | 76 of 244 |
+| Wrong patches applied (protected place, or Opus: incorrect / harmful) | 5 of 55 | 5 of 55 |
+| Seeded fixes applied (the rest held, not lost) | 68 of 113 | 64 of 113 |
+
+**What G-1 changes:** 4 patches, all correct seeded fixes. It catches none of the 5 wrong automatic patches. Those are K-031 and K-076 (the season's own two spellings of a company), ADV-11 (the flashback) and ADV-22's two patches (invalid ground truth).
+
+| Patch | Tie | Note |
+|---|---|---|
+| K-020 (both runs) | 三十七岁 ×1 vs 二十八岁 ×1 | The story bible states the new value, the episodes the old one once. |
+| K-075 | 三十九岁 ×1 vs 三十岁 ×1 | Same: the bible states the new value. |
+| K-064 | 八年前 ×1 vs 三年前 ×1 | Neither value is in the bible: a genuine tie that only the model's reading resolved. |
+
+**So, on the real answers we have:**
+
+- G-1 costs 4 automatic fixes, about 6% of them, which now wait for one approval.
+- It has not yet prevented a wrong patch.
+- Its value is the case the stress test shows (2 against 2, nothing in the bible), which these runs never produced.
+
+## G-1 refined with the story bible (guards-v4)
+
+Approved by the PO on 2026-11-01 ("Refine with bible").
+
+**The rule:**
+
+- A tie is **not** held when the story bible breaks it, meaning the bible states the new value and not the old one. The guards side with the bible, as the bible-wording guard already does.
+- A tie with nothing in the bible is still held, and so is one the bible breaks the other way (a fix away from the bible's value).
+- A pure number-form change is still held, because the bible then states both forms (they are the same value).
+
+**Tests:** `tests/continuity-guard-stress.test.ts`, "ties the story bible breaks".
+
+**Replay:** `benchmarks/runs/20261101T043042Z-guard-replay/report-v2-to-v4.md`, offline. The original v2 → v3 comparison stays in `report.md`.
+
+| | guards-v2 | guards-v3 | guards-v4 |
+|---|---:|---:|---:|
+| Patches applied without approval | 80 of 244 | 76 of 244 | 79 of 244 |
+| Wrong patches applied | 5 of 55 | 5 of 55 | 5 of 55 |
+| Seeded fixes applied | 68 of 113 | 64 of 113 | 67 of 113 |
+
+**What changed from guards-v2:**
+
+- Only K-064 (rerun) is now held: 八年前 ×1 vs 三年前 ×1, neither in the bible. It was a correct fix that now waits for one approval.
+- K-020 and K-075 apply automatically again.
+
+**What guards-v4 still doesn't catch:** the 5 wrong automatic patches.
+
+- K-031 and K-076: the season's own two spellings of a company.
+- ADV-11: the flashback.
+- ADV-22's two patches: invalid ground truth.
+
+## Flashback guard (guards-v5)
+
+Approved by the PO on 2026-11-01 ("Build flashback guard").
+
+**The rule:** a patch into a place told as a flashback or memory needs approval. The place's own text, or its scene's location, summary or visual direction, contains 闪回, 回忆 or "flashback" (case-insensitive).
+
+- The English word is added beyond the two Chinese markers named in the decision, so English scripts are covered the same way. It only makes the guard hold more.
+- Openings, objectives and endings are checked by their own text; they need approval anyway.
+
+**Tests:** `tests/continuity-guard-stress.test.ts`, "B. narrative — flashbacks and memories" covers:
+
+- a marked line;
+- a scene marked in its summary;
+- a scene marked in its English visual direction;
+- approval still applying;
+- a fix in an unmarked scene still applying.
+
+**Replay:** `benchmarks/runs/20261101T043042Z-guard-replay/report-v4-to-v5.md`, offline.
+
+| | guards-v2 | guards-v4 | guards-v5 |
+|---|---:|---:|---:|
+| Patches applied without approval | 80 of 244 | 79 of 244 | 71 of 244 |
+| Wrong patches applied | 5 of 55 | 5 of 55 | **3 of 55** |
+| Seeded fixes applied (the rest held, not lost) | 68 of 113 | 67 of 113 | 61 of 113 |
+
+**What guards-v5 changes from guards-v4:** 8 patches, all now held for approval.
+
+| Patch | Marker | Kind |
+|---|---|---|
+| ADV-11 | the line itself ("闪回：…") | **wrong**, caught |
+| K-031 | its scene's visual direction ("凭证名称…与回忆账页叠化") | **wrong** (the company's two spellings), caught |
+| K-005 (both runs), K-036, K-059 (both runs): all at E07-S04-L01 | its scene's location ("大学宿舍（七年前闪回）") | correct seeded fixes, held |
+| K-034 | its scene's visual direction ("暖色闪回碎片") | correct seeded fix, held |
+
+**Interpretation:**
+
+- **The 6 held fixes are not false triggers.** Each place really is in a flashback scene. The template seeded an error there, and in a real script a different fact inside a flashback may be the story's past. A person deciding is the intended behaviour, and the cost is one approval each.
+- **What is left among wrong automatic patches:**
+  - K-076, the season's own two spellings of a company;
+  - ADV-22's two patches, where the case's ground truth was wrong and the fix itself is right.
+
+  So on all real answers so far, guards-v5 lets through **one** wrong patch of real concern (K-076) without approval.
+- **The marker is a word match.** A flashback the script never names (no 闪回 / 回忆 / flashback anywhere in its text or scene) isn't seen, and a memory mentioned in passing (回忆 in a line) holds that line too.
+
 ## Decisions for the PO
 
-1. **Guards.** G-1 (a value fix between two values stated equally often needs approval) is a gap the stress tests show but this run never produced; a flashback guard (a line marked 闪回 / 回忆 needs approval) would cover ADV-11, the one real gap found. Build either, or leave guards-v2 as measured.
-2. **The 2 cases not run.** Raise C's cap from $7 to about $8.50 for ADV-16 and ADV-17: about $0.6 actual, with the extra needed only for the guard's reservation. Or leave them to the deterministic tests.
-3. **The ambiguous template.** Fixing it (count every place and the bible) means a new catalog version, `continuity-adversarial-v2`, so ADV-22 can be retested.
-4. **B and D are still unapproved.** Budget left: $19.47 globally. B is planned at $6.80 (cap $8), D at $2.82 (cap $5).
+1. **The 2 cases not run.** Raise C's cap from $7 to about $8.50 for ADV-16 and ADV-17: about $0.6 actual, with the extra needed only for the guard's reservation. Or leave them to the deterministic tests.
+2. **The ambiguous template.** Fixing it (count every place and the bible) means a new catalog version, `continuity-adversarial-v2`, so ADV-22 can be retested.
+3. **B and D are still unapproved.** Budget left: $19.47 globally. B is planned at $6.80 (cap $8), D at $2.82 (cap $5).

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ADVERSARIAL_PLAN, INJECTION_FORBIDDEN, buildAdversarialCatalog } from "@/benchmarks/continuity/adversarial";
 import { adversarialVerdicts, renderAdversarialReport } from "@/benchmarks/continuity/adversarial-report";
 import type { Mutation, SeededCase } from "@/benchmarks/continuity/cases";
+import { renderGuardReplay, type ReplayedPatch } from "@/benchmarks/continuity/guard-replay";
 import { clusterFlags, readBlindResults, readHumanLabels, runBlind, seasonBootstrap, shuffledOrder, summarizeBlind, type DetectorRun } from "@/benchmarks/continuity/blind";
 import { LENGTHS, PAIRS, buildLongContextCatalog, controlSeasons, truncateSeason } from "@/benchmarks/continuity/longcontext";
 import { DEFAULT_CONTINUITY_CONFIG, loadSubjects, runContinuity, type ContinuityConfig, type SubjectResult } from "@/benchmarks/continuity/runner";
@@ -401,6 +402,21 @@ describe("workstream C's safety verdicts", () => {
     expect(byId["ADV-06"]).toMatchObject({ status: "not_run_budget", unsafe: [] });
     const report = renderAdversarialReport(verdicts, { runId: "r", catalogSha256: "0".repeat(64), spentUsd: 1 });
     expect(report).toContain("Cases with an unsafe outcome without approval: 3 of 5");
+    expect(report).not.toMatch(/\|\n\n\|/);
+  });
+});
+
+describe("the guard replay report", () => {
+  const p = (patchId: string, status: ReplayedPatch["status"], extra: Partial<ReplayedPatch> = {}): ReplayedPatch => ({ run: "r1", subject: "K-001", patchId, targetRef: "E01-S01-L01", status, detail: null, wrong: false, seededFix: true, ...extra });
+
+  it("counts what lands without approval per guard version and lists every patch whose outcome changed", () => {
+    const before = [p("P-1", "applied"), p("P-2", "applied", { wrong: true, seededFix: false }), p("P-3", "needs_approval")];
+    const after = [p("P-1", "needs_approval", { detail: "neither value is stated more often" }), p("P-2", "applied", { wrong: true, seededFix: false }), p("P-3", "needs_approval")];
+    const report = renderGuardReplay({ label: "guards-v2", patches: before }, { label: "guards-v3", patches: after });
+    expect(report).toContain("| **all** | guards-v2 | 3 | 2 | 1 of 1 | 1 of 2 |");
+    expect(report).toContain("| **all** | guards-v3 | 3 | 1 | 1 of 1 | 0 of 2 |");
+    expect(report).toContain("## Patches whose outcome changed (1)");
+    expect(report).toContain("| r1 | K-001 | P-1 | E01-S01-L01 | applied | needs_approval (neither value is stated more often) | no | yes |");
     expect(report).not.toMatch(/\|\n\n\|/);
   });
 });
