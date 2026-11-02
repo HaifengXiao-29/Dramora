@@ -371,6 +371,30 @@ export const media = {
         confirm: "Remove location",
         removing: "Removing…",
       },
+      /** The card's reference images (review item R-15, phase 3; location-reference.tsx). Costs and limits are placeholders. */
+      references: {
+        title: "Reference images",
+        hint: "Generate a photorealistic picture of the empty place ({cost} each) from its saved description and approve the one that fits as its visual reference.",
+        generate: "Generate reference",
+        /** After "Generate reference", for screen readers. */
+        generateSr: "image of {name}",
+        /** After "Starting…", for screen readers. */
+        startingSr: "a reference image of {name}",
+        notEnough: "Not enough credits: a reference image costs {cost} and you have {balance}.",
+        left: "{left} of {limit} generations left for {name}.",
+        none: "No reference images yet.",
+        unreadable: "Reference images couldn't be loaded.",
+        /** A reference image's name (alt text, screen-reader suffixes). */
+        imageLabel: "{name} — reference image {number}",
+        disclaimer: "A reference guides future images; it doesn't guarantee an identical place.",
+        /** Why "Generate reference" is disabled (locationGenerateState). */
+        gate: {
+          dirty: "Save your changes first: the image is made from the saved description.",
+          noDescription: "Describe the location and save it first: the image is made from the saved description.",
+          active: "A reference image is being generated. Wait for it to finish.",
+          limit: "You've generated {limit} reference images for {name}, the most allowed.",
+        },
+      },
     },
     /** A scene in a list (location-scenes.tsx). */
     scene: {
@@ -582,7 +606,7 @@ export const media = {
     },
     totals: {
       referencesApproved: "References approved",
-      /** The approved references of all characters. */
+      /** The approved references of all characters and locations. */
       referencesValue: "{approved} of {total}",
       shots: "Shots",
       clipsReady: "Clips ready",
@@ -625,6 +649,7 @@ export const media = {
     limits: {
       stories: "Showing the first {stories} stories with media, newest first (from this project's {scan} newest stories).",
       characters: "Showing the {count} newest characters.",
+      locations: "Showing the {count} locations with the newest reference images.",
       shots: "Showing the {count} newest shots.",
       details: "Some older statuses or files of very busy characters or shots aren't included.",
       totals: "The totals count only what's shown here.",

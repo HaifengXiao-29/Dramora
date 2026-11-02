@@ -207,13 +207,15 @@ npx supabase migration list                      # every local migration now has
 - [ ] Never run `supabase db reset --linked` or
       `supabase migration down --linked` against production: they reset or
       roll back the linked remote database.
-- [ ] History shows 27 migrations, `20261002213000` … `20261018220708`
+- [ ] History shows 28 migrations, `20261002213000` … `20261102020757`
       (`20261012030306_profile_locale`: the interface-language column, R-14;
       additive, deploy it before the i18n code;
       `20261013183208_visual_bible_runs`: the AI look drafts' runs, R-15
       Phase 1; additive, deploy it before the visual-bible code;
       `20261018220708_media_locations`: locations and scene mappings, R-15
-      Phase 2; additive, deploy it before the locations code). In the SQL
+      Phase 2; additive, deploy it before the locations code;
+      `20261102020757_media_location_references`: location reference images,
+      R-15 Phase 3; additive, deploy it before the location-images code). In the SQL
       editor:
       `select version from supabase_migrations.schema_migrations order by version;`
 - [ ] No CHECK constraint was left `NOT VALID`. `20261009120000_hardening`
@@ -674,6 +676,14 @@ No real Gemini call has been made: the facts below are documented by Google
       for places (no person at all, no real person or identifiable private
       place; `tests/visual-bible-location-prompts.test.ts`) — part of the
       content-policy decision above.
+- [ ] Location reference images (review item R-15 Phase 3, decision record
+      D-24) are media jobs (`location_reference`, `MEDIA_CREDIT_COSTS.IMAGE`,
+      provisional) under every media rule above: the gate, the media quota,
+      the per-story limit, the spending caps (each is a Gemini call), refunds
+      and retention. Their prompt asks for the empty place with a stricter
+      content rule (no people at all, no identifiable private place;
+      `tests/media-prompt.test.ts`) — part of the content-policy decision
+      above. A location with images can't be merged away or removed.
 - [ ] **PO** Public copy before `MEDIA_ENABLED=true` with invited users in
       production (§4 item 21): the public pages say the product doesn't
       generate images or video (`lib/content/tools.ts`, the FAQ, the episodes
@@ -1323,6 +1333,7 @@ Database:
 | `20261012030306_profile_locale` | Adds `profiles.locale` (nullable, `en` or `zh-CN`; the interface language a user chose, R-14) and a column-level UPDATE grant to `authenticated` (the owner's row only, through RLS) | No (nullable, no default, no backfill). Code from before it ignores the column; the i18n code reads and writes it, so apply it first. |
 | `20261013183208_visual_bible_runs` | New `visual_bible_runs` table (the AI look drafts' runs, R-15 Phase 1: read-own RLS on granted columns, `service_role` grants, the anonymous-session guard, a lifecycle guard trigger, one processing run per story); drops and re-creates `ops_unsettled_users()` (same arguments, grants and other tools' behaviour, plus a `visual_bible` column); replaces `ops_unsettled_runs` and `ops_ai_failures_daily` (`create or replace`, same columns and grants) with the tool `visual_bible` | No (a new table; no existing table, column or row changes). A maintenance run during the migration waits or fails its lookup once (`ops.unsettled_lookup_failed`). Code from before it reads the extra column harmlessly; the visual-bible code needs the table, so apply it first. |
 | `20261018220708_media_locations` | Replaces `visual_bible_runs_kind_check` with a wider one (adds the kind `locations`; drop and re-add, validated: a scan of `visual_bible_runs`); new `media_locations` and `media_location_scenes` tables (locations and scene mappings, R-15 Phase 2: read-own RLS on granted columns, `service_role` grants, the anonymous-session guard, guard triggers, at most 40 locations per story) and two service-role functions, `media_apply_location_extraction()` and `media_merge_locations()` | No: every existing run is `cast_looks` or `character_look`, which the new check allows; the tables are new and empty. Code from before it never writes the new kind or reads the new tables; the locations code needs them, so apply it first. |
+| `20261102020757_media_location_references` | Location reference images (R-15 Phase 3): `media_jobs` and `media_assets` gain `location_id` (nullable), their kind and subject checks are replaced with wider ones (drop and re-add, validated: a scan of both tables), new foreign keys and indexes; `media_locations` gains `approved_asset_id`; `media_jobs_one_active_idx` is re-created under the same name in the migration's transaction (now on `coalesce(character_id, shot_id, location_id)`); `media_locations_guard()`, `media_jobs_guard()`, `media_jobs_story_in_flight()`, `media_assets_guard()`, `media_assets_tombstone()` and `media_retention_sweep()` are replaced (`create or replace`, the same triggers, owners and grants) with the location added; column grants | No: every existing job and asset is of an old kind with its subject, which the new checks allow; the new columns are null. While the index is re-created inside the transaction, new claims wait for it. Code from before it never writes the new kind or columns; the location-images code needs them, so apply it first. |
 
 None of them should fail on a database built from the earlier migrations; they
 would only fail if objects with the same names had been created by hand. Run

@@ -172,6 +172,7 @@ function overviewOf(extra: Partial<ProjectMediaOverview> = {}): ProjectMediaOver
           }),
           character(JONAH, "Jonah", { latestJob: characterJob("running", { characterId: JONAH }) }),
         ],
+        locations: [],
         shotGroups: [
           group([
             shotEntry(SHOT_A, 1, {
@@ -196,11 +197,11 @@ function overviewOf(extra: Partial<ProjectMediaOverview> = {}): ProjectMediaOver
           group([shotEntry("00000000-0000-4000-8000-0000000005c3", 4)], { episodeVersionId: OLD_VERSION, versionNumber: 1, current: false }),
         ],
       },
-      { id: STORY_2, title: "Second", characters: [character("00000000-0000-4000-8000-0000000000c9", "Wynn", { storyId: STORY_2 })], shotGroups: [] },
+      { id: STORY_2, title: "Second", characters: [character("00000000-0000-4000-8000-0000000000c9", "Wynn", { storyId: STORY_2 })], locations: [], shotGroups: [] },
     ],
-    totals: { characters: 3, referencesApproved: 1, shots: 3, clipsReady: 2, jobsRunning: 2, jobsFailed: 4, jobsRefunded: 3 },
-    limited: { stories: false, characters: false, shots: false, details: false },
-    bounds: { storyScan: 100, stories: 10, characters: 100, shots: 100 },
+    totals: { characters: 3, locations: 0, referencesApproved: 1, shots: 3, clipsReady: 2, jobsRunning: 2, jobsFailed: 4, jobsRefunded: 3 },
+    limited: { stories: false, characters: false, locations: false, shots: false, details: false },
+    bounds: { storyScan: 100, stories: 10, characters: 100, locations: 100, shots: 100 },
     ...extra,
   };
 }
@@ -328,7 +329,7 @@ describe("the project Media tab (live)", () => {
   });
 
   it("says what the bounded reads left out ('showing the first N' / the newest N) and that the totals count what is shown", () => {
-    const html = render(overviewOf({ limited: { stories: true, characters: true, shots: true, details: true } }));
+    const html = render(overviewOf({ limited: { stories: true, characters: true, locations: false, shots: true, details: true } }));
     expect(html).toContain("Showing the first 10 stories with media, newest first (from this project's 100 newest stories).");
     expect(html).toContain("Showing the 100 newest characters.");
     expect(html).toContain("Showing the 100 newest shots.");

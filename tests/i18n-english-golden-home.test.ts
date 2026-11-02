@@ -479,13 +479,14 @@ function mediaOverview(withMedia: boolean): ProjectMediaOverview {
                 latestJob: null,
               },
             ],
+            locations: [],
             shotGroups: [],
           },
         ]
       : [],
-    totals: { characters: withMedia ? 1 : 0, referencesApproved: 0, shots: 0, clipsReady: 0, jobsRunning: 0, jobsFailed: 0, jobsRefunded: 0 },
-    limited: { stories: false, characters: false, shots: false, details: false },
-    bounds: { storyScan: 100, stories: 10, characters: 100, shots: 100 },
+    totals: { characters: withMedia ? 1 : 0, locations: 0, referencesApproved: 0, shots: 0, clipsReady: 0, jobsRunning: 0, jobsFailed: 0, jobsRefunded: 0 },
+    limited: { stories: false, characters: false, locations: false, shots: false, details: false },
+    bounds: { storyScan: 100, stories: 10, characters: 100, locations: 100, shots: 100 },
   };
 }
 
@@ -590,6 +591,7 @@ const POPULATED_MEDIA: ProjectMediaOverview = {
         }),
         mediaCharacter(JONAH, "Jonah", { latestJob: characterJob("running", { characterId: JONAH }) }),
       ],
+      locations: [],
       shotGroups: [
         shotGroup([
           shotEntry(SHOT_A, 1, {
@@ -622,9 +624,9 @@ const POPULATED_MEDIA: ProjectMediaOverview = {
       ],
     },
   ],
-  totals: { characters: 2, referencesApproved: 1, shots: 2, clipsReady: 1, jobsRunning: 2, jobsFailed: 1, jobsRefunded: 1 },
-  limited: { stories: false, characters: false, shots: false, details: false },
-  bounds: { storyScan: 100, stories: 10, characters: 100, shots: 100 },
+  totals: { characters: 2, locations: 0, referencesApproved: 1, shots: 2, clipsReady: 1, jobsRunning: 2, jobsFailed: 1, jobsRefunded: 1 },
+  limited: { stories: false, characters: false, locations: false, shots: false, details: false },
+  bounds: { storyScan: 100, stories: 10, characters: 100, locations: 100, shots: 100 },
 };
 
 /** Puts every mocked read back to a new user's defaults (the locale is the block's). */

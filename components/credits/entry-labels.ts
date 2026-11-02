@@ -39,6 +39,7 @@ export const STORED_DESCRIPTIONS: Readonly<Record<string, readonly [CreditTransa
   "Scene regeneration": ["generation", "scene"],
   "Dialogue regeneration": ["generation", "dialogue"],
   "Character reference image": ["generation", "characterReference"],
+  "Location reference image": ["generation", "locationReference"],
   "Shot keyframe image": ["generation", "keyframe"],
   "Video clip": ["generation", "videoClip"],
   "Cast looks draft": ["generation", "castLooks"],

@@ -56,7 +56,7 @@ export function episodeOutlineCost(episodeCount: number): number {
  * media job (one provider task) through the credit service.
  */
 export const MEDIA_CREDIT_COSTS = {
-  /** A character reference image or a shot's keyframe. */
+  /** A character's or a location's reference image, or a shot's keyframe. */
   IMAGE: 10,
   /** Per second of a clip generated with native audio. */
   VIDEO_PER_SECOND_NATIVE_AUDIO: 20,
@@ -73,6 +73,7 @@ export const MEDIA_CREDIT_COSTS = {
 export function mediaJobCost(job: { kind: MediaJobKind; durationSeconds?: number; audioMode?: VideoAudioMode }): number {
   switch (job.kind) {
     case "character_reference":
+    case "location_reference":
     case "keyframe":
       return MEDIA_CREDIT_COSTS.IMAGE;
     case "video_clip": {

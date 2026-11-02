@@ -2,8 +2,8 @@ import { MEDIA_LIMITS } from "@/lib/config/media";
 import { RATE_LIMITS } from "@/lib/config/rate-limits";
 
 /**
- * Media generation errors (character references, keyframes, clips) and their
- * user-facing messages. Client-safe, like the other tools' error modules: the
+ * Media generation errors (character and location references, keyframes,
+ * clips) and their user-facing messages. Client-safe, like the other tools' error modules: the
  * UI shows these messages and describeMediaFailure(); provider, storage and
  * database failures are logged server-side and mapped to them.
  */
@@ -24,6 +24,12 @@ export const MEDIA_ERROR_MESSAGES = {
   APPEARANCE_REQUIRED: "Describe how the character looks before generating a reference.",
   /** Only a ready reference image generated for this character can become its approved reference. */
   REFERENCE_NOT_APPROVABLE: "That image can't be used as this character's reference.",
+  /** The location's revision isn't the one the page showed (its text was saved in another tab, R-15 phase 3). */
+  LOCATION_CHANGED: "This location's description changed (another tab?). Reload to see the latest, then try again.",
+  /** A location's reference image needs a described place (generating from the name alone is refused). */
+  DESCRIPTION_REQUIRED: "Describe the location before generating a reference image.",
+  /** Only a ready reference image generated for this location can become its approved reference. */
+  LOCATION_REFERENCE_NOT_APPROVABLE: "That image can't be used as this location's reference.",
   /**
    * Video clips with a provider whose commercial-use terms aren't confirmed yet are open only to
    * invited video testers (media_access.video_tester): checked before anything is claimed or charged.
@@ -39,6 +45,7 @@ export const MEDIA_ERROR_MESSAGES = {
   SHOT_IN_USE: "This shot already has generations, so it can't be removed. Add a new shot instead.",
   STORY_NOT_FOUND: "That story doesn't exist or isn't yours.",
   CHARACTER_NOT_FOUND: "That character doesn't exist or isn't yours.",
+  LOCATION_NOT_FOUND: "That location doesn't exist or isn't yours.",
   /** The character's name isn't in the story's current cast. */
   CHARACTER_NOT_IN_STORY: "That character isn't in the story's current cast. Reload the page and try again.",
   EPISODE_VERSION_NOT_FOUND: "That script version doesn't exist or isn't yours.",

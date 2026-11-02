@@ -34,6 +34,8 @@ const mocks = vi.hoisted(() => ({
     startJob: vi.fn(),
     approveReference: vi.fn(),
     clearReference: vi.fn(),
+    approveLocationReference: vi.fn(),
+    clearLocationReference: vi.fn(),
     cancelJob: vi.fn(),
     createShot: vi.fn(),
     updateShot: vi.fn(),
@@ -64,7 +66,10 @@ vi.mock("@/lib/rate-limit", () => ({ consumeRateLimit: mocks.consumeRateLimit, u
 
 import {
   approveKeyframeAction,
+  approveLocationReferenceAction,
   approveReferenceAction,
+  clearLocationReferenceAction,
+  startLocationReferenceAction,
   cancelMediaJobAction,
   clearReferenceAction,
   createShotAction,
@@ -1073,5 +1078,65 @@ describe("refreshMediaAction", () => {
     mocks.runMediaWorker.mockRejectedValue(new Error("boom"));
     await refreshMediaAction();
     await expect(scheduled()[1]()).resolves.toBeUndefined();
+  });
+});
+
+describe("location reference actions (R-15 phase 3)", () => {
+  const LOCATION = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b";
+  const location = (extra: Record<string, unknown> = {}) => ({ id: LOCATION, user_id: USER, story_id: STORY, name: "Harbor office", approved_asset_id: null, revision: 2, ...extra });
+
+  it("starts a location reference as the session's user with the shown revision; a new start is recorded and kicks the worker", async () => {
+    mocks.service.startJob.mockResolvedValue({ jobId: REQUEST, kind: "location_reference", status: "queued", creditsCharged: 10, replayed: false });
+    const result = await startLocationReferenceAction({ requestId: REQUEST, locationId: LOCATION.toUpperCase(), shownRevision: 2 });
+    expect(result).toEqual({ status: "ok", message: "Generating the reference image. It appears here when it's ready." });
+    expect(mocks.service.startJob).toHaveBeenCalledWith(USER, { kind: "location_reference", subjectId: LOCATION, requestId: REQUEST, shownRevision: 2 });
+    expect(mocks.track).toHaveBeenCalledWith("media_job_started", { userId: USER, properties: { kind: "location_reference" } });
+    expect(mocks.after).toHaveBeenCalledTimes(1);
+  });
+
+  it("records no analytics for a refusal that started nothing (a stale page, no description)", async () => {
+    for (const code of ["LOCATION_CHANGED", "DESCRIPTION_REQUIRED", "LOCATION_NOT_FOUND"] as const) {
+      mocks.service.startJob.mockRejectedValueOnce(new MediaError(code));
+      expect(await startLocationReferenceAction({ requestId: REQUEST, locationId: LOCATION, shownRevision: 2 })).toEqual({
+        status: "error",
+        message: MEDIA_ERROR_MESSAGES[code],
+        retryable: false,
+      });
+    }
+    expect(mocks.track).not.toHaveBeenCalled();
+  });
+
+  it("refuses bad ids and revisions without calling the service", async () => {
+    expect((await startLocationReferenceAction({ requestId: REQUEST, locationId: "nope", shownRevision: 2 })).status).toBe("error");
+    expect((await startLocationReferenceAction({ requestId: REQUEST, locationId: LOCATION, shownRevision: 0 })).status).toBe("error");
+    expect(mocks.service.startJob).not.toHaveBeenCalled();
+  });
+
+  it("approves (recorded once, only when it changed) and clears, revalidating the story page", async () => {
+    mocks.service.approveLocationReference.mockResolvedValueOnce({ location: location({ approved_asset_id: ASSET }), changed: true });
+    expect(await approveLocationReferenceAction({ locationId: LOCATION, assetId: ASSET })).toEqual({
+      status: "ok",
+      message: "Approved as the reference of Harbor office.",
+    });
+    expect(mocks.service.approveLocationReference).toHaveBeenCalledWith(USER, LOCATION, ASSET);
+    expect(mocks.track).toHaveBeenCalledWith("media_location_reference_approved", { userId: USER });
+    mocks.service.approveLocationReference.mockResolvedValueOnce({ location: location({ approved_asset_id: ASSET }), changed: false });
+    await approveLocationReferenceAction({ locationId: LOCATION, assetId: ASSET });
+    expect(mocks.track).toHaveBeenCalledTimes(1);
+    expect(mocks.revalidatePath).toHaveBeenCalledWith(`/dashboard/stories/${STORY}`);
+
+    mocks.service.clearLocationReference.mockResolvedValueOnce(location());
+    expect(await clearLocationReferenceAction({ locationId: LOCATION })).toEqual({ status: "ok", message: "Harbor office has no approved reference now." });
+    expect(mocks.service.clearLocationReference).toHaveBeenCalledWith(USER, LOCATION);
+  });
+
+  it("refuses signed-out requests", async () => {
+    mocks.getAuthContext.mockResolvedValue(null);
+    expect(await approveLocationReferenceAction({ locationId: LOCATION, assetId: ASSET })).toEqual({
+      status: "error",
+      message: MEDIA_ERROR_MESSAGES.UNAUTHORIZED,
+      retryable: false,
+    });
+    expect(mocks.service.approveLocationReference).not.toHaveBeenCalled();
   });
 });

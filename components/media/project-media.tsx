@@ -20,15 +20,24 @@ import {
 import { audioLabel, durationLabel, measuredDuration } from "@/components/media/shot-labels";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import type { ProjectMediaCharacter, ProjectMediaOverview, ProjectMediaShot, ProjectMediaStory } from "@/lib/db/media";
+import type {
+  CharacterMediaJob,
+  CharacterReferenceImage,
+  ProjectMediaCharacter,
+  ProjectMediaLocation,
+  ProjectMediaOverview,
+  ProjectMediaShot,
+  ProjectMediaStory,
+} from "@/lib/db/media";
 import { EN_APP, type AppI18n } from "@/lib/i18n/app";
 import { plural, t } from "@/lib/i18n/format";
 import { cn } from "@/lib/utils";
 
 /**
  * The project page's Media tab (M11 P1.4): for each of the project's stories
- * with media, its characters (approved reference, candidate count, newest
- * reference job) and its shots grouped by episode and the script version
+ * with media, its characters and its locations with reference images
+ * (R-15 phase 3; approved reference, candidate count, newest reference job)
+ * and its shots grouped by episode and the script version
  * they're pinned to (scene, newest keyframe and clip job, selected take or
  * "No take yet"), with links to the story and episode pages and totals.
  * Read-only: things are made and changed on those pages. The page renders
@@ -152,16 +161,24 @@ function StoryMedia({ story, mode, i18n }: { story: ProjectMediaStory; mode: Pro
         </Link>
       </h3>
 
-      {story.characters.length > 0 ? (
-        <div className="space-y-2">
-          <h4 className="text-sm font-medium">{m.shared.characters}</h4>
-          <ul className="grid gap-3 sm:grid-cols-2">
-            {story.characters.map((character) => (
-              <CharacterItem key={character.id} character={character} live={mode.referencesLive} i18n={i18n} />
-            ))}
-          </ul>
+      {story.locations.length === 0 ? (
+        story.characters.length > 0 ? (
+          charactersBlock(story, mode, i18n)
+        ) : null
+      ) : (
+        // Locations (R-15 phase 3) share the characters' slot: a story without them keeps the tree (and React's ids) it had.
+        <div className="space-y-4">
+          {story.characters.length > 0 ? charactersBlock(story, mode, i18n) : null}
+          <div className="space-y-2">
+            <h4 className="text-sm font-medium">{m.locations.title}</h4>
+            <ul className="grid gap-3 sm:grid-cols-2">
+              {story.locations.map((location) => (
+                <LocationItem key={location.id} location={location} live={mode.referencesLive} i18n={i18n} />
+              ))}
+            </ul>
+          </div>
         </div>
-      ) : null}
+      )}
 
       {story.shotGroups.length > 0 ? (
         <div className="space-y-4">
@@ -190,6 +207,21 @@ function StoryMedia({ story, mode, i18n }: { story: ProjectMediaStory; mode: Pro
   );
 }
 
+/** The story's characters (no hooks: called, so the tree stays as it was). */
+function charactersBlock(story: ProjectMediaStory, mode: ProjectMediaMode, i18n: AppI18n) {
+  const m = i18n.m.media;
+  return (
+    <div className="space-y-2">
+      <h4 className="text-sm font-medium">{m.shared.characters}</h4>
+      <ul className="grid gap-3 sm:grid-cols-2">
+        {story.characters.map((character) => (
+          <CharacterItem key={character.id} character={character} live={mode.referencesLive} i18n={i18n} />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function StatusLine({ status }: { status: OverviewJobStatus }) {
   const Icon = status.tone === "progress" ? Clock : status.tone === "failed" ? TriangleAlert : X;
   return (
@@ -204,10 +236,51 @@ function StatusLine({ status }: { status: OverviewJobStatus }) {
 }
 
 function CharacterItem({ character, live, i18n }: { character: ProjectMediaCharacter; live: boolean; i18n: AppI18n }) {
+  // Called, not rendered as a component: the tree (and so React's ids) stays as it was before locations.
+  return referenceItem({
+    headingId: `project-media-character-${character.id}`,
+    name: character.displayName,
+    approved: character.approvedReference,
+    referenceCount: character.referenceCount,
+    job: character.latestJob,
+    live,
+    i18n,
+  });
+}
+
+/** A location with reference images (R-15 phase 3): shown like a character. */
+function LocationItem({ location, live, i18n }: { location: ProjectMediaLocation; live: boolean; i18n: AppI18n }) {
+  return referenceItem({
+    headingId: `project-media-location-${location.id}`,
+    name: location.name,
+    approved: location.approvedReference,
+    referenceCount: location.referenceCount,
+    job: location.latestJob,
+    live,
+    i18n,
+  });
+}
+
+/** A character's or a location's approved reference, image count, newest job and (read-only) Cancel (no hooks). */
+function referenceItem({
+  headingId,
+  name,
+  approved,
+  referenceCount,
+  job,
+  live,
+  i18n,
+}: {
+  headingId: string;
+  name: string;
+  approved: Pick<CharacterReferenceImage, "id" | "width" | "height"> | null;
+  referenceCount: number;
+  job: Pick<CharacterMediaJob, "id" | "status" | "submittedAt" | "errorCode" | "creditsRefunded"> | null;
+  live: boolean;
+  i18n: AppI18n;
+}) {
   const m = i18n.m.media;
-  const headingId = `project-media-character-${character.id}`;
-  const status = characterJobOverview(character.latestJob, live, i18n);
-  const approved = character.approvedReference;
+  const status = characterJobOverview(job, live, i18n);
   return (
     <li className="flex min-w-0 gap-3 rounded-lg border p-3">
       <div className="w-14 shrink-0">
@@ -217,7 +290,7 @@ function CharacterItem({ character, live, i18n }: { character: ProjectMediaChara
             <img
               src={`/api/media/assets/${approved.id}`}
               loading="lazy"
-              alt={t(m.project.approvedAlt, { name: character.displayName })}
+              alt={t(m.project.approvedAlt, { name })}
               width={approved.width}
               height={approved.height}
               className="h-full w-full object-cover"
@@ -232,7 +305,7 @@ function CharacterItem({ character, live, i18n }: { character: ProjectMediaChara
       <div className="min-w-0 flex-1 space-y-2">
         <div>
           <p id={headingId} tabIndex={-1} className="font-medium break-words outline-none">
-            {character.displayName}
+            {name}
           </p>
           <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
             {approved ? (
@@ -244,12 +317,12 @@ function CharacterItem({ character, live, i18n }: { character: ProjectMediaChara
               m.project.noApprovedReference
             )}
             <span aria-hidden="true">·</span>
-            {plural(m.project.referenceImages, character.referenceCount, i18n.locale)}
+            {plural(m.project.referenceImages, referenceCount, i18n.locale)}
           </p>
         </div>
         {status ? <StatusLine status={status} /> : null}
-        {status?.cancellable && character.latestJob ? (
-          <ProjectMediaCancel jobId={character.latestJob.id} label={t(m.project.cancelReference, { name: character.displayName })} focusId={headingId} />
+        {status?.cancellable && job ? (
+          <ProjectMediaCancel jobId={job.id} label={t(m.project.cancelReference, { name })} focusId={headingId} />
         ) : null}
       </div>
     </li>

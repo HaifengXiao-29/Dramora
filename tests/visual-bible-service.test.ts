@@ -389,6 +389,8 @@ function createFakeStore(now: () => Date) {
 
   const locationRows = new Map<string, StoredLocation>();
   const sceneRows = new Map<string, StoredScene>();
+  /** Locations with media jobs (reference images, R-15 phase 3): media_jobs_location_owner_fk keeps them. */
+  const usedLocations = new Set<string>();
   const sceneKey = (versionId: string, sceneNumber: number) => `${versionId}:${sceneNumber}`;
   const nameKey = (name: string) => name.replace(/^ +| +$/g, "").toLowerCase();
   const locationView = (row: StoredLocation): LocationRow => ({
@@ -503,9 +505,14 @@ function createFakeStore(now: () => Date) {
       });
       return locationView(row);
     }),
+    locationInUse: vi.fn<LocationRepository["locationInUse"]>(async (userId, id) => {
+      const row = locationRows.get(id);
+      return Boolean(row && row.user_id === userId && usedLocations.has(id));
+    }),
     deleteLocation: vi.fn<LocationRepository["deleteLocation"]>(async (userId, id, shownRevision) => {
       const row = locationRows.get(id);
       if (!row || row.user_id !== userId || row.revision !== shownRevision) return false;
+      if (usedLocations.has(id)) return "in_use";
       locationRows.delete(id);
       // ON DELETE CASCADE: its mappings in every version.
       for (const [key, scene] of sceneRows) if (scene.location_id === id) sceneRows.delete(key);
@@ -517,6 +524,7 @@ function createFakeStore(now: () => Date) {
       if (!source || source.user_id !== input.userId || !target || target.user_id !== input.userId) return "not_found";
       if (source.story_id !== target.story_id) return "not_found";
       if (source.revision !== input.sourceRevision) return "changed";
+      if (usedLocations.has(source.id)) return "in_use";
       let movedScenes = 0;
       for (const scene of sceneRows.values()) {
         if (scene.location_id === source.id) {
@@ -765,6 +773,7 @@ function createFakeStore(now: () => Date) {
     locations,
     locationRows,
     sceneRows,
+    usedLocations,
     lookRuns,
     seedLocation,
     seedScene,
@@ -2885,6 +2894,43 @@ describe("free location edits", () => {
     expect(store.locationRows.size).toBe(0);
     expect(store.sceneRows.size).toBe(0);
     await expectVisualBibleError(service.removeLocation({ userId: USER, storyId: story.id, locationId: place.id, shownRevision: 1 }), "LOCATION_NOT_FOUND");
+  });
+
+  it("keeps a location that has reference images (R-15 phase 3): no merge away, no removal — its text still changes", async () => {
+    const { service, store } = setup();
+    const { story } = storyWithScripts(store, 1);
+    const used = store.seedLocation(story, { name: "Harbor office" });
+    const other = store.seedLocation(story, { name: "Lighthouse" });
+    store.usedLocations.add(used.id);
+
+    await expectVisualBibleError(service.removeLocation({ userId: USER, storyId: story.id, locationId: used.id, shownRevision: 1 }), "LOCATION_IN_USE");
+    await expectVisualBibleError(
+      service.mergeLocations({ userId: USER, storyId: story.id, sourceId: used.id, sourceRevision: 1, targetId: other.id }),
+      "LOCATION_IN_USE",
+    );
+    expect(store.locationRows.has(used.id)).toBe(true);
+    // Merging another location INTO it is fine (it stays), and its text can still be edited.
+    await expect(service.mergeLocations({ userId: USER, storyId: story.id, sourceId: other.id, sourceRevision: 1, targetId: used.id })).resolves.toEqual({
+      changed: true,
+    });
+    await expect(
+      service.updateLocation({ userId: USER, storyId: story.id, locationId: used.id, shownRevision: 1, name: "Harbor office", description: "Rain on glass.", dayNotes: "", nightNotes: "" }),
+    ).resolves.toEqual({ changed: true });
+  });
+
+  it("answers a job claimed between the check and the removal as LOCATION_IN_USE (the database's deferred key)", async () => {
+    const { service, store } = setup();
+    const { story } = storyWithScripts(store, 1);
+    const place = store.seedLocation(story);
+    const other = store.seedLocation(story, { name: "Other" });
+    // The check finds nothing; the write is refused at commit.
+    store.locations.deleteLocation.mockResolvedValueOnce("in_use");
+    await expectVisualBibleError(service.removeLocation({ userId: USER, storyId: story.id, locationId: place.id, shownRevision: 1 }), "LOCATION_IN_USE");
+    store.locations.mergeLocations.mockResolvedValueOnce("in_use");
+    await expectVisualBibleError(
+      service.mergeLocations({ userId: USER, storyId: story.id, sourceId: place.id, sourceRevision: 1, targetId: other.id }),
+      "LOCATION_IN_USE",
+    );
   });
 
   it("passes the media gate on every edit", async () => {

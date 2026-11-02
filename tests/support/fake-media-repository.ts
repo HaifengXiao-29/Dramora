@@ -25,6 +25,10 @@
  *     a ready character_reference asset of that character (hint
  *     media_asset_pointer); a profile save is a compare-and-swap on its
  *     revision;
+ *   - locations (media_locations_guard, R-15 phase 3): a new approved
+ *     reference must be a ready location_reference asset of that location
+ *     (hint media_asset_pointer); approving doesn't change its revision; a
+ *     location job counts toward its story's in-flight limit;
  *   - shots (media_shots_guard): the revision starts at 1 and moves on once
  *     per update that changes the prompt, duration or audio mode (a writer
  *     can't set it); an edit is a compare-and-swap on it; a new keyframe /
@@ -57,6 +61,7 @@ import {
   type MediaJobPatch,
   type MediaJobRow,
   type MediaJobStatus,
+  type MediaLocationRow,
   type MediaRepository,
   type MediaShotDirection,
   type MediaShotRow,
@@ -103,9 +108,15 @@ function dbError(operation: string, code: string, message: string): Error {
 
 const clone = <T>(value: T): T => structuredClone(value);
 
+type Subject = { character_id: string | null; shot_id: string | null; location_id: string | null };
+
+/** coalesce(character_id, shot_id, location_id): the key of media_jobs_one_active_idx. */
+const subjectOf = (row: Subject): string | null => row.character_id ?? row.shot_id ?? row.location_id;
+
 export class FakeMediaRepository implements MediaRepository {
   readonly characters = new Map<string, MediaCharacterRow>();
   readonly shots = new Map<string, MediaShotRow>();
+  readonly locations = new Map<string, MediaLocationRow>();
   readonly shotCharacters: { shot_id: string; character_id: string; user_id: string }[] = [];
   readonly jobs = new Map<string, MediaJobRow>();
   readonly assets = new Map<string, MediaAssetRow>();
@@ -201,6 +212,45 @@ export class FakeMediaRepository implements MediaRepository {
     return clone(row);
   }
 
+  /** A story's location (media_locations; its text belongs to the visual bible). */
+  seedLocation(location: { userId: string; storyId: string; name?: string; description?: string; dayNotes?: string; nightNotes?: string }): MediaLocationRow {
+    const at = this.iso();
+    const row: MediaLocationRow = {
+      id: randomUUID(),
+      user_id: location.userId,
+      story_id: location.storyId,
+      name: location.name ?? "苏家宴会厅",
+      description: location.description ?? "A grand banquet hall with crystal chandeliers and a long marble floor.",
+      day_notes: location.dayNotes ?? "",
+      night_notes: location.nightNotes ?? "",
+      approved_asset_id: null,
+      revision: 1,
+      created_at: at,
+      updated_at: at,
+    };
+    this.locations.set(row.id, row);
+    return clone(row);
+  }
+
+  /** Saves a location's text as the visual bible would (its revision moves on once). */
+  editLocation(locationId: string, text: Partial<Pick<MediaLocationRow, "name" | "description" | "day_notes" | "night_notes">>): MediaLocationRow {
+    const row = this.locations.get(locationId);
+    if (!row) throw new Error("no location");
+    Object.assign(row, text, { revision: row.revision + 1, updated_at: this.iso() });
+    return clone(row);
+  }
+
+  /** Removes a location as the visual bible would; refused while it has jobs (media_jobs_location_owner_fk). */
+  removeLocation(locationId: string): void {
+    if ([...this.jobs.values()].some((job) => job.location_id === locationId)) throw new Error("media_jobs_location_owner_fk");
+    this.locations.delete(locationId);
+    for (const asset of [...this.assets.values()]) {
+      if (asset.location_id !== locationId) continue;
+      this.assets.delete(asset.id);
+      this.putTombstone(asset.bucket, asset.path);
+    }
+  }
+
   seedShot(shot: {
     userId: string;
     storyId: string;
@@ -246,6 +296,7 @@ export class FakeMediaRepository implements MediaRepository {
     kind: MediaJobKind;
     characterId?: string | null;
     shotId?: string | null;
+    locationId?: string | null;
     path?: string;
     mime?: string;
     byteSize?: number;
@@ -259,6 +310,7 @@ export class FakeMediaRepository implements MediaRepository {
       kind: asset.kind,
       character_id: asset.characterId ?? null,
       shot_id: asset.shotId ?? null,
+      location_id: asset.locationId ?? null,
       job_id: null,
       bucket: "media",
       path: asset.path ?? `${asset.userId}/${asset.storyId}/${id}.${video ? "mp4" : "png"}`,
@@ -460,6 +512,7 @@ export class FakeMediaRepository implements MediaRepository {
 
   private clearPointers(assetId: string): void {
     for (const character of this.characters.values()) if (character.approved_asset_id === assetId) character.approved_asset_id = null;
+    for (const location of this.locations.values()) if (location.approved_asset_id === assetId) location.approved_asset_id = null;
     for (const shot of this.shots.values()) {
       if (shot.keyframe_asset_id === assetId) shot.keyframe_asset_id = null;
       if (shot.selected_take_asset_id === assetId) shot.selected_take_asset_id = null;
@@ -538,6 +591,33 @@ export class FakeMediaRepository implements MediaRepository {
           throw new MediaRuleError("approveReference", "media_asset_pointer");
         }
       }
+      Object.assign(row, { approved_asset_id: assetId, updated_at: this.iso() });
+      return clone(row);
+    });
+  }
+
+  // ---------------------------------------------------------------- shots
+
+  // ---------------------------------------------------------------- locations
+
+  findLocation(userId: string, locationId: string) {
+    return this.run("findLocation", [userId, locationId], () => {
+      const row = this.locations.get(locationId);
+      return row && row.user_id === userId ? clone(row) : null;
+    });
+  }
+
+  approveLocationReference(userId: string, locationId: string, assetId: string | null) {
+    return this.run("approveLocationReference", [userId, locationId, assetId], () => {
+      const row = this.locations.get(locationId);
+      if (!row || row.user_id !== userId) return null;
+      if (assetId !== null && assetId !== row.approved_asset_id) {
+        const asset = this.assets.get(assetId);
+        if (!asset || asset.location_id !== row.id || asset.kind !== "location_reference" || asset.status !== "ready") {
+          throw new MediaRuleError("approveLocationReference", "media_asset_pointer");
+        }
+      }
+      // The revision moves only with the location's text.
       Object.assign(row, { approved_asset_id: assetId, updated_at: this.iso() });
       return clone(row);
     });
@@ -701,7 +781,8 @@ export class FakeMediaRepository implements MediaRepository {
         job.user_id !== asset.userId ||
         job.kind !== asset.kind ||
         job.character_id !== asset.characterId ||
-        job.shot_id !== asset.shotId
+        job.shot_id !== asset.shotId ||
+        job.location_id !== asset.locationId
       ) {
         throw new MediaRuleError("insertAsset", "media_asset_job");
       }
@@ -715,6 +796,7 @@ export class FakeMediaRepository implements MediaRepository {
         kind: asset.kind,
         character_id: asset.characterId,
         shot_id: asset.shotId,
+        location_id: asset.locationId,
         job_id: asset.jobId,
         bucket: asset.bucket,
         path: asset.path,
@@ -797,10 +879,10 @@ export class FakeMediaRepository implements MediaRepository {
     return this.run("countSubjectJobs", [kind, subjectId, cap], () => {
       const jobs = new Set<string>();
       for (const job of this.jobs.values()) {
-        if (job.kind === kind && (job.character_id ?? job.shot_id) === subjectId && ACTIVE.includes(job.status)) jobs.add(job.id);
+        if (job.kind === kind && subjectOf(job) === subjectId && ACTIVE.includes(job.status)) jobs.add(job.id);
       }
       for (const asset of this.assets.values()) {
-        if (asset.kind === kind && (asset.character_id ?? asset.shot_id) === subjectId && asset.status === "ready" && asset.job_id) {
+        if (asset.kind === kind && subjectOf(asset) === subjectId && asset.status === "ready" && asset.job_id) {
           jobs.add(asset.job_id);
         }
       }
@@ -808,11 +890,20 @@ export class FakeMediaRepository implements MediaRepository {
     });
   }
 
-  /** The story of a job's subject (its character's or shot's), or null when there is no such subject. */
-  private storyOf(row: { character_id: string | null; shot_id: string | null }): string | null {
+  /** The story of a job's subject (its character's, shot's or location's), or null when there is no such subject. */
+  private storyOf(row: Subject): string | null {
     if (row.character_id) return this.characters.get(row.character_id)?.story_id ?? null;
     if (row.shot_id) return this.shots.get(row.shot_id)?.story_id ?? null;
+    if (row.location_id) return this.locations.get(row.location_id)?.story_id ?? null;
     return null;
+  }
+
+  /** The owner of a job's subject, or undefined when there is no such subject. */
+  private ownerOf(row: Subject): string | undefined {
+    if (row.character_id) return this.characters.get(row.character_id)?.user_id;
+    if (row.shot_id) return this.shots.get(row.shot_id)?.user_id;
+    if (row.location_id) return this.locations.get(row.location_id)?.user_id;
+    return undefined;
   }
 
   claimJob(job: NewMediaJob) {
@@ -821,18 +912,21 @@ export class FakeMediaRepository implements MediaRepository {
       if (all.some((row) => row.user_id === job.userId && row.request_id === job.requestId)) return null;
       // media_jobs_story_in_flight (BEFORE INSERT, so before the unique keys): the user's subject's story
       // may have at most MEDIA_LIMITS.inFlightPerStory jobs in progress.
-      const owner = job.characterId ? this.characters.get(job.characterId)?.user_id : this.shots.get(job.shotId ?? "")?.user_id;
-      const story = this.storyOf({ character_id: job.characterId, shot_id: job.shotId });
+      const subjectRow = { character_id: job.characterId, shot_id: job.shotId, location_id: job.locationId };
+      const owner = this.ownerOf(subjectRow);
+      const story = this.storyOf(subjectRow);
       if (story !== null && owner === job.userId) {
         const inStory = all.filter((row) => row.user_id === job.userId && ACTIVE.includes(row.status) && this.storyOf(row) === story);
         if (inStory.length >= MEDIA_LIMITS.inFlightPerStory) return STORY_BUSY;
       }
-      const subject = job.characterId ?? job.shotId;
-      if (all.some((row) => row.kind === job.kind && (row.character_id ?? row.shot_id) === subject && ACTIVE.includes(row.status))) {
+      // media_jobs_one_active_idx: (kind, coalesce(character_id, shot_id, location_id)).
+      const subject = subjectOf(subjectRow);
+      if (all.some((row) => row.kind === job.kind && subjectOf(row) === subject && ACTIVE.includes(row.status))) {
         return SUBJECT_BUSY;
       }
       if (job.characterId && this.characters.get(job.characterId)?.user_id !== job.userId) throw dbError("claimJob", "23503", "fk");
       if (job.shotId && this.shots.get(job.shotId)?.user_id !== job.userId) throw dbError("claimJob", "23503", "fk");
+      if (job.locationId && this.locations.get(job.locationId)?.user_id !== job.userId) throw dbError("claimJob", "23503", "fk");
       if (!(job.creditsCharged > 0)) throw dbError("claimJob", "23514", "credits_charged");
       if (new TextEncoder().encode(JSON.stringify(job.input)).length > 16_384) throw dbError("claimJob", "23514", "input");
       const at = this.iso();
@@ -843,6 +937,7 @@ export class FakeMediaRepository implements MediaRepository {
         kind: job.kind,
         character_id: job.characterId,
         shot_id: job.shotId,
+        location_id: job.locationId,
         status: "claimed",
         credits_refunded: false,
         credits_charged: job.creditsCharged,

@@ -58,11 +58,14 @@ export function profileForName<T extends { profile: Pick<CharacterMediaProfile, 
 export type JobStatusCopy = { tone: "progress" | "failed" | "cancelled"; title: string; description: string };
 
 /**
- * What the card says about its newest job, or null when there is nothing to
- * say (none yet, or it completed — the new image is in the grid). Running
+ * What a reference card (a character's or a location's) says about its
+ * newest job, or null when there is nothing to say (none yet, or it completed — the new image is in the grid). Running
  * jobs get no progress figure: there is none to report.
  */
-export function jobStatusCopy(job: CharacterMediaJob | null, i18n: AppI18n = EN_APP): JobStatusCopy | null {
+export function jobStatusCopy(
+  job: Pick<CharacterMediaJob, "status" | "errorCode" | "creditsRefunded"> | null,
+  i18n: AppI18n = EN_APP,
+): JobStatusCopy | null {
   if (!job) return null;
   const m = i18n.m.media.status;
   const sentences = { updates: m.updates, refund: m.refundedIfFails };

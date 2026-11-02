@@ -9,12 +9,16 @@
  * verification status, in docs/milestones/M11-decision-record.md §3.
  */
 
-/** What one media job produces (media_jobs.kind): one job = one provider task = one credit charge. */
-export const MEDIA_JOB_KINDS = ["character_reference", "keyframe", "video_clip"] as const;
+/**
+ * What one media job produces (media_jobs.kind): one job = one provider task = one credit charge.
+ * A location reference (review item R-15, phase 3) is a location's reference image, generated like a
+ * character's (an empty, live-action plate of the place).
+ */
+export const MEDIA_JOB_KINDS = ["character_reference", "keyframe", "video_clip", "location_reference"] as const;
 export type MediaJobKind = (typeof MEDIA_JOB_KINDS)[number];
 
 /** What a stored file is (media_assets.kind): the output of the job kind of the same name. */
-export const MEDIA_ASSET_KINDS = ["character_reference", "keyframe", "video_clip"] as const satisfies readonly MediaJobKind[];
+export const MEDIA_ASSET_KINDS = ["character_reference", "keyframe", "video_clip", "location_reference"] as const satisfies readonly MediaJobKind[];
 export type MediaAssetKind = (typeof MEDIA_ASSET_KINDS)[number];
 
 /** Clip lengths a shot may request, in seconds (the video provider allows whole seconds 3–15). */
@@ -59,11 +63,11 @@ export const MEDIA_LIMITS = {
   maxKeyframeInputBytes: 10 * MIB,
   /** A generated clip. */
   maxClipBytes: 50 * MIB,
-  /** Paid generations per character reference, keyframe or clip (each a new job). */
+  /** Paid generations per character reference, location reference, keyframe or clip (each a new job). */
   regenerationsPerSubject: 5,
   /**
-   * Jobs in progress at once per story — its references, keyframes and clips
-   * together (PO-confirmed, review item R-3). Enforced by the database when a
+   * Jobs in progress at once per story — its character and location
+   * references, keyframes and clips together (PO-confirmed, review item R-3). Enforced by the database when a
    * job is claimed (media_jobs_story_in_flight,
    * 20261011174719_media_story_in_flight.sql: the same value); refused as
    * STORY_BUSY before anything is charged.

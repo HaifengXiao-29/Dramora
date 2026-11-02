@@ -53,6 +53,7 @@ export const credits: AppMessages["credits"] = {
       scene: "重新生成场次",
       dialogue: "重新生成对白",
       characterReference: "角色参考图",
+      locationReference: "场景参考图",
       keyframe: "镜头关键帧",
       videoClip: "视频片段",
       // PO-REVIEW: AI 为故事圣经里的全部角色起草造型（外貌、默认服装、固定特征）。

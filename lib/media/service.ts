@@ -2,7 +2,13 @@ import "server-only";
 
 import { z } from "zod";
 
-import { MEDIA_PROMPT_VERSION, buildCharacterReferencePrompt, buildClipPrompt, buildKeyframePrompt } from "@/lib/ai/prompts/media";
+import {
+  MEDIA_PROMPT_VERSION,
+  buildCharacterReferencePrompt,
+  buildClipPrompt,
+  buildKeyframePrompt,
+  buildLocationReferencePrompt,
+} from "@/lib/ai/prompts/media";
 import { parseStoryContent } from "@/lib/ai/schemas/story";
 import { mediaJobCost } from "@/lib/config/credits";
 import { MEDIA_JOB_KINDS, MEDIA_LIMITS, type MediaJobKind } from "@/lib/config/media";
@@ -42,6 +48,7 @@ import {
   type MediaCharacterRow,
   type MediaJobRow,
   type MediaJobStatus,
+  type MediaLocationRow,
   type MediaRepository,
   type MediaShotRow,
   type ShotRemoval,
@@ -97,6 +104,15 @@ import type { Json } from "@/types/database";
  * a keyframe and selecting a take are free pointer changes (no-ops report
  * changed: false).
  *
+ * Locations (review item R-15, phase 3) get reference images like
+ * characters: a location reference is generated from the location's saved
+ * text at the revision the page showed (LOCATION_CHANGED otherwise, before
+ * the claim and again right after it) and needs a description
+ * (DESCRIPTION_REQUIRED); one of its ready images can be approved as the
+ * location's reference (free; the revision doesn't change). The location's
+ * text and scenes belong to the visual bible (lib/visual-bible/*): media
+ * reads them and writes only the approval.
+ *
  * Video (decision record D-1, P1.3): clips with any video provider but the
  * local simulator are open only to video testers (media_access.video_tester)
  * until that provider's commercial-use terms are confirmed
@@ -148,9 +164,10 @@ export type StartMediaJobRequest = {
   subjectId: string;
   requestId: string;
   /**
-   * character_reference only, and required for it: the character's
-   * profile_revision the page showed. The run is refused (PROFILE_CHANGED,
-   * nothing claimed or charged) when the profile has been saved since.
+   * character_reference and location_reference only, and required for them:
+   * the character's profile_revision (or the location's revision) the page
+   * showed. The run is refused (PROFILE_CHANGED / LOCATION_CHANGED, nothing
+   * claimed or charged) when it has been saved since.
    */
   shownRevision?: number;
   /**
@@ -183,6 +200,9 @@ export type SaveCharacterProfileRequest = {
  * reference — nothing was written, e.g. a second tab or a double submit).
  */
 export type ReferenceApproval = { character: MediaCharacterRow; changed: boolean };
+
+/** What approveLocationReference did (the same rules as ReferenceApproval). */
+export type LocationReferenceApproval = { location: MediaLocationRow; changed: boolean };
 
 /**
  * Whether the user can make video clips (P1.3): no video provider is wired
@@ -231,6 +251,7 @@ export const MEDIA_IMAGE_SIZE: ImageSize = "1K";
 /** Ledger descriptions (fixed text, never user input). */
 const LEDGER_DESCRIPTION: Record<MediaJobKind, string> = {
   character_reference: "Character reference image",
+  location_reference: "Location reference image",
   keyframe: "Shot keyframe image",
   video_clip: "Video clip",
 };
@@ -238,6 +259,7 @@ const LEDGER_DESCRIPTION: Record<MediaJobKind, string> = {
 /** The credits_used operation of each kind (lib/analytics/events.ts CREDIT_OPERATIONS). */
 const OPERATION: Record<MediaJobKind, "image" | "video"> = {
   character_reference: "image",
+  location_reference: "image",
   keyframe: "image",
   video_clip: "video",
 };
@@ -268,6 +290,17 @@ function profileProblem(
   if (!character) return "CHARACTER_NOT_FOUND";
   if (character.profile_revision !== shownRevision) return "PROFILE_CHANGED";
   if (character.appearance.trim() === "") return "APPEARANCE_REQUIRED";
+  return null;
+}
+
+/** Why a location reference can't be generated from this location now (null: it can). */
+function locationProblem(
+  location: MediaLocationRow | null,
+  shownRevision: number,
+): "LOCATION_NOT_FOUND" | "LOCATION_CHANGED" | "DESCRIPTION_REQUIRED" | null {
+  if (!location) return "LOCATION_NOT_FOUND";
+  if (location.revision !== shownRevision) return "LOCATION_CHANGED";
+  if (location.description.trim() === "") return "DESCRIPTION_REQUIRED";
   return null;
 }
 
@@ -630,6 +663,73 @@ export function createMediaService(deps: MediaServiceDeps) {
     return updated;
   }
 
+  // ---------------------------------------------------------------- locations (R-15 phase 3)
+
+  /**
+   * Makes one of the location's reference images its approved reference
+   * (keyframes use it, phase 4): only a ready location_reference image the
+   * user owns that was generated for this location (else
+   * LOCATION_REFERENCE_NOT_APPROVABLE; the database enforces the same).
+   * Replaces an earlier approval; the location's revision doesn't change.
+   * Approving the image that already is the approved reference writes
+   * nothing and reports `changed: false`.
+   */
+  async function approveLocationReference(userId: string, locationId: string, assetId: string): Promise<LocationReferenceApproval> {
+    const user = requireUser(userId);
+    const id = guid.safeParse(locationId);
+    const asset = guid.safeParse(assetId);
+    await requireMedia(user, "image");
+    if (!id.success) throw new MediaError("LOCATION_NOT_FOUND");
+    if (!asset.success) throw new MediaError("LOCATION_REFERENCE_NOT_APPROVABLE");
+
+    const location = await repo.findLocation(user, id.data);
+    if (!location) throw new MediaError("LOCATION_NOT_FOUND");
+    const image = await repo.findAsset(user, asset.data);
+    if (
+      !image ||
+      image.user_id !== user ||
+      image.status !== "ready" ||
+      image.kind !== "location_reference" ||
+      image.location_id !== location.id ||
+      (image.mime !== "image/png" && image.mime !== "image/jpeg")
+    ) {
+      throw new MediaError("LOCATION_REFERENCE_NOT_APPROVABLE");
+    }
+    // Already the approved reference (another tab, a double submit): nothing to change.
+    if (location.approved_asset_id === image.id) return { location, changed: false };
+    return { location: await setLocationReference(user, location.id, image.id), changed: true };
+  }
+
+  /** Clears the location's approved reference (nothing to clear: returns it as it is). */
+  async function clearLocationReference(userId: string, locationId: string): Promise<MediaLocationRow> {
+    const user = requireUser(userId);
+    const id = guid.safeParse(locationId);
+    await requireMedia(user, "image");
+    if (!id.success) throw new MediaError("LOCATION_NOT_FOUND");
+    const location = await repo.findLocation(user, id.data);
+    if (!location) throw new MediaError("LOCATION_NOT_FOUND");
+    if (location.approved_asset_id === null) return location;
+    return setLocationReference(user, location.id, null);
+  }
+
+  async function setLocationReference(user: string, locationId: string, assetId: string | null): Promise<MediaLocationRow> {
+    let updated: MediaLocationRow | null;
+    try {
+      updated = await repo.approveLocationReference(user, locationId, assetId);
+    } catch (error) {
+      // The image stopped being approvable between the check and the write (e.g. it was deleted).
+      if (isMediaRuleError(error) && error.hint === "media_asset_pointer") {
+        throw new MediaError("LOCATION_REFERENCE_NOT_APPROVABLE", { cause: error });
+      }
+      logger.error("media.location_reference_save_failed", { locationId, error });
+      throw new MediaError("SAVE_FAILED", { cause: error });
+    }
+    // Removed (or merged away) since the read.
+    if (!updated) throw new MediaError("LOCATION_NOT_FOUND");
+    logger.info(assetId ? "media.location_reference_approved" : "media.location_reference_cleared", { locationId, userId: user });
+    return updated;
+  }
+
   // ---------------------------------------------------------------- shots
 
   /**
@@ -878,6 +978,25 @@ export function createMediaService(deps: MediaServiceDeps) {
     };
   }
 
+  async function planLocationReference(config: MediaConfig, location: MediaLocationRow): Promise<JobPlan> {
+    const image = config.providers.image;
+    if (!image) throw new MediaError("MEDIA_UNAVAILABLE");
+    const input: ImageJobInput = {
+      v: MEDIA_JOB_INPUT_VERSION,
+      storyId: location.story_id,
+      prompt: buildLocationReferencePrompt({ name: location.name, description: location.description, dayNotes: location.day_notes }),
+      promptVersion: MEDIA_PROMPT_VERSION,
+      size: MEDIA_IMAGE_SIZE,
+      references: [],
+    };
+    return {
+      input,
+      cost: mediaJobCost({ kind: "location_reference" }),
+      estimateUsdMicros: image.estimateUsdMicros({ size: MEDIA_IMAGE_SIZE, referenceImageCount: 0 }),
+      provider: { name: image.name, model: image.model, priceVersion: image.priceVersion },
+    };
+  }
+
   async function planKeyframe(userId: string, config: MediaConfig, shot: MediaShotRow): Promise<JobPlan> {
     const image = config.providers.image;
     if (!image) throw new MediaError("MEDIA_UNAVAILABLE");
@@ -1017,10 +1136,11 @@ export function createMediaService(deps: MediaServiceDeps) {
     const parsed = startSchema.safeParse(request);
     if (!parsed.success) throw new MediaError("START_FAILED");
     const { kind, subjectId, requestId } = parsed.data;
-    // A character reference is generated from the profile the page showed, a keyframe or clip from the
-    // shot's direction the page showed: the revision is required.
-    if (kind === "character_reference" && parsed.data.shownRevision === undefined) throw new MediaError("START_FAILED");
-    if (kind !== "character_reference" && parsed.data.shotRevision === undefined) throw new MediaError("START_FAILED");
+    // A reference is generated from the profile (or the location) the page showed, a keyframe or clip from
+    // the shot's direction the page showed: the revision is required.
+    const ofShot = kind === "keyframe" || kind === "video_clip";
+    if (!ofShot && parsed.data.shownRevision === undefined) throw new MediaError("START_FAILED");
+    if (ofShot && parsed.data.shotRevision === undefined) throw new MediaError("START_FAILED");
     const shownRevision = parsed.data.shownRevision ?? 0;
     const shotRevision = parsed.data.shotRevision ?? 0;
 
@@ -1037,9 +1157,11 @@ export function createMediaService(deps: MediaServiceDeps) {
 
     // Ownership: the subject is the user's (non-owners get "not found").
     const character = kind === "character_reference" ? await repo.findCharacter(user, subjectId) : null;
-    const shot = kind === "character_reference" ? null : await repo.findShot(user, subjectId);
+    const location = kind === "location_reference" ? await repo.findLocation(user, subjectId) : null;
+    const shot = ofShot ? await repo.findShot(user, subjectId) : null;
     if (kind === "character_reference" && !character) throw new MediaError("CHARACTER_NOT_FOUND");
-    if (kind !== "character_reference" && !shot) throw new MediaError("SHOT_NOT_FOUND");
+    if (kind === "location_reference" && !location) throw new MediaError("LOCATION_NOT_FOUND");
+    if (ofShot && !shot) throw new MediaError("SHOT_NOT_FOUND");
 
     // A claim a start request left behind would hold the subject's one active slot.
     await settleUnfinished(user);
@@ -1053,6 +1175,11 @@ export function createMediaService(deps: MediaServiceDeps) {
       const problem = profileProblem(character, shownRevision);
       if (problem) throw new MediaError(problem);
     }
+    // A location's reference of the text the page showed, and never of a name alone.
+    if (location) {
+      const problem = locationProblem(location, shownRevision);
+      if (problem) throw new MediaError(problem);
+    }
     // A keyframe or clip of the direction the page showed (not one edited in another tab since).
     if (shot && shot.revision !== shotRevision) throw new MediaError("SHOT_CHANGED");
     // Never an image or clip of a character the story or their description makes a minor.
@@ -1062,9 +1189,11 @@ export function createMediaService(deps: MediaServiceDeps) {
     const plan =
       kind === "character_reference"
         ? await planCharacterReference(config, character as MediaCharacterRow)
-        : kind === "keyframe"
-          ? await planKeyframe(user, config, shot as MediaShotRow)
-          : await planClip(user, config, shot as MediaShotRow);
+        : kind === "location_reference"
+          ? await planLocationReference(config, location as MediaLocationRow)
+          : kind === "keyframe"
+            ? await planKeyframe(user, config, shot as MediaShotRow)
+            : await planClip(user, config, shot as MediaShotRow);
     checkPlan(kind, plan);
 
     const paid = await repo.countSubjectJobs(kind, subjectId, MEDIA_LIMITS.regenerationsPerSubject);
@@ -1085,6 +1214,7 @@ export function createMediaService(deps: MediaServiceDeps) {
       kind,
       characterId: character?.id ?? null,
       shotId: shot?.id ?? null,
+      locationId: location?.id ?? null,
       creditsCharged: plan.cost,
       estimateUsdMicros: plan.estimateUsdMicros,
       provider: plan.provider.name,
@@ -1099,7 +1229,7 @@ export function createMediaService(deps: MediaServiceDeps) {
       if (claimed === SUBJECT_BUSY) throw new MediaError("GENERATION_IN_PROGRESS");
       if (claimed === STORY_BUSY) {
         // The story already has MEDIA_LIMITS.inFlightPerStory jobs in progress: nothing was claimed or charged.
-        logger.warn("media.story_busy", { userId: user, kind, storyId: character?.story_id ?? shot?.story_id });
+        logger.warn("media.story_busy", { userId: user, kind, storyId: character?.story_id ?? shot?.story_id ?? location?.story_id });
         throw new MediaError("STORY_BUSY");
       }
       throw new MediaError("START_FAILED");
@@ -1119,6 +1249,22 @@ export function createMediaService(deps: MediaServiceDeps) {
         throw new MediaError("START_FAILED", { cause: error });
       }
       const problem = profileProblem(latest, shownRevision);
+      if (problem) {
+        await deleteClaim(jobId);
+        throw new MediaError(problem);
+      }
+    }
+    // The same for a location: its text, saved meanwhile in another tab, undoes the claim.
+    if (location) {
+      let latest: MediaLocationRow | null;
+      try {
+        latest = await repo.findLocation(user, location.id);
+      } catch (error) {
+        logger.error("media.location_recheck_failed", { jobId, error });
+        await deleteClaim(jobId);
+        throw new MediaError("START_FAILED", { cause: error });
+      }
+      const problem = locationProblem(latest, shownRevision);
       if (problem) {
         await deleteClaim(jobId);
         throw new MediaError(problem);
@@ -1289,6 +1435,8 @@ export function createMediaService(deps: MediaServiceDeps) {
     saveCharacterProfile,
     approveReference,
     clearReference,
+    approveLocationReference,
+    clearLocationReference,
     createShot,
     updateShot,
     removeShot,

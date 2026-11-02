@@ -74,6 +74,14 @@ export const startCharacterReferenceSchema = z.object({
   shownRevision: shownRevision(1),
 });
 
+/** A location reference image (review item R-15, phase 3): the location and the revision the page showed. */
+export const startLocationReferenceSchema = z.object({
+  requestId,
+  locationId: id("Location not found."),
+  /** The location's revision the page showed (its text: the reference is generated from it). */
+  shownRevision: shownRevision(1),
+});
+
 /** A shot id (a hidden field or a route parameter). */
 const shotId = id("Shot not found.");
 
@@ -129,6 +137,17 @@ export const approveReferenceSchema = z.object({
 /** Clearing the character's approved reference. */
 export const clearReferenceSchema = z.object({
   characterId: id("Character not found."),
+});
+
+/** Approving one of the location's reference images (R-15 phase 3). */
+export const approveLocationReferenceSchema = z.object({
+  locationId: id("Location not found."),
+  assetId: id("Image not found."),
+});
+
+/** Clearing the location's approved reference. */
+export const clearLocationReferenceSchema = z.object({
+  locationId: id("Location not found."),
 });
 
 /**
@@ -215,6 +234,9 @@ export type SaveCharacterProfileInput = z.output<typeof saveCharacterProfileSche
 export type SaveCharacterProfileField = keyof z.input<typeof saveCharacterProfileSchema>;
 export type ApproveReferenceInput = z.output<typeof approveReferenceSchema>;
 export type ClearReferenceInput = z.output<typeof clearReferenceSchema>;
+export type StartLocationReferenceInput = z.output<typeof startLocationReferenceSchema>;
+export type ApproveLocationReferenceInput = z.output<typeof approveLocationReferenceSchema>;
+export type ClearLocationReferenceInput = z.output<typeof clearLocationReferenceSchema>;
 export type CreateShotInput = z.output<typeof createShotSchema>;
 export type CreateShotField = keyof z.input<typeof createShotSchema>;
 export type UpdateShotInput = z.output<typeof updateShotSchema>;

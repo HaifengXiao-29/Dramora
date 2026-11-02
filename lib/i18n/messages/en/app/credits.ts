@@ -61,6 +61,7 @@ export const credits = {
       scene: "Scene regeneration",
       dialogue: "Dialogue regeneration",
       characterReference: "Character reference image",
+      locationReference: "Location reference image",
       keyframe: "Shot keyframe image",
       videoClip: "Video clip",
       castLooks: "Cast looks draft",

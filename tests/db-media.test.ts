@@ -26,6 +26,7 @@ import {
   ENDED_JOBS_SCAN,
   MAX_STORY_PROFILES,
   PROJECT_MEDIA_CHARACTERS,
+  PROJECT_MEDIA_LOCATIONS,
   PROJECT_MEDIA_JOB_SCAN,
   PROJECT_MEDIA_SHOTS,
   PROJECT_MEDIA_STORIES,
@@ -34,6 +35,7 @@ import {
   hasActiveMediaJob,
   listProjectMedia,
   listStoryCharacterMedia,
+  listStoryLocationMedia,
   listVersionShots,
 } from "@/lib/db/media";
 import { AppError, ERROR_MESSAGES } from "@/lib/errors";
@@ -81,6 +83,7 @@ const HIDDEN: Record<string, string[]> = {
   media_characters: [],
   media_shots: [],
   media_shot_characters: [],
+  media_locations: [],
 };
 
 /**
@@ -90,6 +93,9 @@ const HIDDEN: Record<string, string[]> = {
 const GRANTING_MIGRATIONS = [
   "supabase/migrations/20261010134700_media.sql",
   "supabase/migrations/20261011120806_media_video.sql",
+  // The locations (R-15 phase 2) and their reference images' columns (phase 3).
+  "supabase/migrations/20261018220708_media_locations.sql",
+  "supabase/migrations/20261102020757_media_location_references.sql",
   "supabase/migrations/20261006120000_stories.sql",
   "supabase/migrations/20261007120000_episodes.sql",
 ];
@@ -270,6 +276,50 @@ function asset(characterId: string, minute: number, extra: Row = {}): Row {
 beforeEach(() => {
   vi.clearAllMocks();
   sequence = 0;
+});
+
+describe("listStoryLocationMedia (R-15 phase 3)", () => {
+  const HALL = "00000000-0000-4000-8000-0000000002a1";
+  const OFFICE = "00000000-0000-4000-8000-0000000002a2";
+  const location = (id: string, extra: Row = {}): Row => ({ id, user_id: USER, story_id: STORY, approved_asset_id: null, ...extra });
+  const locationJob = (locationId: string, status: string, minute: number, extra: Row = {}) =>
+    job("", status, minute, { kind: "location_reference", character_id: null, location_id: locationId, ...extra });
+  const locationAsset = (locationId: string, minute: number, extra: Row = {}) =>
+    asset("", minute, { kind: "location_reference", character_id: null, location_id: locationId, ...extra });
+
+  it("returns nothing for an invalid story id without a query, and stops after the locations when there are none", async () => {
+    expect((await listStoryLocationMedia("not-a-uuid")).size).toBe(0);
+    expect(mocks.requireUser).not.toHaveBeenCalled();
+    const queries = signIn({ media_locations: [location(HALL, { story_id: OTHER_STORY })] });
+    expect((await listStoryLocationMedia(STORY)).size).toBe(0);
+    expect(queries.map((query) => query.table)).toEqual(["media_locations"]);
+  });
+
+  it("reads granted columns only, scoped to the user and the story, and counts like the server", async () => {
+    const approved = locationAsset(HALL, 3);
+    const queries = signIn({
+      media_locations: [location(HALL, { approved_asset_id: approved.id }), location(OFFICE), location("00000000-0000-4000-8000-0000000002a3", { user_id: OTHER_USER })],
+      media_assets: [approved, locationAsset(HALL, 4, { status: "deleted" }), locationAsset(OFFICE, 2, { user_id: OTHER_USER })],
+      media_jobs: [locationJob(HALL, "completed", 2, { id: approved.job_id ?? undefined }), locationJob(HALL, "queued", 5), locationJob(OFFICE, "failed", 1)],
+    });
+    const media = await listStoryLocationMedia(STORY);
+    expectGrantedOnly(queries);
+    for (const query of queries) {
+      expect(query.eq, query.table).toContainEqual(["user_id", USER]);
+      expect(query.signal, query.table).toBe(true);
+      expect(query.limit, query.table).not.toBeNull();
+    }
+    expect([...media.keys()].sort()).toEqual([HALL, OFFICE]);
+    const hall = media.get(HALL)!;
+    expect(hall.approvedAssetId).toBe(approved.id);
+    expect(hall.references.map((image) => image.id)).toEqual([approved.id]);
+    expect(hall.latestJob?.status).toBe("queued");
+    // The queued job counts; the completed one only through its ready file (none here: the seeded asset has no job).
+    expect(hall.generationsUsed).toBe(1);
+    const office = media.get(OFFICE)!;
+    expect(office).toMatchObject({ approvedAssetId: null, references: [], generationsUsed: 0 });
+    expect(office.latestJob?.status).toBe("failed");
+  });
 });
 
 describe("listStoryCharacterMedia", () => {
@@ -866,7 +916,7 @@ describe("listProjectMedia", () => {
   it("returns an empty overview for an invalid project id, without a query", async () => {
     const overview = await listProjectMedia("not-a-uuid");
     expect(overview.stories).toEqual([]);
-    expect(overview.limited).toEqual({ stories: false, characters: false, shots: false, details: false });
+    expect(overview.limited).toEqual({ stories: false, characters: false, locations: false, shots: false, details: false });
     expect(mocks.requireUser).not.toHaveBeenCalled();
   });
 
@@ -876,12 +926,13 @@ describe("listProjectMedia", () => {
     expect(queries.map((query) => query.table)).toEqual(["stories"]);
   });
 
-  it("stops after the profiles and shots when none of the project's stories has media", async () => {
+  it("stops after the profiles, shots and location images when none of the project's stories has media", async () => {
     const queries = signIn({ stories: [storyRow(STORY, 0)], media_characters: [profile(MARA, "Mara", { story_id: OTHER_STORY })], media_shots: [] });
     const overview = await listProjectMedia(PROJECT);
     expect(overview.stories).toEqual([]);
     expect(overview.totals.characters).toBe(0);
-    expect(queries.map((query) => query.table)).toEqual(["stories", "media_characters", "media_shots"]);
+    // The location reads (R-15 phase 3): their images in these stories and the user's location jobs; no location found → no read of them.
+    expect(queries.map((query) => query.table)).toEqual(["stories", "media_characters", "media_shots", "media_assets", "media_jobs", "media_jobs"]);
   });
 
   it("selects only columns granted to authenticated — never storage paths, checksums, providers, costs, inputs, task ids or scripts", async () => {
@@ -924,7 +975,13 @@ describe("listProjectMedia", () => {
     expect(queries.find((query) => query.table === "media_shots")?.limit).toBe(PROJECT_MEDIA_SHOTS + 1);
     const characterIds = [MARA, JONAH, "00000000-0000-4000-8000-0000000000c9"];
     const shotIds = [SHOT_A, SHOT_B, SHOT_C];
-    for (const query of queries.filter((candidate) => candidate.table === "media_jobs" || candidate.table === "media_assets")) {
+    // The location reads (R-15 phase 3; no location here): images by the scanned stories, jobs by the user and kind, bounded.
+    const ofLocations = (query: Query) => query.eq.some(([column, value]) => column === "kind" && value === "location_reference");
+    for (const query of queries.filter(ofLocations)) {
+      if (query.table === "media_assets") expect(query.in, "location images").toContainEqual(["story_id", scanned]);
+      expect(query.limit, query.table).not.toBeNull();
+    }
+    for (const query of queries.filter((candidate) => (candidate.table === "media_jobs" || candidate.table === "media_assets") && !ofLocations(candidate))) {
       const subject = query.in.find(([column]) => column === "character_id" || column === "shot_id");
       expect(subject, query.table).toBeDefined();
       expect([...(subject?.[1] ?? [])].sort(), query.table).toEqual([...(subject?.[0] === "character_id" ? characterIds : shotIds)].sort());
@@ -987,6 +1044,7 @@ describe("listProjectMedia", () => {
     const { totals, limited } = await listProjectMedia(PROJECT);
     expect(totals).toEqual({
       characters: 3,
+      locations: 0,
       referencesApproved: 1,
       shots: 3,
       clipsReady: 2,
@@ -997,7 +1055,57 @@ describe("listProjectMedia", () => {
       // Mara's failed reference, shot A's failed clip, shot C's cancelled clip (Jonah's failure isn't refunded yet).
       jobsRefunded: 3,
     });
-    expect(limited).toEqual({ stories: false, characters: false, shots: false, details: false });
+    expect(limited).toEqual({ stories: false, characters: false, locations: false, shots: false, details: false });
+  });
+
+  it("lists a story whose only media is a location's reference images, with its approval, newest job and counts (R-15 phase 3)", async () => {
+    const LOCATION = "00000000-0000-4000-8000-0000000001a1";
+    const ELSEWHERE_LOCATION = "00000000-0000-4000-8000-0000000001a2";
+    const locationRow = (id: string, storyId: string, name: string, extra: Row = {}): Row => ({
+      id,
+      user_id: USER,
+      story_id: storyId,
+      name,
+      approved_asset_id: null,
+      created_at: at(0),
+      description: "secret description",
+      ...extra,
+    });
+    const locationJob = (locationId: string, status: string, minute: number, extra: Row = {}) =>
+      job("", status, minute, { kind: "location_reference", character_id: null, location_id: locationId, ...extra });
+    const image = asset("", 3, { kind: "location_reference", character_id: null, location_id: LOCATION, id: "00000000-0000-4000-8000-a0000000e1a1" });
+    const queries = signIn({
+      stories: [storyRow(STORY, 0), storyRow(ELSEWHERE_STORY, 9, { project_id: OTHER_PROJECT })],
+      media_characters: [],
+      media_shots: [],
+      media_locations: [
+        locationRow(LOCATION, STORY, "Harbor office", { approved_asset_id: image.id }),
+        locationRow(ELSEWHERE_LOCATION, ELSEWHERE_STORY, "Elsewhere"),
+      ],
+      media_assets: [image, asset("", 4, { kind: "location_reference", character_id: null, location_id: LOCATION })],
+      media_jobs: [
+        locationJob(LOCATION, "completed", 2),
+        locationJob(LOCATION, "queued", 7),
+        locationJob(LOCATION, "failed", 1),
+        // Another project's location: its jobs are read (a job has no story) but never shown or counted here.
+        locationJob(ELSEWHERE_LOCATION, "queued", 8),
+      ],
+    });
+    const overview = await listProjectMedia(PROJECT);
+    expect(overview.stories.map((story) => story.id)).toEqual([STORY]);
+    const [story] = overview.stories;
+    expect(story.characters).toEqual([]);
+    expect(story.locations).toHaveLength(1);
+    expect(story.locations[0]).toMatchObject({ id: LOCATION, name: "Harbor office", referenceCount: 2 });
+    expect(story.locations[0].approvedReference?.id).toBe(image.id);
+    expect(story.locations[0].latestJob?.status).toBe("queued");
+    expect(overview.totals).toMatchObject({ characters: 0, locations: 1, referencesApproved: 1, jobsRunning: 1, jobsFailed: 1, jobsRefunded: 1 });
+    expectGrantedOnly(queries);
+    expect(JSON.stringify(overview)).not.toMatch(/secret/);
+    // The locations read is scoped to the user, the candidates and the scanned stories.
+    const locations = queries.find((query) => query.table === "media_locations");
+    expect(locations?.in).toContainEqual(["story_id", [STORY]]);
+    expect(locations?.eq).toContainEqual(["user_id", USER]);
   });
 
   it("never shows a pointer as approved unless it is a ready image of that character or shot", async () => {
@@ -1034,7 +1142,13 @@ describe("listProjectMedia", () => {
     expect(overview.stories[0].id).toBe(many[many.length - 1].id);
     expect(overview.limited.stories).toBe(true);
     expect(overview.totals.characters).toBe(PROJECT_MEDIA_STORIES);
-    expect(overview.bounds).toEqual({ storyScan: PROJECT_MEDIA_STORY_SCAN, stories: PROJECT_MEDIA_STORIES, characters: PROJECT_MEDIA_CHARACTERS, shots: PROJECT_MEDIA_SHOTS });
+    expect(overview.bounds).toEqual({
+      storyScan: PROJECT_MEDIA_STORY_SCAN,
+      stories: PROJECT_MEDIA_STORIES,
+      characters: PROJECT_MEDIA_CHARACTERS,
+      locations: PROJECT_MEDIA_LOCATIONS,
+      shots: PROJECT_MEDIA_SHOTS,
+    });
 
     const scan = Array.from({ length: PROJECT_MEDIA_STORY_SCAN + 1 }, (_, index) =>
       storyRow(`6c3a1b2d-7e8f-4a9b-8c1d-${String(index).padStart(12, "0")}`, index),

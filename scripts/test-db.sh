@@ -112,6 +112,7 @@ run_suite "Running anonymous session tests" "$ROOT/scripts/db/anonymous-test.sql
 run_suite "Running media tests" "$ROOT/scripts/db/media-test.sql"
 run_suite "Running visual bible tests" "$ROOT/scripts/db/visual-bible-test.sql"
 run_suite "Running location tests" "$ROOT/scripts/db/media-locations-test.sql"
+run_suite "Running location reference tests" "$ROOT/scripts/db/media-location-references-test.sql"
 
 echo "Running credit concurrency tests"
 PSQL_ARGS="${PSQL[*]}" bash "$ROOT/scripts/db/credits-concurrency.sh"

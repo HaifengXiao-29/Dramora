@@ -1,5 +1,7 @@
-import { joined } from "@/components/media/labels";
+import { generationsLeft, isActiveJob, joined, type GenerateState } from "@/components/media/labels";
+import { MEDIA_LIMITS } from "@/lib/config/media";
 import { VISUAL_BIBLE_LOCATION_LIMITS } from "@/lib/config/visual-bible";
+import type { LocationMediaJob } from "@/lib/db/media";
 import { EN_APP, creditsLabel, timeOfDayDisplay, type AppI18n } from "@/lib/i18n/app";
 import { plural, t } from "@/lib/i18n/format";
 import { describeLocationFailure } from "@/lib/visual-bible/errors";
@@ -215,4 +217,41 @@ export function editOutcomeMessage(result: Extract<LocationEditActionResult, { s
     case "location_removed":
       return m.removed;
   }
+}
+
+/**
+ * Whether a location's "Generate reference" (R-15 phase 3) can be used, and
+ * if not why (the first reason that applies): the image is made from the
+ * saved text, so unsaved edits and an empty saved description block it, as
+ * do a job in progress and the regeneration limit; the balance last. The
+ * server checks all of it again before charging (LOCATION_CHANGED,
+ * DESCRIPTION_REQUIRED, …).
+ */
+export function locationGenerateState(
+  input: {
+    name: string;
+    /** The saved description (what the image is made from). */
+    savedDescription: string;
+    /** The card's form has changes that aren't saved yet. */
+    dirty: boolean;
+    job: Pick<LocationMediaJob, "status"> | null;
+    generationsUsed: number;
+    /** Null when the balance couldn't be read (the server still checks). */
+    balance: number | null;
+    cost: number;
+  },
+  i18n: AppI18n = EN_APP,
+): GenerateState {
+  const m = i18n.m.media.locations.card.references.gate;
+  const reason = input.dirty
+    ? m.dirty
+    : input.savedDescription.trim() === ""
+      ? m.noDescription
+      : isActiveJob(input.job)
+        ? m.active
+        : generationsLeft(input.generationsUsed) === 0
+          ? t(m.limit, { limit: MEDIA_LIMITS.regenerationsPerSubject, name: input.name })
+          : null;
+  const insufficient = reason === null && input.balance !== null && input.balance < input.cost;
+  return { reason, insufficient };
 }

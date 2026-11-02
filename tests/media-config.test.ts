@@ -83,7 +83,8 @@ afterEach(() => {
 
 describe("lib/config/media.ts", () => {
   it("names the job and asset kinds, durations and audio modes the database accepts", () => {
-    expect([...MEDIA_JOB_KINDS]).toEqual(["character_reference", "keyframe", "video_clip"]);
+    // location_reference: a location's reference image (review item R-15, phase 3; 20261102020757_media_location_references.sql).
+    expect([...MEDIA_JOB_KINDS]).toEqual(["character_reference", "keyframe", "video_clip", "location_reference"]);
     expect([...MEDIA_ASSET_KINDS]).toEqual([...MEDIA_JOB_KINDS]);
     expect([...VIDEO_DURATIONS]).toEqual([5, 8]);
     expect([...VIDEO_AUDIO_MODES]).toEqual(["native", "off"]);
@@ -137,7 +138,10 @@ describe("lib/config/media.ts", () => {
       /create or replace function public\.media_jobs_story_in_flight\(\)/.test(sql),
     );
     expect(definitions.length).toBeGreaterThan(0);
-    const latest = definitions.at(-1) as string;
+    // Only the function's own body: a migration may define other functions with a limit of their own.
+    const file = definitions.at(-1) as string;
+    const start = file.search(/create or replace function public\.media_jobs_story_in_flight\(\)/);
+    const latest = file.slice(start, file.indexOf("\n$$;", start));
     const limits = [...latest.matchAll(/v_limit constant integer := (\d+);/g)].map((match) => Number(match[1]));
     expect(limits).toEqual([MEDIA_LIMITS.inFlightPerStory]);
     expect(latest).toMatch(/hint = 'media_story_in_flight'/);

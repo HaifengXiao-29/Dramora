@@ -49,6 +49,8 @@ export type MediaJobRow = {
   kind: MediaJobKind;
   character_id: string | null;
   shot_id: string | null;
+  /** The subject of a location_reference (review item R-15, phase 3). */
+  location_id: string | null;
   status: MediaJobStatus;
   credits_refunded: boolean;
   credits_charged: number;
@@ -116,6 +118,27 @@ export type MediaShotRow = {
   updated_at: string;
 };
 
+/**
+ * A story's location (media_locations, review item R-15) as media reads it:
+ * its text (a location reference's prompt) and its approved reference image.
+ * Its text, scenes and revision belong to the visual bible
+ * (lib/visual-bible/repository.ts); media writes only the approval pointer.
+ */
+export type MediaLocationRow = {
+  id: string;
+  user_id: string;
+  story_id: string;
+  name: string;
+  description: string;
+  day_notes: string;
+  night_notes: string;
+  approved_asset_id: string | null;
+  /** Bumped by every change of its text (never by an approval): a reference takes the revision the page showed. */
+  revision: number;
+  created_at: string;
+  updated_at: string;
+};
+
 /** A shot's direction: what an edit may change (a new revision). */
 export type MediaShotDirection = {
   prompt: string;
@@ -140,6 +163,7 @@ export type MediaAssetRow = {
   kind: MediaAssetKind;
   character_id: string | null;
   shot_id: string | null;
+  location_id: string | null;
   job_id: string | null;
   bucket: string;
   path: string;
@@ -172,6 +196,7 @@ export type NewMediaJob = {
   kind: MediaJobKind;
   characterId: string | null;
   shotId: string | null;
+  locationId: string | null;
   creditsCharged: number;
   estimateUsdMicros: number;
   provider: string;
@@ -188,6 +213,7 @@ export type NewMediaAsset = {
   kind: MediaAssetKind;
   characterId: string | null;
   shotId: string | null;
+  locationId: string | null;
   jobId: string;
   bucket: string;
   path: string;
@@ -297,6 +323,16 @@ export type MediaRepository = {
    * MediaRuleError). The profile revision doesn't change.
    */
   approveReference(userId: string, characterId: string, assetId: string | null): Promise<MediaCharacterRow | null>;
+
+  // ---------------------------------------------------------------- locations (R-15 phase 3)
+  findLocation(userId: string, locationId: string): Promise<MediaLocationRow | null>;
+  /**
+   * Sets (or, with null, clears) the location's approved reference; null
+   * when the user has no such location. The database allows only a ready
+   * reference image of this location (hint media_asset_pointer →
+   * MediaRuleError). The location's revision doesn't change.
+   */
+  approveLocationReference(userId: string, locationId: string, assetId: string | null): Promise<MediaLocationRow | null>;
 
   // ---------------------------------------------------------------- shots
   findEpisodeVersion(userId: string, versionId: string): Promise<EpisodeVersionForShot | null>;
@@ -427,13 +463,23 @@ export type MediaRepository = {
 };
 
 const JOB_COLUMNS =
-  "id, user_id, request_id, kind, character_id, shot_id, status, credits_refunded, credits_charged, estimate_usd_micros, actual_usd_micros, provider, model, price_version, input, provider_task_id, attempts, next_run_at, lease_owner, lease_expires_at, submitted_at, deadline_at, reconcile_until, completed_at, error_code, error_retryable, output_asset_id, created_at, updated_at" as const;
+  "id, user_id, request_id, kind, character_id, shot_id, location_id, status, credits_refunded, credits_charged, estimate_usd_micros, actual_usd_micros, provider, model, price_version, input, provider_task_id, attempts, next_run_at, lease_owner, lease_expires_at, submitted_at, deadline_at, reconcile_until, completed_at, error_code, error_retryable, output_asset_id, created_at, updated_at" as const;
 const CHARACTER_COLUMNS =
   "id, user_id, story_id, name_key, display_name, linked_story_version_id, appearance, wardrobe, consistent_traits, approved_asset_id, profile_revision, created_at, updated_at" as const;
+const LOCATION_COLUMNS =
+  "id, user_id, story_id, name, description, day_notes, night_notes, approved_asset_id, revision, created_at, updated_at" as const;
 const SHOT_COLUMNS =
   "id, user_id, story_id, episode_id, episode_version_id, scene_number, position, prompt, duration_seconds, audio_mode, aspect, resolution, keyframe_asset_id, selected_take_asset_id, revision, created_at, updated_at" as const;
 const ASSET_COLUMNS =
-  "id, user_id, story_id, kind, character_id, shot_id, job_id, bucket, path, mime, byte_size, width, height, duration_ms, video_codec, has_audio, sha256, provider, model, status, created_at" as const;
+  "id, user_id, story_id, kind, character_id, shot_id, location_id, job_id, bucket, path, mime, byte_size, width, height, duration_ms, video_codec, has_audio, sha256, provider, model, status, created_at" as const;
+
+/** The column that names a job's (and its file's) subject, per kind (media_jobs_subject_matches_kind). */
+export const SUBJECT_COLUMN = {
+  character_reference: "character_id",
+  location_reference: "location_id",
+  keyframe: "shot_id",
+  video_clip: "shot_id",
+} as const satisfies Record<MediaJobKind, "character_id" | "shot_id" | "location_id">;
 
 /** A fresh signal per read: never served from Next.js's per-render fetch memo after a write. */
 const fresh = () => new AbortController().signal;
@@ -590,6 +636,31 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
         .select(CHARACTER_COLUMNS);
       if (error) fail("approveReference", error);
       return (data?.[0] as MediaCharacterRow | undefined) ?? null;
+    },
+
+    // ---------------------------------------------------------------- locations
+
+    async findLocation(userId, locationId) {
+      const { data, error } = await db
+        .from("media_locations")
+        .select(LOCATION_COLUMNS)
+        .eq("user_id", userId)
+        .eq("id", locationId)
+        .abortSignal(fresh())
+        .maybeSingle();
+      if (error) fail("findLocation", error);
+      return (data as MediaLocationRow | null) ?? null;
+    },
+
+    async approveLocationReference(userId, locationId, assetId) {
+      const { data, error } = await db
+        .from("media_locations")
+        .update({ approved_asset_id: assetId })
+        .eq("user_id", userId)
+        .eq("id", locationId)
+        .select(LOCATION_COLUMNS);
+      if (error) fail("approveLocationReference", error);
+      return (data?.[0] as MediaLocationRow | undefined) ?? null;
     },
 
     // ---------------------------------------------------------------- shots
@@ -776,6 +847,7 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
         kind: asset.kind,
         character_id: asset.characterId,
         shot_id: asset.shotId,
+        location_id: asset.locationId,
         job_id: asset.jobId,
         bucket: asset.bucket,
         path: asset.path,
@@ -860,7 +932,7 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
     },
 
     async countSubjectJobs(kind, subjectId, cap) {
-      const subject = kind === "character_reference" ? "character_id" : "shot_id";
+      const subject = SUBJECT_COLUMN[kind];
       const [active, kept] = await Promise.all([
         db
           .from("media_jobs")
@@ -899,6 +971,7 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
             kind: job.kind,
             character_id: job.characterId,
             shot_id: job.shotId,
+            location_id: job.locationId,
             credits_charged: job.creditsCharged,
             estimate_usd_micros: job.estimateUsdMicros,
             provider: job.provider,

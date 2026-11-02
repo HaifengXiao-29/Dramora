@@ -156,18 +156,23 @@ export const ANALYTICS_EVENTS = {
   media_job_started: {
     scope: "user",
     description:
-      "A new (not replayed) paid media job (a character reference image, keyframe or clip) was charged and queued.",
+      "A new (not replayed) paid media job (a character or location reference image, keyframe or clip) was charged and queued.",
     properties: z.strictObject({ kind: mediaJobKind }),
   },
   media_job_start_failed: {
     scope: "user",
     description:
-      "Starting a paid media job failed (nothing stays charged). Refusals that started nothing (no access, media unavailable, missing or changed character or shot, missing approved reference or keyframe, a busy subject or story, limits — also limits that couldn't be checked — and spending caps) aren't recorded; insufficient credits is.",
+      "Starting a paid media job failed (nothing stays charged). Refusals that started nothing (no access, media unavailable, missing or changed character, location or shot, a location without a description, missing approved reference or keyframe, a busy subject or story, limits — also limits that couldn't be checked — and spending caps) aren't recorded; insufficient credits is.",
     properties: z.strictObject({ kind: mediaJobKind, reason: mediaStartFailureReason }),
   },
   media_reference_approved: {
     scope: "user",
     description: "The user approved one of a character's reference images as its visual reference.",
+    properties: z.strictObject({}),
+  },
+  media_location_reference_approved: {
+    scope: "user",
+    description: "The user approved one of a location's reference images as its visual reference (not recorded for a clear or a no-op).",
     properties: z.strictObject({}),
   },
   media_keyframe_approved: {

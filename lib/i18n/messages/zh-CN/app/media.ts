@@ -328,6 +328,31 @@ export const media: AppMessages["media"] = {
         confirm: "删除场景",
         removing: "正在删除…",
       },
+      // R-15 第三阶段：场景参考图（沿用角色参考图的用词）。
+      references: {
+        title: "参考图",
+        // PO-REVIEW: 每张参考图的价格（{cost}）。
+        hint: "按已保存的描述生成这个场景的写实空镜（每张 {cost}），再选定最合适的一张作为它的视觉参考。",
+        generate: "生成参考图",
+        generateSr: "：{name}",
+        startingSr: "：参考图（{name}）",
+        // PO-REVIEW: 积分不足的说明（价格与余额）。
+        notEnough: "积分不足：一张参考图需要 {cost}，你现有 {balance}。",
+        // PO-REVIEW: 每个场景的生成次数上限。
+        left: "「{name}」还剩 {left} 次生成机会（共 {limit} 次）。",
+        none: "还没有参考图。",
+        unreadable: "无法加载参考图。",
+        imageLabel: "{name} — 参考图 {number}",
+        // PO-REVIEW: “doesn't guarantee an identical place” —— 不保证场景完全一致。
+        disclaimer: "参考图会引导之后生成的图片，但不保证场景完全一致。",
+        gate: {
+          dirty: "请先保存修改：图片会按已保存的描述生成。",
+          noDescription: "请先描述这个场景并保存：图片会按已保存的描述生成。",
+          active: "正在生成一张参考图，请等它完成。",
+          // PO-REVIEW: 每个场景的参考图生成上限。
+          limit: "你已经为「{name}」生成了 {limit} 张参考图，已达上限。",
+        },
+      },
     },
     scene: {
       label: "第 {episode} 集 · 第 {scene} 场",
@@ -576,6 +601,7 @@ export const media: AppMessages["media"] = {
       // PO-REVIEW: 显示数量的上限（「仅显示前 N 个」）。
       stories: "仅显示前 {stories} 个有媒体素材的故事，从新到旧排列（取自这个项目最新的 {scan} 个故事）。",
       characters: "仅显示最新的 {count} 个角色。",
+      locations: "仅显示参考图最新的 {count} 个场景。",
       shots: "仅显示最新的 {count} 个镜头。",
       details: "生成次数特别多的角色或镜头，部分较早的状态或文件未包含在内。",
       totals: "合计只统计这里显示的内容。",

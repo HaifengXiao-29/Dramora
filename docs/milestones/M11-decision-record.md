@@ -22,7 +22,10 @@ amended by review item R-15 Phase 1 (2026-10-13; prices and the content rule
 **provisional**): new D-22 (visual bible looks); amended by review item R-15
 Phase 2 (2026-10-18; the price, the content rule for places and the Chinese
 terms **provisional**): new D-23 (locations and scene mappings) and a D-22
-amendment (a minor's redraft refused on the server, reviewer item V-4).
+amendment (a minor's redraft refused on the server, reviewer item V-4);
+amended by review item R-15 Phase 3 (2026-11-02; the price, the content rule
+for places and the Chinese copy **provisional**): new D-24 (location
+reference images).
 Scope: `docs/milestones/M11-media-phase-1.md`.
 Every provider fact below is **unverified until confirmed by documentation or a
 controlled test** (safeguard 2); the facts tables record the source, the date it
@@ -1004,6 +1007,66 @@ and Kling fact is documented only, until the separately approved paid tests
   when saved at the same moment (the service checks before it writes) or
   written directly in SQL — the user can merge them.
 
+### D-24 Location reference images (review item R-15 Phase 3, 2026-11-02; the PO's go-ahead "start phase 3 and 4", live-action kept for V-5; the price, the content rule for places and the Chinese copy provisional)
+
+- **What:** a location (D-23) gets reference images the way a character
+  does: a media job of the new kind `location_reference` (migration
+  `20261102020757_media_location_references.sql`), one job = one provider
+  task = one charge `media_job:{id}` at `MEDIA_CREDIT_COSTS.IMAGE` (10,
+  provisional like every media price), through the unchanged engine —
+  replay by request id, the gate, the media quota, the per-story in-flight
+  limit (a location job counts with the story's other jobs), the spend
+  caps, validation, refunds, private storage. One of its ready images can
+  be approved as the location's reference (`media_locations.approved_asset_id`,
+  free; keyframes use it in Phase 4).
+- **Visual style (reviewer item V-5):** the PO chose live-action only for
+  now (2026-11-02). Every image stays photorealistic live-action; a story
+  style can come later without redoing this (it would feed the prompts).
+- **Prompt:** the empty place by day, a wide establishing view at eye
+  level, from the location's saved name, description and day notes (night
+  notes are for keyframes of night scenes, Phase 4), fenced as data. Its
+  content rule replaces the adults-only person rule with a stricter one: no
+  people at all (figures, faces, silhouettes, reflections, body parts),
+  never an identifiable real private home or a real business's branding,
+  nothing sexual or gory, no text or logos (`tests/media-prompt.test.ts`
+  pins it). `MEDIA_PROMPT_VERSION` → `media-2026-11-02-location-refs`.
+- **Revisions:** a start takes the location's revision the page showed
+  (`LOCATION_CHANGED` before the claim and right after it, undoing it) and
+  needs a saved description (`DESCRIPTION_REQUIRED`); the card blocks
+  Generate while its form has unsaved changes. Approving or clearing never
+  moves the revision (only the text does).
+- **Who writes what:** the location's text and scenes stay the visual
+  bible's (location repository); the approval pointer is media's (the media
+  repository's `approveLocationReference`, checked by
+  `media_locations_guard`: a ready `location_reference` image of that
+  location, hint `media_asset_pointer`; a deleted image clears it).
+- **Removing and merging:** a location with any media job can't be merged
+  away or removed (`LOCATION_IN_USE`; its jobs, files and charges keep
+  pointing at it, like a shot's — `media_jobs_location_owner_fk`, deferred,
+  refuses a race). It can still be renamed and edited, and other locations
+  can be merged into it.
+- **Every rule that knew characters and shots knows locations:** one active
+  job per kind and subject (the unique index re-created on
+  `coalesce(character_id, shot_id, location_id)` — without it a location's
+  key was null), the per-story limit (the trigger returned early for a job
+  with neither a character nor a shot), the job and asset guards, the
+  tombstone (clears the approval) and retention (an approved location image
+  is "approved"; the location row is locked like a character's — before, it
+  fell to the shot branch and was skipped forever).
+- **Pages:** each location card has its reference images (generate with the
+  price, status with Cancel while never sent, approve / use instead /
+  clear); the section polls while one is queued or generating. The project
+  overview (D-20) lists the locations that have images or image jobs, like
+  characters (read-only Cancel for a queued, never-sent job), bounded to the
+  100 with the newest activity.
+- **Known limitations of Phase 3:** the image is made by day only (no
+  night plate); a location with images can't be merged away even when the
+  user would rather keep the other one (merge the other into it instead);
+  the overview finds a project's location jobs through the user's newest
+  300 finished location jobs (older ones of a very busy user are reported
+  as not all shown); no real image has been generated (fakes and the local
+  simulator only).
+
 ## 3. Provider facts (read 2026-10-10)
 
 Status: **documented** = stated on the official page; **not documented** = the
@@ -1195,6 +1258,12 @@ signature's documented test vector was recomputed locally (no call to Kling).
     场次 rewording and the Chinese copy marked `// PO-REVIEW` (the ledger
     labels included: AI 提取场景, and the shared refund reworded to AI
     起草造型或提取场景未完成); the Phase 2 limitations listed in D-23.
+25. **Location reference images (D-24; R-15 Phase 3, awaiting the PO's
+    review):** the price (`MEDIA_CREDIT_COSTS.IMAGE`, 10, like a character's)
+    with the other media prices (item 1); the place rule (no people at all)
+    as part of item 20; daytime plates only; refusing to merge or remove a
+    location that has images; the Chinese copy marked `// PO-REVIEW` (the
+    ledger label 场景参考图 included); the Phase 3 limitations listed in D-24.
 
 Still open after P1.4 (summary): retention days (item 4); the 18+ position
 (10); the region restriction (11); Kling's written commercial terms (2, 14);
@@ -1205,3 +1274,4 @@ content policy (20); the public copy (21); the processors in the privacy
 policy (22, with Google's in the checklist §4.1). Added by R-15 Phase 1: the
 visual bible's prices, content rule and terms (23). Added by R-15 Phase 2:
 the locations' price, content rule, cap behaviour, limits and terms (24).
+Added by R-15 Phase 3: the location images' price, place rule and rules (25).

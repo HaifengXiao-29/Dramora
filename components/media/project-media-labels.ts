@@ -115,8 +115,12 @@ function overviewStatus(
   };
 }
 
-/** A character's newest reference job, or null when there's nothing to say (none, or it completed). */
-export function characterJobOverview(job: CharacterMediaJob | null, live: boolean, i18n: AppI18n = EN_APP): OverviewJobStatus | null {
+/** A character's (or a location's) newest reference job, or null when there's nothing to say (none, or it completed). */
+export function characterJobOverview(
+  job: Pick<CharacterMediaJob, "status" | "submittedAt" | "errorCode" | "creditsRefunded"> | null,
+  live: boolean,
+  i18n: AppI18n = EN_APP,
+): OverviewJobStatus | null {
   if (!job) return null;
   return overviewStatus(jobStatusCopy(job, i18n), job, live, job.status === "queued", i18n);
 }
@@ -166,7 +170,8 @@ export function plural(count: number, one: string, many: string): string {
 export function totalsList(totals: ProjectMediaTotals, i18n: AppI18n = EN_APP): { label: string; value: string }[] {
   const m = i18n.m.media.project.totals;
   return [
-    { label: m.referencesApproved, value: t(m.referencesValue, { approved: totals.referencesApproved, total: totals.characters }) },
+    // Characters and locations (R-15 phase 3) together.
+    { label: m.referencesApproved, value: t(m.referencesValue, { approved: totals.referencesApproved, total: totals.characters + totals.locations }) },
     { label: m.shots, value: String(totals.shots) },
     { label: m.clipsReady, value: String(totals.clipsReady) },
     { label: m.jobsRunning, value: String(totals.jobsRunning) },
@@ -181,6 +186,7 @@ export function limitNotes({ limited, bounds }: Pick<ProjectMediaOverview, "limi
   const notes: string[] = [];
   if (limited.stories) notes.push(t(m.stories, { stories: bounds.stories, scan: bounds.storyScan }));
   if (limited.characters) notes.push(t(m.characters, { count: bounds.characters }));
+  if (limited.locations) notes.push(t(m.locations, { count: bounds.locations }));
   if (limited.shots) notes.push(t(m.shots, { count: bounds.shots }));
   if (limited.details) notes.push(m.details);
   if (notes.length > 0) notes.push(m.totals);

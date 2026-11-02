@@ -15,7 +15,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { CHARACTER_ROLES } from "@/lib/ai/schemas/story";
 import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { MEDIA_CREDIT_COSTS } from "@/lib/config/credits";
-import type { CharacterMedia } from "@/lib/db/media";
+import type { CharacterMedia, LocationMedia } from "@/lib/db/media";
 import { EN_APP, type AppI18n } from "@/lib/i18n/app";
 import { t } from "@/lib/i18n/format";
 import type { StoryLocations, StoryLookDrafts } from "@/lib/visual-bible/types";
@@ -45,7 +45,9 @@ import type { StoryLocations, StoryLookDrafts } from "@/lib/visual-bible/types";
  * a "Locations" subsection follows (location-section.tsx), and one provider
  * (LocationRunProvider) lets the extraction, the location changes and the
  * cast's drafts know about each other — one visual-bible run per story at a
- * time, and a tab's server actions run one at a time.
+ * time, and a tab's server actions run one at a time. With `locations.images`
+ * (phase 3) each location card also has reference images, and the section
+ * polls while one of them is queued or generating too.
  */
 
 /** What the story page knows about drafting looks with AI (R-15). */
@@ -70,6 +72,11 @@ export type CharacterLocationsProps = {
   cost: number;
   /** Why no extraction can start (no AI provider, a story generation running), or null. */
   blockedReason: string | null;
+  /**
+   * The locations' reference images (R-15 phase 3; lib/db/media.ts listStoryLocationMedia), by location id, or
+   * null when they couldn't be read. Absent: the cards show none.
+   */
+  images?: Readonly<Record<string, LocationMedia>> | null;
 };
 
 export type CharacterReferencesProps = {
@@ -110,8 +117,11 @@ export function CharacterReferences({
   const departed = (media ?? []).filter(
     (entry) => !castKeys.has(entry.profile.nameKey) && !castKeys.has(nameKey(entry.profile.displayName)),
   );
+  const locationImages = locations?.images ?? null;
   const polling =
-    cast.some((character) => isActiveJob(character.media?.latestJob)) || departed.some((entry) => isActiveJob(entry.latestJob));
+    cast.some((character) => isActiveJob(character.media?.latestJob)) ||
+    departed.some((entry) => isActiveJob(entry.latestJob)) ||
+    Object.values(locationImages ?? {}).some((entry) => isActiveJob(entry.latestJob));
   const drafts = looks?.drafts ?? null;
   const names = characters.map((character) => character.name);
   // The cast's own drafts only: a location extraction is the Locations subsection's to show.
@@ -207,7 +217,11 @@ export function CharacterReferences({
             <p className="text-sm text-muted-foreground">{m.locations.description}</p>
           </div>
           {locationData ? (
-            <LocationSection data={locationData} poll={!polling} />
+            <LocationSection
+              data={locationData}
+              poll={!polling}
+              images={locations.images === undefined ? undefined : { media: locationImages, cost, balance, creditPath }}
+            />
           ) : (
             <Alert>
               <CircleAlert />

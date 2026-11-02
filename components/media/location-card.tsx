@@ -17,6 +17,7 @@ import {
   type LocationField,
   type LocationSnapshot,
 } from "@/components/media/location-form";
+import { LocationReference } from "@/components/media/location-reference";
 import { useLocationRun } from "@/components/media/location-run";
 import { SceneList } from "@/components/media/location-scenes";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -24,7 +25,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { VISUAL_BIBLE_LOCATION_LIMITS } from "@/lib/config/visual-bible";
+import type { LocationMedia } from "@/lib/db/media";
 import { useAppI18n } from "@/lib/i18n/app-client";
 import { t } from "@/lib/i18n/format";
 import { mergeLocationsAction, removeLocationAction, updateLocationAction } from "@/lib/visual-bible/actions";
@@ -43,6 +46,11 @@ import type { StoryLocationWithScenes } from "@/lib/visual-bible/types";
  * LOCATION_CHANGED, and the card offers to load the saved location
  * (location-form.ts: the character card's rules).
  *
+ * Reference images (R-15 phase 3; location-reference.tsx): when the page
+ * passes `images`, the card also generates and approves the location's
+ * reference images, from its saved text (the revision the form started
+ * from), and only while the form has no unsaved changes.
+ *
  * Focus: after a save, focus moves to the card's heading (Save is disabled
  * once nothing is left to save); a removed or merged card's focus goes to
  * the subsection's heading or the location it was merged into.
@@ -56,6 +64,17 @@ export type LocationCardProps = {
   busyReason: string | null;
   /** The id of the element that says why (busyReason). */
   busyId: string;
+  /** The location's reference images (R-15 phase 3); absent: the card has none. */
+  images?: LocationCardImages;
+};
+
+/** What a card needs for its reference images: its images (null: unreadable), the price, the balance. */
+export type LocationCardImages = {
+  media: LocationMedia | null;
+  /** The server's cost of one reference image (display only — the server charges). */
+  cost: number;
+  balance: number | null;
+  creditPath: CreditTopUpPath;
 };
 
 const MAX: Record<LocationField, number> = {
@@ -84,7 +103,7 @@ function focusSoon(id: string) {
   window.requestAnimationFrame(() => (document.getElementById(id) ?? document.getElementById("character-references-locations-heading"))?.focus());
 }
 
-export function LocationCard({ location, locations, busyReason, busyId }: LocationCardProps) {
+export function LocationCard({ location, locations, busyReason, busyId, images }: LocationCardProps) {
   const i18n = useAppI18n();
   const m = i18n.m.media.locations;
   const shared = i18n.m.media.shared;
@@ -235,6 +254,21 @@ export function LocationCard({ location, locations, busyReason, busyId }: Locati
           <span className="text-xs text-muted-foreground">{dirty ? shared.unsaved : shared.savingFree}</span>
         </div>
       </form>
+
+      {images ? (
+        <LocationReference
+          location={{ id: location.id, name: location.name }}
+          shownRevision={base.revision}
+          savedDescription={base.description}
+          dirty={dirty}
+          media={images.media}
+          cost={images.cost}
+          balance={images.balance}
+          creditPath={images.creditPath}
+          busyReason={busyReason}
+          busyId={busyId}
+        />
+      ) : null}
 
       <section aria-labelledby={`${idPrefix}-scenes-heading`} className="space-y-2">
         <h5 id={`${idPrefix}-scenes-heading`} className="text-sm font-medium outline-none" tabIndex={-1}>

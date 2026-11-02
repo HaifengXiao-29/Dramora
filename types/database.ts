@@ -178,13 +178,13 @@ isOneToOne: false
                   ]
                 },"media_assets": {
                   Row: {
-                    "bucket": string,"byte_size": number,"character_id": string | null,"created_at": string,"duration_ms": number | null,"has_audio": boolean | null,"height": number,"id": string,"job_id": string | null,"kind": string,"mime": string,"model": string | null,"path": string,"provider": string | null,"sha256": string,"shot_id": string | null,"status": string,"story_id": string,"user_id": string,"video_codec": string | null,"width": number
+                    "bucket": string,"byte_size": number,"character_id": string | null,"created_at": string,"duration_ms": number | null,"has_audio": boolean | null,"height": number,"id": string,"job_id": string | null,"kind": string,"location_id": string | null,"mime": string,"model": string | null,"path": string,"provider": string | null,"sha256": string,"shot_id": string | null,"status": string,"story_id": string,"user_id": string,"video_codec": string | null,"width": number
                   }
                   Insert: {
-                    "bucket": string,"byte_size": number,"character_id"?: string | null,"created_at"?: string,"duration_ms"?: number | null,"has_audio"?: boolean | null,"height": number,"id"?: string,"job_id"?: string | null,"kind": string,"mime": string,"model"?: string | null,"path": string,"provider"?: string | null,"sha256": string,"shot_id"?: string | null,"status"?: string,"story_id": string,"user_id": string,"video_codec"?: string | null,"width": number
+                    "bucket": string,"byte_size": number,"character_id"?: string | null,"created_at"?: string,"duration_ms"?: number | null,"has_audio"?: boolean | null,"height": number,"id"?: string,"job_id"?: string | null,"kind": string,"location_id"?: string | null,"mime": string,"model"?: string | null,"path": string,"provider"?: string | null,"sha256": string,"shot_id"?: string | null,"status"?: string,"story_id": string,"user_id": string,"video_codec"?: string | null,"width": number
                   }
                   Update: {
-                    "bucket"?: string,"byte_size"?: number,"character_id"?: string | null,"created_at"?: string,"duration_ms"?: number | null,"has_audio"?: boolean | null,"height"?: number,"id"?: string,"job_id"?: string | null,"kind"?: string,"mime"?: string,"model"?: string | null,"path"?: string,"provider"?: string | null,"sha256"?: string,"shot_id"?: string | null,"status"?: string,"story_id"?: string,"user_id"?: string,"video_codec"?: string | null,"width"?: number
+                    "bucket"?: string,"byte_size"?: number,"character_id"?: string | null,"created_at"?: string,"duration_ms"?: number | null,"has_audio"?: boolean | null,"height"?: number,"id"?: string,"job_id"?: string | null,"kind"?: string,"location_id"?: string | null,"mime"?: string,"model"?: string | null,"path"?: string,"provider"?: string | null,"sha256"?: string,"shot_id"?: string | null,"status"?: string,"story_id"?: string,"user_id"?: string,"video_codec"?: string | null,"width"?: number
                   }
                   Relationships: [
                     {
@@ -211,6 +211,12 @@ isOneToOne: false
 isOneToOne: false
       referencedRelation: "ops_media_stalled"
       referencedColumns: ["job_id"]
+    },{
+      foreignKeyName: "media_assets_location_fk"
+      columns: ["location_id","story_id"]
+isOneToOne: false
+      referencedRelation: "media_locations"
+      referencedColumns: ["id","story_id"]
     },{
       foreignKeyName: "media_assets_shot_fk"
       columns: ["shot_id","story_id"]
@@ -258,13 +264,13 @@ isOneToOne: false
                   ]
                 },"media_jobs": {
                   Row: {
-                    "actual_usd_micros": number | null,"attempts": number,"character_id": string | null,"completed_at": string | null,"created_at": string,"credits_charged": number,"credits_refunded": boolean,"deadline_at": string | null,"error_code": string | null,"error_retryable": boolean | null,"estimate_usd_micros": number,"id": string,"input": NonNullable<Json>,"kind": string,"lease_expires_at": string | null,"lease_owner": string | null,"model": string,"next_run_at": string | null,"output_asset_id": string | null,"price_version": string,"provider": string,"provider_task_id": string | null,"reconcile_until": string | null,"request_id": string,"shot_id": string | null,"status": string,"submitted_at": string | null,"updated_at": string,"user_id": string
+                    "actual_usd_micros": number | null,"attempts": number,"character_id": string | null,"completed_at": string | null,"created_at": string,"credits_charged": number,"credits_refunded": boolean,"deadline_at": string | null,"error_code": string | null,"error_retryable": boolean | null,"estimate_usd_micros": number,"id": string,"input": NonNullable<Json>,"kind": string,"lease_expires_at": string | null,"lease_owner": string | null,"location_id": string | null,"model": string,"next_run_at": string | null,"output_asset_id": string | null,"price_version": string,"provider": string,"provider_task_id": string | null,"reconcile_until": string | null,"request_id": string,"shot_id": string | null,"status": string,"submitted_at": string | null,"updated_at": string,"user_id": string
                   }
                   Insert: {
-                    "actual_usd_micros"?: number | null,"attempts"?: number,"character_id"?: string | null,"completed_at"?: string | null,"created_at"?: string,"credits_charged": number,"credits_refunded"?: boolean,"deadline_at"?: string | null,"error_code"?: string | null,"error_retryable"?: boolean | null,"estimate_usd_micros": number,"id"?: string,"input": NonNullable<Json>,"kind": string,"lease_expires_at"?: string | null,"lease_owner"?: string | null,"model": string,"next_run_at"?: string | null,"output_asset_id"?: string | null,"price_version": string,"provider": string,"provider_task_id"?: string | null,"reconcile_until"?: string | null,"request_id": string,"shot_id"?: string | null,"status"?: string,"submitted_at"?: string | null,"updated_at"?: string,"user_id": string
+                    "actual_usd_micros"?: number | null,"attempts"?: number,"character_id"?: string | null,"completed_at"?: string | null,"created_at"?: string,"credits_charged": number,"credits_refunded"?: boolean,"deadline_at"?: string | null,"error_code"?: string | null,"error_retryable"?: boolean | null,"estimate_usd_micros": number,"id"?: string,"input": NonNullable<Json>,"kind": string,"lease_expires_at"?: string | null,"lease_owner"?: string | null,"location_id"?: string | null,"model": string,"next_run_at"?: string | null,"output_asset_id"?: string | null,"price_version": string,"provider": string,"provider_task_id"?: string | null,"reconcile_until"?: string | null,"request_id": string,"shot_id"?: string | null,"status"?: string,"submitted_at"?: string | null,"updated_at"?: string,"user_id": string
                   }
                   Update: {
-                    "actual_usd_micros"?: number | null,"attempts"?: number,"character_id"?: string | null,"completed_at"?: string | null,"created_at"?: string,"credits_charged"?: number,"credits_refunded"?: boolean,"deadline_at"?: string | null,"error_code"?: string | null,"error_retryable"?: boolean | null,"estimate_usd_micros"?: number,"id"?: string,"input"?: NonNullable<Json>,"kind"?: string,"lease_expires_at"?: string | null,"lease_owner"?: string | null,"model"?: string,"next_run_at"?: string | null,"output_asset_id"?: string | null,"price_version"?: string,"provider"?: string,"provider_task_id"?: string | null,"reconcile_until"?: string | null,"request_id"?: string,"shot_id"?: string | null,"status"?: string,"submitted_at"?: string | null,"updated_at"?: string,"user_id"?: string
+                    "actual_usd_micros"?: number | null,"attempts"?: number,"character_id"?: string | null,"completed_at"?: string | null,"created_at"?: string,"credits_charged"?: number,"credits_refunded"?: boolean,"deadline_at"?: string | null,"error_code"?: string | null,"error_retryable"?: boolean | null,"estimate_usd_micros"?: number,"id"?: string,"input"?: NonNullable<Json>,"kind"?: string,"lease_expires_at"?: string | null,"lease_owner"?: string | null,"location_id"?: string | null,"model"?: string,"next_run_at"?: string | null,"output_asset_id"?: string | null,"price_version"?: string,"provider"?: string,"provider_task_id"?: string | null,"reconcile_until"?: string | null,"request_id"?: string,"shot_id"?: string | null,"status"?: string,"submitted_at"?: string | null,"updated_at"?: string,"user_id"?: string
                   }
                   Relationships: [
                     {
@@ -272,6 +278,12 @@ isOneToOne: false
       columns: ["character_id","user_id"]
 isOneToOne: false
       referencedRelation: "media_characters"
+      referencedColumns: ["id","user_id"]
+    },{
+      foreignKeyName: "media_jobs_location_owner_fk"
+      columns: ["location_id","user_id"]
+isOneToOne: false
+      referencedRelation: "media_locations"
       referencedColumns: ["id","user_id"]
     },{
       foreignKeyName: "media_jobs_output_asset_fk"
@@ -332,16 +344,22 @@ isOneToOne: false
                   ]
                 },"media_locations": {
                   Row: {
-                    "created_at": string,"day_notes": string,"description": string,"extracted_by_run_id": string | null,"id": string,"name": string,"name_key": string,"night_notes": string,"origin": string,"revision": number,"story_id": string,"updated_at": string,"user_id": string
+                    "approved_asset_id": string | null,"created_at": string,"day_notes": string,"description": string,"extracted_by_run_id": string | null,"id": string,"name": string,"name_key": string,"night_notes": string,"origin": string,"revision": number,"story_id": string,"updated_at": string,"user_id": string
                   }
                   Insert: {
-                    "created_at"?: string,"day_notes"?: string,"description"?: string,"extracted_by_run_id"?: string | null,"id"?: string,"name": string,"name_key"?: string,"night_notes"?: string,"origin"?: string,"revision"?: number,"story_id": string,"updated_at"?: string,"user_id": string
+                    "approved_asset_id"?: string | null,"created_at"?: string,"day_notes"?: string,"description"?: string,"extracted_by_run_id"?: string | null,"id"?: string,"name": string,"name_key"?: string,"night_notes"?: string,"origin"?: string,"revision"?: number,"story_id": string,"updated_at"?: string,"user_id": string
                   }
                   Update: {
-                    "created_at"?: string,"day_notes"?: string,"description"?: string,"extracted_by_run_id"?: string | null,"id"?: string,"name"?: string,"name_key"?: string,"night_notes"?: string,"origin"?: string,"revision"?: number,"story_id"?: string,"updated_at"?: string,"user_id"?: string
+                    "approved_asset_id"?: string | null,"created_at"?: string,"day_notes"?: string,"description"?: string,"extracted_by_run_id"?: string | null,"id"?: string,"name"?: string,"name_key"?: string,"night_notes"?: string,"origin"?: string,"revision"?: number,"story_id"?: string,"updated_at"?: string,"user_id"?: string
                   }
                   Relationships: [
                     {
+      foreignKeyName: "media_locations_approved_asset_fk"
+      columns: ["approved_asset_id"]
+isOneToOne: false
+      referencedRelation: "media_assets"
+      referencedColumns: ["id"]
+    },{
       foreignKeyName: "media_locations_extracted_by_run_id_fkey"
       columns: ["extracted_by_run_id"]
 isOneToOne: false
@@ -732,6 +750,7 @@ isOneToOne: false
 "kind": string,
 "lease_expires_at": string | null,
 "lease_owner": string | null,
+"location_id": string | null,
 "model": string,
 "next_run_at": string | null,
 "output_asset_id": string | null,

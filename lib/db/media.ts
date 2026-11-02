@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { requireUser } from "@/lib/auth/session";
 import { MEDIA_LIMITS, type VideoAudioMode } from "@/lib/config/media";
+import { VISUAL_BIBLE_LOCATION_LIMITS } from "@/lib/config/visual-bible";
 import { AppError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
 import type { MediaJobStatus } from "@/lib/media/repository";
@@ -11,7 +12,8 @@ import { storyIdSchema } from "@/lib/validation/story";
 
 /**
  * The signed-in user's character visual profiles, reference images and
- * reference jobs of one story, and the shots of one script version with
+ * reference jobs of one story, its locations' reference images and jobs
+ * (review item R-15, phase 3), and the shots of one script version with
  * their keyframes, clips and jobs, read through their own RLS client (users
  * see only their own rows). Only granted columns are selected: media_jobs and
  * media_assets hide their provider, model, cost, request, input, storage
@@ -321,6 +323,183 @@ export async function listStoryCharacterMedia(storyId: string): Promise<Characte
     latestJob: latest.get(profile.id) ?? null,
     generationsUsed: Math.min(MEDIA_LIMITS.regenerationsPerSubject, limitJobs.get(profile.id)?.size ?? 0),
   }));
+}
+
+// ---------------------------------------------------------------- locations (R-15 phase 3)
+
+/** A ready reference image of a location (served by GET /api/media/assets/[id]). */
+export type LocationReferenceImage = Omit<CharacterReferenceImage, "characterId"> & { locationId: string };
+
+/** A location-reference job as the user may see it (no provider, cost, input or scheduling). */
+export type LocationMediaJob = Omit<CharacterMediaJob, "characterId"> & { locationId: string };
+
+/** A location's images: its approved reference, its ready reference images, newest job and generations counted. */
+export type LocationMedia = {
+  locationId: string;
+  /** The approved reference (a ready image of this location), or null. */
+  approvedAssetId: string | null;
+  /** Ready reference images, newest first. */
+  references: LocationReferenceImage[];
+  /** The newest reference job (an active one, when there is one, is always the newest). */
+  latestJob: LocationMediaJob | null;
+  /** Generations that count toward MEDIA_LIMITS.regenerationsPerSubject, as the server counts them (see CharacterMedia). */
+  generationsUsed: number;
+};
+
+const LOCATION_POINTER_COLUMNS = "id, approved_asset_id" as const;
+const LOCATION_ASSET_COLUMNS = "id, location_id, job_id, mime, width, height, created_at" as const;
+const LOCATION_JOB_COLUMNS =
+  "id, location_id, status, credits_charged, credits_refunded, submitted_at, completed_at, error_code, error_retryable, output_asset_id, created_at, updated_at" as const;
+
+type LocationAssetRow = Omit<AssetRow, "character_id"> & { location_id: string | null };
+type LocationJobRow = Omit<JobRow, "character_id"> & { location_id: string | null };
+
+function toLocationJob(row: LocationJobRow): LocationMediaJob | null {
+  if (!row.location_id) return null;
+  return {
+    id: row.id,
+    locationId: row.location_id,
+    status: row.status as MediaJobStatus,
+    creditsCharged: row.credits_charged,
+    creditsRefunded: row.credits_refunded,
+    submittedAt: row.submitted_at,
+    completedAt: row.completed_at,
+    errorCode: row.error_code,
+    errorRetryable: row.error_retryable,
+    outputAssetId: row.output_asset_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+/**
+ * The reference images of the story's locations (R-15 phase 3), keyed by
+ * location id: each location's approved reference, its ready images, newest
+ * reference job and the generations the regeneration limit counts — the
+ * same reads and counts as listStoryCharacterMedia, by location. The
+ * locations' text and scenes come from lib/db/visual-bible.ts. Empty for an
+ * invalid id or a story that isn't the user's. Throws AppError("DATABASE")
+ * on a failed read.
+ */
+export async function listStoryLocationMedia(storyId: string): Promise<Map<string, LocationMedia>> {
+  const byLocation = new Map<string, LocationMedia>();
+  if (!storyIdSchema.safeParse(storyId).success) return byLocation;
+  const { supabase, user } = await requireUser();
+  const context = { userId: user.id, storyId };
+
+  const locations = await supabase
+    .from("media_locations")
+    .select(LOCATION_POINTER_COLUMNS)
+    .eq("story_id", storyId)
+    .eq("user_id", user.id)
+    .limit(VISUAL_BIBLE_LOCATION_LIMITS.perStory)
+    .abortSignal(fresh());
+  if (locations.error) throw databaseError("list_locations", locations.error, context);
+  const rows = locations.data as { id: string; approved_asset_id: string | null }[];
+  if (rows.length === 0) return byLocation;
+  const ids = rows.map((row) => row.id);
+
+  const jobsOf = () =>
+    supabase.from("media_jobs").select(LOCATION_JOB_COLUMNS).eq("user_id", user.id).eq("kind", "location_reference");
+
+  const [assets, counted, ended] = await Promise.all([
+    supabase
+      .from("media_assets")
+      .select(LOCATION_ASSET_COLUMNS)
+      .eq("user_id", user.id)
+      .eq("story_id", storyId)
+      .eq("kind", "location_reference")
+      .eq("status", "ready")
+      .in("location_id", ids)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(ids.length * ROWS_PER_CHARACTER)
+      .abortSignal(fresh()),
+    jobsOf()
+      .in("location_id", ids)
+      .in("status", [...COUNTED_STATUSES])
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(ids.length * ROWS_PER_CHARACTER)
+      .abortSignal(fresh()),
+    jobsOf()
+      .in("location_id", ids)
+      .in("status", [...ENDED_STATUSES])
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(ENDED_JOBS_SCAN)
+      .abortSignal(fresh()),
+  ]);
+  if (assets.error) throw databaseError("list_location_references", assets.error, context);
+  if (counted.error) throw databaseError("list_location_jobs", counted.error, context);
+  if (ended.error) throw databaseError("list_location_jobs", ended.error, context);
+
+  const jobs = [...(counted.data as LocationJobRow[]), ...(ended.data as LocationJobRow[])]
+    .map(toLocationJob)
+    .filter((job): job is LocationMediaJob => job !== null);
+
+  // The scan of failed/cancelled jobs was cut short: a location it found nothing for may still have a newer one.
+  if ((ended.data as LocationJobRow[]).length >= ENDED_JOBS_SCAN) {
+    const found = new Set(jobs.filter((job) => job.status === "failed" || job.status === "cancelled").map((job) => job.locationId));
+    const lookups = await Promise.all(
+      ids
+        .filter((id) => !found.has(id))
+        .map((id) =>
+          jobsOf()
+            .eq("location_id", id)
+            .in("status", [...ENDED_STATUSES])
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: false })
+            .limit(1)
+            .abortSignal(fresh())
+            .maybeSingle(),
+        ),
+    );
+    for (const lookup of lookups) {
+      if (lookup.error) throw databaseError("list_location_jobs", lookup.error, context);
+      const job = lookup.data ? toLocationJob(lookup.data as LocationJobRow) : null;
+      if (job) jobs.push(job);
+    }
+  }
+
+  // The regeneration limit, as the server counts it: active jobs and the ready files jobs produced (a job once).
+  const limitJobs = new Map<string, Set<string>>();
+  const count = (locationId: string, jobId: string) => limitJobs.set(locationId, (limitJobs.get(locationId) ?? new Set()).add(jobId));
+
+  const references = new Map<string, LocationReferenceImage[]>();
+  for (const row of assets.data as LocationAssetRow[]) {
+    if (row.location_id && row.job_id) count(row.location_id, row.job_id);
+    if (!row.location_id || !IMAGE_MIMES.has(row.mime)) continue;
+    const list = references.get(row.location_id) ?? [];
+    list.push({
+      id: row.id,
+      locationId: row.location_id,
+      jobId: row.job_id,
+      mime: row.mime,
+      width: row.width,
+      height: row.height,
+      createdAt: row.created_at,
+    });
+    references.set(row.location_id, list);
+  }
+
+  const latest = new Map<string, LocationMediaJob>();
+  for (const job of jobs) {
+    const current = latest.get(job.locationId);
+    if (!current || newer(job, current)) latest.set(job.locationId, job);
+    if ((ACTIVE_STATUSES as readonly string[]).includes(job.status)) count(job.locationId, job.id);
+  }
+
+  for (const row of rows) {
+    byLocation.set(row.id, {
+      locationId: row.id,
+      approvedAssetId: row.approved_asset_id,
+      references: references.get(row.id) ?? [],
+      latestJob: latest.get(row.id) ?? null,
+      generationsUsed: Math.min(MEDIA_LIMITS.regenerationsPerSubject, limitJobs.get(row.id)?.size ?? 0),
+    });
+  }
+  return byLocation;
 }
 
 // ---------------------------------------------------------------- shots
@@ -718,6 +897,19 @@ export type ProjectMediaCharacter = {
   latestJob: CharacterMediaJob | null;
 };
 
+/** A location of the project overview (R-15 phase 3): one with reference images or their jobs. */
+export type ProjectMediaLocation = {
+  id: string;
+  storyId: string;
+  name: string;
+  /** The approved reference (a ready image of this location), or null. */
+  approvedReference: LocationReferenceImage | null;
+  /** Ready reference images (candidates; the approved one among them). */
+  referenceCount: number;
+  /** The newest reference job, or null (none read: `limited.details`). */
+  latestJob: LocationMediaJob | null;
+};
+
 /** A shot of the project overview: its direction, approved keyframe, selected take and newest job of each kind. */
 export type ProjectMediaShot = {
   shot: VersionShot;
@@ -747,6 +939,8 @@ export type ProjectMediaStory = {
   title: string;
   /** Visual profiles, oldest first (as the story page reads them). */
   characters: ProjectMediaCharacter[];
+  /** Locations with reference images or their jobs, oldest first (R-15 phase 3). */
+  locations: ProjectMediaLocation[];
   /** By episode number, then version number. */
   shotGroups: ProjectMediaShotGroup[];
 };
@@ -754,6 +948,9 @@ export type ProjectMediaStory = {
 /** Counts over what the overview shows (the tab says so when anything was left out). */
 export type ProjectMediaTotals = {
   characters: number;
+  /** Locations shown (those with reference images or their jobs). */
+  locations: number;
+  /** Characters and locations with an approved reference. */
   referencesApproved: number;
   shots: number;
   clipsReady: number;
@@ -775,13 +972,15 @@ export type ProjectMediaOverview = {
     stories: boolean;
     /** More characters than PROJECT_MEDIA_CHARACTERS (the newest are read). */
     characters: boolean;
+    /** More locations with reference images than PROJECT_MEDIA_LOCATIONS (the newest are read). */
+    locations: boolean;
     /** More shots than PROJECT_MEDIA_SHOTS (the newest are read). */
     shots: boolean;
     /** Some older job statuses or files weren't read (very busy characters or shots). */
     details: boolean;
   };
   /** The bounds the reads use (PROJECT_MEDIA_*), for the "showing the first N" copy. */
-  bounds: { storyScan: number; stories: number; characters: number; shots: number };
+  bounds: { storyScan: number; stories: number; characters: number; locations: number; shots: number };
 };
 
 /** The project's newest stories checked for media (an in-list stays short). */
@@ -790,6 +989,8 @@ export const PROJECT_MEDIA_STORY_SCAN = 100;
 export const PROJECT_MEDIA_STORIES = 10;
 /** Characters (visual profiles) the overview reads, all its stories together (the newest). */
 export const PROJECT_MEDIA_CHARACTERS = 100;
+/** Locations with reference images the overview reads, all its stories together (the newest). */
+export const PROJECT_MEDIA_LOCATIONS = 100;
 /** Shots the overview reads, all its stories together (the newest). */
 export const PROJECT_MEDIA_SHOTS = 100;
 /** Finished jobs (completed, failed, cancelled) read per subject type to find each subject's newest one. */
@@ -800,17 +1001,20 @@ const projectIdSchema = z.guid();
 // Granted to authenticated (stories: *_stories.sql; episodes and versions: *_episodes.sql; media: *_media*.sql).
 const OVERVIEW_STORY_COLUMNS = "id, title, created_at" as const;
 const OVERVIEW_CHARACTER_COLUMNS = "id, story_id, display_name, approved_asset_id, created_at" as const;
+const OVERVIEW_LOCATION_COLUMNS = "id, story_id, name, approved_asset_id, created_at" as const;
 const OVERVIEW_EPISODE_COLUMNS = "id, story_id, episode_number, current_version_id" as const;
 const OVERVIEW_VERSION_COLUMNS = "id, episode_id, version_number" as const;
 const FINISHED_STATUSES = ["completed", "failed", "cancelled"] as const;
 
 type OverviewStoryRow = { id: string; title: string; created_at: string };
 type OverviewCharacterRow = { id: string; story_id: string; display_name: string; approved_asset_id: string | null; created_at: string };
+type OverviewLocationRow = { id: string; story_id: string; name: string; approved_asset_id: string | null; created_at: string };
 type OverviewEpisodeRow = { id: string; story_id: string; episode_number: number; current_version_id: string | null };
 type OverviewVersionRow = { id: string; episode_id: string; version_number: number | null };
 
 const EMPTY_TOTALS: ProjectMediaTotals = {
   characters: 0,
+  locations: 0,
   referencesApproved: 0,
   shots: 0,
   clipsReady: 0,
@@ -852,7 +1056,8 @@ function newestJobs<J extends { id: string; createdAt: string }>(
 /**
  * The project's media for its overview tab, through the user's RLS client
  * (granted columns only — never storage paths, provider, cost or input):
- * the project's stories that have media rows (visual profiles or shots) —
+ * the project's stories that have media rows (visual profiles, shots, or
+ * locations with reference images or their jobs — R-15 phase 3) —
  * among its PROJECT_MEDIA_STORY_SCAN newest, at most PROJECT_MEDIA_STORIES of
  * them, newest first — with their characters (approved reference, candidate
  * count, newest reference job) and their shots grouped by episode and
@@ -866,8 +1071,14 @@ export async function listProjectMedia(projectId: string): Promise<ProjectMediaO
   const empty = (): ProjectMediaOverview => ({
     stories: [],
     totals: { ...EMPTY_TOTALS },
-    limited: { stories: false, characters: false, shots: false, details: false },
-    bounds: { storyScan: PROJECT_MEDIA_STORY_SCAN, stories: PROJECT_MEDIA_STORIES, characters: PROJECT_MEDIA_CHARACTERS, shots: PROJECT_MEDIA_SHOTS },
+    limited: { stories: false, characters: false, locations: false, shots: false, details: false },
+    bounds: {
+      storyScan: PROJECT_MEDIA_STORY_SCAN,
+      stories: PROJECT_MEDIA_STORIES,
+      characters: PROJECT_MEDIA_CHARACTERS,
+      locations: PROJECT_MEDIA_LOCATIONS,
+      shots: PROJECT_MEDIA_SHOTS,
+    },
   });
   if (!projectIdSchema.safeParse(projectId).success) return empty();
   const { supabase, user } = await requireUser();
@@ -889,8 +1100,11 @@ export async function listProjectMedia(projectId: string): Promise<ProjectMediaO
   if (scanned.length === 0) return overview;
   const scannedIds = scanned.map((story) => story.id);
 
-  // Which stories have media: their visual profiles and shots (bounded: the newest ones, as the stories are shown).
-  const [characterRead, shotRead] = await Promise.all([
+  // Which stories have media: their visual profiles, shots and locations with reference images or their jobs
+  // (bounded: the newest ones, as the stories are shown).
+  const locationJobsOf = () =>
+    supabase.from("media_jobs").select(LOCATION_JOB_COLUMNS).eq("user_id", user.id).eq("kind", "location_reference");
+  const [characterRead, shotRead, locationAssets, locationActive, locationFinished] = await Promise.all([
     supabase
       .from("media_characters")
       .select(OVERVIEW_CHARACTER_COLUMNS)
@@ -909,9 +1123,56 @@ export async function listProjectMedia(projectId: string): Promise<ProjectMediaO
       .order("id", { ascending: false })
       .limit(PROJECT_MEDIA_SHOTS + 1)
       .abortSignal(fresh()),
+    supabase
+      .from("media_assets")
+      .select(LOCATION_ASSET_COLUMNS)
+      .eq("user_id", user.id)
+      .eq("kind", "location_reference")
+      .eq("status", "ready")
+      .in("story_id", scannedIds)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(PROJECT_MEDIA_LOCATIONS * ROWS_PER_CHARACTER + 1)
+      .abortSignal(fresh()),
+    // A location job has no story column: the user's jobs, narrowed to these stories through their locations below.
+    locationJobsOf().in("status", [...ACTIVE_STATUSES]).limit(PROJECT_MEDIA_LOCATIONS).abortSignal(fresh()),
+    locationJobsOf()
+      .in("status", [...FINISHED_STATUSES])
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(PROJECT_MEDIA_JOB_SCAN)
+      .abortSignal(fresh()),
   ]);
   if (characterRead.error) throw databaseError("project_characters", characterRead.error, context);
   if (shotRead.error) throw databaseError("project_shots", shotRead.error, context);
+  if (locationAssets.error) throw databaseError("project_location_references", locationAssets.error, context);
+  if (locationActive.error) throw databaseError("project_location_jobs", locationActive.error, context);
+  if (locationFinished.error) throw databaseError("project_location_jobs", locationFinished.error, context);
+
+  // The locations those images and jobs belong to (newest activity first), in the scanned stories.
+  const locationAssetRows = (locationAssets.data as LocationAssetRow[]) ?? [];
+  const locationJobs = (rows: unknown[]) => (rows as LocationJobRow[]).map(toLocationJob).filter((job): job is LocationMediaJob => job !== null);
+  const candidates = [
+    ...new Set([
+      ...locationAssetRows.flatMap((row) => (row.location_id ? [row.location_id] : [])),
+      ...locationJobs(locationActive.data ?? []).map((job) => job.locationId),
+      ...locationJobs(locationFinished.data ?? []).map((job) => job.locationId),
+    ]),
+  ];
+  if (candidates.length > PROJECT_MEDIA_LOCATIONS) overview.limited.locations = true;
+  const locationRead =
+    candidates.length === 0
+      ? { data: [] as OverviewLocationRow[], error: null }
+      : await supabase
+          .from("media_locations")
+          .select(OVERVIEW_LOCATION_COLUMNS)
+          .eq("user_id", user.id)
+          .in("id", candidates.slice(0, PROJECT_MEDIA_LOCATIONS))
+          .in("story_id", scannedIds)
+          .limit(PROJECT_MEDIA_LOCATIONS)
+          .abortSignal(fresh());
+  if (locationRead.error) throw databaseError("project_locations", locationRead.error, context);
+  const readLocations = ((locationRead.data as OverviewLocationRow[]) ?? []).sort(byCreation);
   const characterRows = characterRead.data as OverviewCharacterRow[];
   const shotRows = shotRead.data as ShotRow[];
   overview.limited.characters = characterRows.length > PROJECT_MEDIA_CHARACTERS;
@@ -920,7 +1181,7 @@ export async function listProjectMedia(projectId: string): Promise<ProjectMediaO
   // Shown oldest first within a story, as the story page lists them.
   const readCharacters = characterRows.slice(0, PROJECT_MEDIA_CHARACTERS).sort(byCreation);
   const readShots = shotRows.slice(0, PROJECT_MEDIA_SHOTS);
-  const withMedia = new Set([...readCharacters, ...readShots].map((row) => row.story_id));
+  const withMedia = new Set([...readCharacters, ...readShots, ...readLocations].map((row) => row.story_id));
   const storiesWithMedia = scanned.filter((story) => withMedia.has(story.id));
   if (storiesWithMedia.length > PROJECT_MEDIA_STORIES) overview.limited.stories = true;
   const shownStories = storiesWithMedia.slice(0, PROJECT_MEDIA_STORIES);
@@ -928,7 +1189,9 @@ export async function listProjectMedia(projectId: string): Promise<ProjectMediaO
   const shown = new Set(shownStories.map((story) => story.id));
   const characters = readCharacters.filter((row) => shown.has(row.story_id));
   const shots = readShots.filter((row) => shown.has(row.story_id));
+  const locations = readLocations.filter((row) => shown.has(row.story_id));
   const characterIds = characters.map((row) => row.id);
+  const locationIds = locations.map((row) => row.id);
   const shotIds = shots.map((row) => row.id);
   const episodeIds = [...new Set(shots.map((row) => row.episode_id))];
   const versionIds = [...new Set(shots.map((row) => row.episode_version_id))];
@@ -936,7 +1199,7 @@ export async function listProjectMedia(projectId: string): Promise<ProjectMediaO
   const none = Promise.resolve({ data: [] as unknown[], error: null, count: 0 });
   const characterJobsOf = () => supabase.from("media_jobs").select(JOB_COLUMNS).eq("user_id", user.id).eq("kind", "character_reference");
   const shotJobsOf = () => supabase.from("media_jobs").select(SHOT_JOB_COLUMNS).eq("user_id", user.id).in("kind", [...SHOT_JOB_KINDS]);
-  const countJobs = (column: "character_id" | "shot_id", ids: string[], filter: "failed" | "refunded") => {
+  const countJobs = (column: "character_id" | "shot_id" | "location_id", ids: string[], filter: "failed" | "refunded") => {
     if (ids.length === 0) return none;
     const query = supabase.from("media_jobs").select("id", { count: "exact", head: true }).eq("user_id", user.id).in(column, ids);
     return (filter === "failed" ? query.eq("status", "failed") : query.eq("credits_refunded", true)).abortSignal(fresh());
@@ -957,6 +1220,8 @@ export async function listProjectMedia(projectId: string): Promise<ProjectMediaO
     characterRefunded,
     shotFailed,
     shotRefunded,
+    locationFailed,
+    locationRefunded,
   ] = await Promise.all([
     characterIds.length === 0
       ? none
@@ -1038,6 +1303,8 @@ export async function listProjectMedia(projectId: string): Promise<ProjectMediaO
     countJobs("character_id", characterIds, "refunded"),
     countJobs("shot_id", shotIds, "failed"),
     countJobs("shot_id", shotIds, "refunded"),
+    countJobs("location_id", locationIds, "failed"),
+    countJobs("location_id", locationIds, "refunded"),
   ]);
   const reads: [string, { error: unknown }][] = [
     ["project_references", characterAssets],
@@ -1052,6 +1319,8 @@ export async function listProjectMedia(projectId: string): Promise<ProjectMediaO
     ["project_job_counts", characterRefunded],
     ["project_job_counts", shotFailed],
     ["project_job_counts", shotRefunded],
+    ["project_job_counts", locationFailed],
+    ["project_job_counts", locationRefunded],
   ];
   for (const [operation, read] of reads) {
     if (read.error) throw databaseError(operation, read.error, context);
@@ -1076,6 +1345,25 @@ export async function listProjectMedia(projectId: string): Promise<ProjectMediaO
     (characterFinished.data ?? []).length >= PROJECT_MEDIA_JOB_SCAN,
   );
   if (characterLatest.missed) overview.limited.details = true;
+
+  // Locations: ready reference images and the newest reference job.
+  const locationAssetLimit = PROJECT_MEDIA_LOCATIONS * ROWS_PER_CHARACTER;
+  if (locationAssetRows.length > locationAssetLimit) overview.limited.details = true;
+  const locationReferences = new Map<string, LocationReferenceImage[]>();
+  for (const row of locationAssetRows.slice(0, locationAssetLimit)) {
+    if (!row.location_id || !IMAGE_MIMES.has(row.mime)) continue;
+    const list = locationReferences.get(row.location_id) ?? [];
+    list.push({ id: row.id, locationId: row.location_id, jobId: row.job_id, mime: row.mime, width: row.width, height: row.height, createdAt: row.created_at });
+    locationReferences.set(row.location_id, list);
+  }
+  const locationLatest = newestJobs(
+    locationIds,
+    (job) => job.locationId,
+    locationJobs(locationActive.data ?? []),
+    locationJobs(locationFinished.data ?? []),
+    (locationFinished.data ?? []).length >= PROJECT_MEDIA_JOB_SCAN,
+  );
+  if (locationLatest.missed) overview.limited.details = true;
 
   // Shots: keyframes, takes and the newest job of each kind.
   const shotAssetRows = (shotAssets.data as ShotAssetRow[]) ?? [];
@@ -1167,20 +1455,41 @@ export async function listProjectMedia(projectId: string): Promise<ProjectMediaO
     const shotGroups = [...groups.values()].sort(
       (a, b) => a.episodeNumber - b.episodeNumber || (a.versionNumber ?? Number.MAX_SAFE_INTEGER) - (b.versionNumber ?? Number.MAX_SAFE_INTEGER),
     );
-    overview.stories.push({ id: story.id, title: story.title, characters: storyCharacters, shotGroups });
+    const storyLocations: ProjectMediaLocation[] = locations
+      .filter((row) => row.story_id === story.id)
+      .map((row) => {
+        const ready = locationReferences.get(row.id) ?? [];
+        return {
+          id: row.id,
+          storyId: row.story_id,
+          name: row.name,
+          approvedReference: ready.find((image) => image.id === row.approved_asset_id) ?? null,
+          referenceCount: ready.length,
+          latestJob: locationLatest.latest.get(row.id) ?? null,
+        };
+      });
+    overview.stories.push({ id: story.id, title: story.title, characters: storyCharacters, locations: storyLocations, shotGroups });
   }
 
   const shownShots = overview.stories.flatMap((story) => story.shotGroups.flatMap((group) => group.shots));
   const shownCharacters = overview.stories.flatMap((story) => story.characters);
+  const shownLocations = overview.stories.flatMap((story) => story.locations);
+  // Active location jobs of the shown locations only (the read was the user's, across projects).
+  const shownLocationIds = new Set(shownLocations.map((location) => location.id));
+  const locationActiveShown = locationJobs(locationActive.data ?? []).filter((job) => shownLocationIds.has(job.locationId));
   const activeCount = (jobs: readonly { status: string }[]) => jobs.filter((job) => (ACTIVE_STATUSES as readonly string[]).includes(job.status)).length;
   overview.totals = {
     characters: shownCharacters.length,
-    referencesApproved: shownCharacters.filter((character) => character.approvedReference !== null).length,
+    locations: shownLocations.length,
+    referencesApproved:
+      shownCharacters.filter((character) => character.approvedReference !== null).length +
+      shownLocations.filter((location) => location.approvedReference !== null).length,
     shots: shownShots.length,
     clipsReady: shownShots.reduce((sum, entry) => sum + entry.takeCount, 0),
-    jobsRunning: activeCount(characterJobs(characterActive.data ?? [])) + activeCount(shotJobs(shotActive.data ?? [])),
-    jobsFailed: (characterFailed.count ?? 0) + (shotFailed.count ?? 0),
-    jobsRefunded: (characterRefunded.count ?? 0) + (shotRefunded.count ?? 0),
+    jobsRunning:
+      activeCount(characterJobs(characterActive.data ?? [])) + activeCount(shotJobs(shotActive.data ?? [])) + activeCount(locationActiveShown),
+    jobsFailed: (characterFailed.count ?? 0) + (shotFailed.count ?? 0) + (locationFailed.count ?? 0),
+    jobsRefunded: (characterRefunded.count ?? 0) + (shotRefunded.count ?? 0) + (locationRefunded.count ?? 0),
   };
   return overview;
 }

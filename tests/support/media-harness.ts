@@ -15,7 +15,7 @@ import { parseStoryContent, type StoryBible, type StoryContent } from "@/lib/ai/
 import { RATE_LIMITS } from "@/lib/config/rate-limits";
 import type { MediaConfig, MediaSpendCaps } from "@/lib/media/config";
 import { createMediaQuota, type MediaQuotaCounters } from "@/lib/media/quota";
-import type { MediaAssetRow, MediaCharacterRow, MediaShotRow } from "@/lib/media/repository";
+import type { MediaAssetRow, MediaCharacterRow, MediaLocationRow, MediaShotRow } from "@/lib/media/repository";
 import { createMediaService, type StartMediaJobRequest } from "@/lib/media/service";
 import { mediaCreditReference } from "@/lib/media/settlement";
 import { runMediaWorker, type MediaTimings, type MediaWorkerDeps } from "@/lib/media/worker";
@@ -183,6 +183,11 @@ export function createMediaHarness(
     }
   }
 
+  /** A location of the user's story (R-15 phase 3; described, so a reference can be generated). */
+  function seedLocation(userId = USER, story = seedStory(userId), name = "Harbor office"): MediaLocationRow {
+    return repo.seedLocation({ userId, storyId: story.id, name });
+  }
+
   /** A character of the user's story (its profile). */
   function seedCharacter(userId = USER, story = seedStory(userId), name = "Mara Quinn"): MediaCharacterRow {
     return repo.seedCharacter({ userId, storyId: story.id, name, appearance: "Short dark hair, green raincoat." });
@@ -225,16 +230,19 @@ export function createMediaHarness(
 
   /**
    * Starts a job with a fresh request id. A character reference passes the
-   * character's current profile revision unless `shownRevision` is given,
+   * character's current profile revision (a location reference, the
+   * location's revision) unless `shownRevision` is given,
    * a keyframe or clip the shot's current revision unless `shotRevision` is
    * (the page showed the latest profile or shot).
    */
   const start = (request: Omit<StartMediaJobRequest, "requestId"> & { requestId?: string }, userId = USER) => {
     const character = request.kind === "character_reference" ? repo.characters.get(request.subjectId) : undefined;
-    const shot = request.kind === "character_reference" ? undefined : repo.shots.get(request.subjectId);
+    const location = request.kind === "location_reference" ? repo.locations.get(request.subjectId) : undefined;
+    const shot = request.kind === "keyframe" || request.kind === "video_clip" ? repo.shots.get(request.subjectId) : undefined;
     return service.startJob(userId, {
       requestId: randomUUID(),
       ...(character ? { shownRevision: character.profile_revision } : {}),
+      ...(location ? { shownRevision: location.revision } : {}),
       ...(shot ? { shotRevision: shot.revision } : {}),
       ...request,
     });
@@ -247,6 +255,7 @@ export function createMediaHarness(
   const chargesOf = (jobId: string) => ledger.deductCalls.filter((call) => call.referenceId === mediaCreditReference(jobId)).length;
 
   return {
+    seedLocation,
     clock,
     repo,
     ledger,

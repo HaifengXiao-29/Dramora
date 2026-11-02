@@ -534,7 +534,8 @@ export function CharacterReferenceCard({ storyId, name, role, media, cost, balan
   );
 }
 
-function ReferenceTile({
+/** One reference image with its approve / use instead / clear button (character and location cards). */
+export function ReferenceTile({
   image,
   label,
   approved,
@@ -547,7 +548,7 @@ function ReferenceTile({
   onClear,
   i18n,
 }: {
-  image: CharacterReferenceImage;
+  image: Pick<CharacterReferenceImage, "id" | "width" | "height">;
   label: string;
   approved: boolean;
   hasApproved: boolean;

@@ -52,6 +52,7 @@ const mocks = vi.hoisted(() => ({
   getStoryLocations: vi.fn(),
   getMediaService: vi.fn(),
   listStoryCharacterMedia: vi.fn(),
+  listStoryLocationMedia: vi.fn(),
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
@@ -90,7 +91,10 @@ vi.mock("@/lib/visual-bible/actions", () => ({
   mergeLocationsAction: vi.fn(),
   removeLocationAction: vi.fn(),
 }));
-vi.mock("@/lib/db/media", () => ({ listStoryCharacterMedia: mocks.listStoryCharacterMedia }));
+vi.mock("@/lib/db/media", () => ({
+  listStoryCharacterMedia: mocks.listStoryCharacterMedia,
+  listStoryLocationMedia: mocks.listStoryLocationMedia,
+}));
 vi.mock("@/lib/media/actions", () => ({
   saveCharacterProfileAction: vi.fn(),
   startCharacterReferenceAction: vi.fn(),
@@ -257,6 +261,7 @@ beforeEach(() => {
   mocks.getStoryLookDrafts.mockResolvedValue({ drafts: {}, skipped: {}, processing: null, lastFailure: null });
   mocks.getStoryLocations.mockResolvedValue(NO_LOCATIONS);
   mocks.listStoryCharacterMedia.mockResolvedValue([]);
+  mocks.listStoryLocationMedia.mockResolvedValue(new Map());
   seed();
 });
 

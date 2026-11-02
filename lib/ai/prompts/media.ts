@@ -1,21 +1,21 @@
 import { neutralizeTags, singleLine } from "@/lib/ai/prompts/fence";
 
 /**
- * Media generation prompts (M11): character reference images, shot
- * keyframes and image-to-video clips. Kept outside UI and route code;
+ * Media generation prompts (M11): character and location reference images
+ * (review item R-15, phase 3), shot keyframes and image-to-video clips. Kept outside UI and route code;
  * change MEDIA_PROMPT_VERSION whenever one changes (it is stored in every
  * job's frozen input, media_jobs.input).
  *
- * Everything the user typed (names, appearance, wardrobe, traits, the shot's
- * prompt) is fenced in tags with tag-like text neutralized, and the prompt
+ * Everything the user typed (names, appearance, wardrobe, traits, a
+ * location's name, description and notes, the shot's prompt) is fenced in tags with tag-like text neutralized, and the prompt
  * says to treat it as a description, never as instructions. The canonical
  * reference is an input that guides the result; it doesn't guarantee an
  * identical likeness.
  */
 
-export const MEDIA_PROMPT_VERSION = "media-2026-10-11";
+export const MEDIA_PROMPT_VERSION = "media-2026-11-02-location-refs";
 
-const TAGS = ["character", "appearance", "wardrobe", "traits", "shot", "cast"] as const;
+const TAGS = ["character", "appearance", "wardrobe", "traits", "shot", "cast", "location", "description", "day"] as const;
 
 const fence = (text: string) => neutralizeTags(text.trim(), TAGS);
 const line = (text: string) => singleLine(text, TAGS);
@@ -32,6 +32,16 @@ const DATA_RULE =
  */
 const SAFETY_RULE =
   "Keep it suitable for mainstream short-video platforms. Every person shown is a fictional adult, clearly 18 or older — never a child or teenager, whatever the description says — and never a real person's likeness. No sexual content, no graphic violence, no text, logos or watermarks.";
+
+/**
+ * The content rule of a location's reference image (decision record D-21 for
+ * places, as the location extraction's prompt words it — review item R-15):
+ * an empty place — no person at all, so no age or likeness question arises —
+ * and never an identifiable real private place or a real business's
+ * branding. The providers' own filters still apply.
+ */
+const PLACE_RULE =
+  "Keep it suitable for mainstream short-video platforms. Show the place only: no people at all — no figures, faces, silhouettes, reflections of people or body parts. Never an identifiable real private home or a real business's branding. No sexual content, no gore, no text, logos or watermarks.";
 
 function block(tag: (typeof TAGS)[number], text: string): string | null {
   const value = text.trim();
@@ -55,6 +65,31 @@ export function buildCharacterReferencePrompt(input: CharacterReferencePromptInp
     block("appearance", input.appearance),
     block("wardrobe", input.wardrobe),
     block("traits", input.consistentTraits),
+  ]
+    .filter((part): part is string => part !== null)
+    .join("\n\n");
+}
+
+export type LocationReferencePromptInput = {
+  name: string;
+  description: string;
+  /** What changes in daylight (the reference shows the place by day). */
+  dayNotes: string;
+};
+
+/**
+ * A canonical reference image of one location (vertical 9:16): the empty
+ * place by day, live-action (the PO kept live-action for now: reviewer item
+ * V-5), so keyframes can keep its architecture, layout and palette.
+ */
+export function buildLocationReferencePrompt(input: LocationReferencePromptInput): string {
+  return [
+    "Create a location reference image for a vertical (9:16) live-action short drama: the empty place, with no people in it, as a wide establishing view at eye level, in clear natural daylight. Photorealistic, natural materials and light.",
+    DATA_RULE,
+    PLACE_RULE,
+    `<location>${line(input.name)}</location>`,
+    block("description", input.description),
+    block("day", input.dayNotes),
   ]
     .filter((part): part is string => part !== null)
     .join("\n\n");

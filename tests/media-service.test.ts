@@ -587,6 +587,7 @@ describe("at most 2 jobs in progress per story (R-3: the database's limit at the
       kind: "character_reference" as const,
       characterId,
       shotId: null,
+      locationId: null,
       creditsCharged: 10,
       estimateUsdMicros: 1,
       provider: "p",
@@ -2188,5 +2189,120 @@ describe("approving a keyframe and selecting a take (P1.3)", () => {
     await expect(h.repo.removeShot(USER, shot.id)).resolves.toBe("removed");
     expect(h.repo.assets.has(own.id)).toBe(false);
     expect([...h.repo.tombstones.values()].some((row) => row.path === own.path)).toBe(true);
+  });
+});
+
+describe("location reference images (review item R-15, phase 3)", () => {
+  it("charges once, freezes an empty-place prompt of the saved text, and stores the image for the location", async () => {
+    const h = createMediaHarness();
+    const location = h.seedLocation();
+
+    const outcome = await h.start({ kind: "location_reference", subjectId: location.id });
+    expect(outcome).toMatchObject({ kind: "location_reference", status: "queued", creditsCharged: MEDIA_CREDIT_COSTS.IMAGE, replayed: false });
+    const job = h.repo.job(outcome.jobId);
+    expect(job).toMatchObject({ location_id: location.id, character_id: null, shot_id: null, estimate_usd_micros: FAKE_IMAGE_PRICES["1K"] });
+    const input = imageJobInputSchema.parse(job.input);
+    expect(input).toMatchObject({ storyId: location.story_id, size: "1K", references: [] });
+    expect(input.prompt).toContain("<location>Harbor office</location>");
+    expect(input.prompt).toContain("Show the place only: no people at all");
+    expect(h.ledger.deductCalls).toEqual([
+      {
+        userId: USER,
+        amount: MEDIA_CREDIT_COSTS.IMAGE,
+        referenceId: mediaCreditReference(outcome.jobId),
+        type: "generation",
+        description: "Location reference image",
+        metadata: { media_job_id: outcome.jobId, operation: "image" },
+      },
+    ]);
+
+    // The worker stores the result as the location's image.
+    await h.tick();
+    expect(h.repo.job(outcome.jobId).status).toBe("completed");
+    const stored = h.repo.assets.get(h.repo.job(outcome.jobId).output_asset_id as string);
+    expect(stored).toMatchObject({ kind: "location_reference", location_id: location.id, character_id: null, shot_id: null, status: "ready" });
+
+    // A replay of the same request charges nothing again.
+    const replay = await h.start({ kind: "location_reference", subjectId: location.id, requestId: job.request_id });
+    expect(replay).toMatchObject({ jobId: outcome.jobId, replayed: true });
+    expect(h.chargesOf(outcome.jobId)).toBe(1);
+  });
+
+  it("refuses a stale page, a location without a description and another user's location — before anything is claimed or charged", async () => {
+    const h = createMediaHarness();
+    const location = h.seedLocation();
+    await expectMediaError(h.start({ kind: "location_reference", subjectId: location.id, shownRevision: location.revision + 1 }), "LOCATION_CHANGED");
+    h.repo.editLocation(location.id, { description: "  " });
+    await expectMediaError(h.start({ kind: "location_reference", subjectId: location.id }), "DESCRIPTION_REQUIRED");
+    const other = h.seedLocation(OTHER_USER);
+    await expectMediaError(h.start({ kind: "location_reference", subjectId: other.id }), "LOCATION_NOT_FOUND");
+    // The revision is required for a location reference.
+    await expectMediaError(h.service.startJob(USER, { kind: "location_reference", subjectId: location.id, requestId: randomUUID() }), "START_FAILED");
+    expect(h.repo.jobs.size).toBe(0);
+    expect(h.ledger.deductCalls).toHaveLength(0);
+  });
+
+  it("undoes the claim when the location's text is saved between the check and the claim (LOCATION_CHANGED), charging nothing", async () => {
+    const h = createMediaHarness();
+    const location = h.seedLocation();
+    const claim = h.repo.claimJob.bind(h.repo);
+    h.repo.claimJob = async (job) => {
+      const claimed = await claim(job);
+      h.repo.editLocation(location.id, { description: "A different hall." });
+      return claimed;
+    };
+    await expectMediaError(h.start({ kind: "location_reference", subjectId: location.id }), "LOCATION_CHANGED");
+    expect(h.repo.jobs.size).toBe(0);
+    expect(h.ledger.deductCalls).toHaveLength(0);
+  });
+
+  it("allows one active job per location and counts location jobs toward the story's in-flight limit", async () => {
+    const h = createMediaHarness({ maxRunning: 10 });
+    const story = h.seedStory();
+    const hall = h.seedLocation(USER, story, "Banquet hall");
+    const office = h.seedLocation(USER, story, "Harbor office");
+    const mara = h.seedCharacter(USER, story, "Mara Quinn");
+    await h.start({ kind: "location_reference", subjectId: hall.id });
+    await expectMediaError(h.start({ kind: "location_reference", subjectId: hall.id }), "GENERATION_IN_PROGRESS");
+    await h.start({ kind: "location_reference", subjectId: office.id });
+    // Two of the story's jobs are in progress: a character of the same story is refused.
+    await expectMediaError(h.start({ kind: "character_reference", subjectId: mara.id }), "STORY_BUSY");
+    expect(h.ledger.deductCalls).toHaveLength(2);
+  });
+
+  it("approves only a ready reference image of that location (free, revision unchanged), clears it, and a no-op changes nothing", async () => {
+    const h = createMediaHarness();
+    const location = h.seedLocation();
+    const outcome = await h.start({ kind: "location_reference", subjectId: location.id });
+    await h.tick();
+    const imageId = h.repo.job(outcome.jobId).output_asset_id as string;
+
+    const approval = await h.service.approveLocationReference(USER, location.id, imageId);
+    expect(approval).toMatchObject({ changed: true, location: { approved_asset_id: imageId, revision: location.revision } });
+    await expect(h.service.approveLocationReference(USER, location.id, imageId)).resolves.toMatchObject({ changed: false });
+
+    // Another location's image, a character's image and another user's location are refused.
+    const other = h.seedLocation(USER, h.seedStory(), "Lighthouse");
+    await expectMediaError(h.service.approveLocationReference(USER, other.id, imageId), "LOCATION_REFERENCE_NOT_APPROVABLE");
+    const character = h.seedCharacter();
+    const portrait = await h.referenceImage(character);
+    await expectMediaError(h.service.approveLocationReference(USER, location.id, portrait.id), "LOCATION_REFERENCE_NOT_APPROVABLE");
+    await expectMediaError(h.service.approveLocationReference(OTHER_USER, location.id, imageId), "LOCATION_NOT_FOUND");
+
+    await expect(h.service.clearLocationReference(USER, location.id)).resolves.toMatchObject({ approved_asset_id: null });
+    // Deleting the image (retention) clears an approval of it.
+    await h.service.approveLocationReference(USER, location.id, imageId);
+    await h.repo.deleteAsset(imageId);
+    expect(h.repo.locations.get(location.id)?.approved_asset_id).toBeNull();
+  });
+
+  it("is gated like every other media write (no access → NO_MEDIA_ACCESS, media off → MEDIA_UNAVAILABLE)", async () => {
+    const h = createMediaHarness({ access: [OTHER_USER] });
+    const location = h.seedLocation();
+    await expectMediaError(h.start({ kind: "location_reference", subjectId: location.id }), "NO_MEDIA_ACCESS");
+    await expectMediaError(h.service.approveLocationReference(USER, location.id, randomUUID()), "NO_MEDIA_ACCESS");
+    await expectMediaError(h.service.clearLocationReference(USER, location.id), "NO_MEDIA_ACCESS");
+    h.config.current = { ...h.config.current, enabled: false };
+    await expectMediaError(h.service.clearLocationReference(USER, location.id), "MEDIA_UNAVAILABLE");
   });
 });

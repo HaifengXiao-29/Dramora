@@ -375,15 +375,24 @@ export type LocationRepository = {
   insertLocation(input: { userId: string; storyId: string } & LocationText): Promise<LocationRow | "name_taken" | "limit" | "story_missing">;
   /** Saves a location's text if it is still at `shownRevision`; null when no row matched (changed or gone). */
   updateLocation(input: { userId: string; id: string; shownRevision: number } & LocationText): Promise<LocationRow | "name_taken" | null>;
-  /** Deletes a location if it is still at `shownRevision` (its mappings go with it); false when no row matched. */
-  deleteLocation(userId: string, id: string, shownRevision: number): Promise<boolean>;
-  /** media_merge_locations: the source's mappings move to the target, the source is deleted. */
+  /**
+   * Whether something keeps the location from being merged away or removed
+   * (assertLocationRemovable): media jobs of its reference images, in any
+   * status (R-15 phase 3; their files and charges keep pointing at it).
+   */
+  locationInUse(userId: string, id: string): Promise<boolean>;
+  /**
+   * Deletes a location if it is still at `shownRevision` (its mappings go with it); false when no row
+   * matched; "in_use" when a job of it was claimed since the check (media_jobs_location_owner_fk, deferred).
+   */
+  deleteLocation(userId: string, id: string, shownRevision: number): Promise<boolean | "in_use">;
+  /** media_merge_locations: the source's mappings move to the target, the source is deleted ("in_use": as above). */
   mergeLocations(input: {
     userId: string;
     sourceId: string;
     targetId: string;
     sourceRevision: number;
-  }): Promise<{ movedScenes: number } | "changed" | "not_found">;
+  }): Promise<{ movedScenes: number } | "changed" | "not_found" | "in_use">;
   /** Inserts the user's mapping of a scene, or sets an existing one's location (assigned_by 'user'). */
   setSceneLocation(input: SceneLocationWrite): Promise<"saved" | "location_missing">;
   /** Inserts carried mappings, ignoring any scene mapped meanwhile (never updates); the number inserted. */
@@ -483,6 +492,18 @@ export function createLocationRepository(db: SupabaseClient<Database>): Location
       return ((data as LocationRow[] | null) ?? [])[0] ?? null;
     },
 
+    async locationInUse(userId, id) {
+      const { data, error } = await db
+        .from("media_jobs")
+        .select("id")
+        .eq("user_id", userId)
+        .eq("location_id", id)
+        .limit(1)
+        .abortSignal(fresh());
+      if (error) fail("locationInUse", error);
+      return (data?.length ?? 0) > 0;
+    },
+
     async deleteLocation(userId, id, shownRevision) {
       const { data, error } = await db
         .from("media_locations")
@@ -491,7 +512,11 @@ export function createLocationRepository(db: SupabaseClient<Database>): Location
         .eq("user_id", userId)
         .eq("revision", shownRevision)
         .select("id");
-      if (error) fail("deleteLocation", error);
+      if (error) {
+        // A job claimed since the check: the deferred key refuses the delete at commit.
+        if (violates(error, "23503", "media_jobs_location_owner_fk")) return "in_use";
+        fail("deleteLocation", error);
+      }
       return (data?.length ?? 0) > 0;
     },
 
@@ -505,6 +530,8 @@ export function createLocationRepository(db: SupabaseClient<Database>): Location
       if (error) {
         if (refusedWith(error, "media_location_changed")) return "changed";
         if (refusedWith(error, "media_location_not_found") || refusedWith(error, "media_location_merge_story")) return "not_found";
+        // A job of the source claimed since the check: the deferred key refuses its delete at commit.
+        if (violates(error, "23503", "media_jobs_location_owner_fk")) return "in_use";
         fail("mergeLocations", error);
       }
       const moved = (data as { movedScenes?: unknown } | null)?.movedScenes;

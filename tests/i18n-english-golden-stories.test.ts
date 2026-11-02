@@ -167,7 +167,7 @@ vi.mock("@/lib/stories/actions", () => ({
 }));
 vi.mock("@/lib/stories/service", () => ({ getStoryService: () => ({ settleUnfinished: mocks.settleUnfinished }) }));
 vi.mock("@/lib/media/service", () => ({ getMediaService: mocks.getMediaService }));
-vi.mock("@/lib/db/media", () => ({ listStoryCharacterMedia: mocks.listStoryCharacterMedia }));
+vi.mock("@/lib/db/media", () => ({ listStoryCharacterMedia: mocks.listStoryCharacterMedia, listStoryLocationMedia: async () => new Map() }));
 vi.mock("@/lib/media/actions", () => ({
   saveCharacterProfileAction: vi.fn(),
   startCharacterReferenceAction: vi.fn(),

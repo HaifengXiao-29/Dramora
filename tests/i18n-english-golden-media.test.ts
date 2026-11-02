@@ -418,6 +418,7 @@ function overviewOf(extra: Partial<ProjectMediaOverview> = {}): ProjectMediaOver
           projectCharacter(MARA, "Mara", { approvedReference: { ...image(IMG1), createdAt: "2026-10-11T10:00:00.000Z" }, referenceCount: 3 }),
           projectCharacter(JONAH, "Jonah", { latestJob: projectCharacterJob("running", { characterId: JONAH }) }),
         ],
+        locations: [],
         shotGroups: [
           projectGroup([
             projectShot(SHOT1, 1, {
@@ -431,11 +432,11 @@ function overviewOf(extra: Partial<ProjectMediaOverview> = {}): ProjectMediaOver
           projectGroup([projectShot(SHOT3, 4)], { episodeVersionId: OLD_VERSION, versionNumber: 1, current: false }),
         ],
       },
-      { id: STORY_2, title: "Second", characters: [projectCharacter("00000000-0000-4000-8000-0000000000c9", "Wynn", { storyId: STORY_2, referenceCount: 1 })], shotGroups: [] },
+      { id: STORY_2, title: "Second", characters: [projectCharacter("00000000-0000-4000-8000-0000000000c9", "Wynn", { storyId: STORY_2, referenceCount: 1 })], locations: [], shotGroups: [] },
     ],
-    totals: { characters: 3, referencesApproved: 1, shots: 3, clipsReady: 2, jobsRunning: 2, jobsFailed: 4, jobsRefunded: 3 },
-    limited: { stories: false, characters: false, shots: false, details: false },
-    bounds: { storyScan: 100, stories: 10, characters: 100, shots: 100 },
+    totals: { characters: 3, locations: 0, referencesApproved: 1, shots: 3, clipsReady: 2, jobsRunning: 2, jobsFailed: 4, jobsRefunded: 3 },
+    limited: { stories: false, characters: false, locations: false, shots: false, details: false },
+    bounds: { storyScan: 100, stories: 10, characters: 100, locations: 100, shots: 100 },
     ...extra,
   };
 }
@@ -1065,15 +1066,15 @@ const PROJECT_CASES: RenderCase[] = [
   { name: "project-media-read-only-empty.html", element: () => projectEl(overviewOf({ stories: [] }), READ_ONLY) },
   {
     name: "project-media-limited-all.html",
-    element: () => projectEl(overviewOf({ limited: { stories: true, characters: true, shots: true, details: true } })),
+    element: () => projectEl(overviewOf({ limited: { stories: true, characters: true, locations: false, shots: true, details: true } })),
   },
   {
     name: "project-media-limited-details.html",
-    element: () => projectEl(overviewOf({ limited: { stories: false, characters: false, shots: false, details: true } })),
+    element: () => projectEl(overviewOf({ limited: { stories: false, characters: false, locations: false, shots: false, details: true } })),
   },
   {
     name: "project-media-nothing-running.html",
-    element: () => projectEl(overviewOf({ totals: { characters: 1, referencesApproved: 0, shots: 0, clipsReady: 0, jobsRunning: 0, jobsFailed: 0, jobsRefunded: 0 } })),
+    element: () => projectEl(overviewOf({ totals: { characters: 1, locations: 0, referencesApproved: 0, shots: 0, clipsReady: 0, jobsRunning: 0, jobsFailed: 0, jobsRefunded: 0 } })),
   },
   { name: "project-media-every-state-read-only.html", element: () => projectEl(everyStateOverview(), READ_ONLY) },
   { name: "project-media-every-state-live.html", element: () => projectEl(everyStateOverview(), LIVE) },
@@ -1353,8 +1354,8 @@ function projectLabelsOutputs() {
     }
   }
   const flags = ["stories", "characters", "shots", "details"] as const;
-  const bounds = { storyScan: 100, stories: 10, characters: 100, shots: 100 };
-  const none = { stories: false, characters: false, shots: false, details: false };
+  const bounds = { storyScan: 100, stories: 10, characters: 100, locations: 100, shots: 100 };
+  const none = { stories: false, characters: false, locations: false, shots: false, details: false };
   return {
     READ_ONLY_TITLE: projectLabels.READ_ONLY_TITLE,
     READ_ONLY_COPY: projectLabels.READ_ONLY_COPY,
@@ -1383,13 +1384,13 @@ function projectLabelsOutputs() {
       reference: byCount([0, 1, 3], (count) => projectLabels.plural(count, "reference image", "reference images")),
     },
     totalsList: {
-      zero: projectLabels.totalsList({ characters: 0, referencesApproved: 0, shots: 0, clipsReady: 0, jobsRunning: 0, jobsFailed: 0, jobsRefunded: 0 }),
-      populated: projectLabels.totalsList({ characters: 3, referencesApproved: 1, shots: 12, clipsReady: 2, jobsRunning: 2, jobsFailed: 4, jobsRefunded: 3 }),
+      zero: projectLabels.totalsList({ characters: 0, locations: 0, referencesApproved: 0, shots: 0, clipsReady: 0, jobsRunning: 0, jobsFailed: 0, jobsRefunded: 0 }),
+      populated: projectLabels.totalsList({ characters: 3, locations: 0, referencesApproved: 1, shots: 12, clipsReady: 2, jobsRunning: 2, jobsFailed: 4, jobsRefunded: 3 }),
     },
     limitNotes: {
       none: projectLabels.limitNotes({ limited: none, bounds }),
       ...Object.fromEntries(flags.map((flag) => [flag, projectLabels.limitNotes({ limited: { ...none, [flag]: true }, bounds })])),
-      all: projectLabels.limitNotes({ limited: { stories: true, characters: true, shots: true, details: true }, bounds: { storyScan: 50, stories: 5, characters: 40, shots: 60 } }),
+      all: projectLabels.limitNotes({ limited: { stories: true, characters: true, locations: false, shots: true, details: true }, bounds: { storyScan: 50, stories: 5, characters: 40, locations: 40, shots: 60 } }),
     },
   };
 }
@@ -2643,10 +2644,10 @@ describe("zh-CN", () => {
       FAILURE_CODES.flatMap((code) => [true, false].map((refunded) => projectLabels.refundNote(code, refunded, ZH))),
       [null, 3].flatMap((versionNumber) => [true, false].map((current) => projectLabels.shotGroupLabel({ episodeNumber: 4, versionNumber, current }, ZH))),
       projectLabels.shotTitles([1, 1, 3].map((sceneNumber) => ({ shot: { sceneNumber } })), ZH),
-      projectLabels.totalsList({ characters: 3, referencesApproved: 1, shots: 12, clipsReady: 2, jobsRunning: 2, jobsFailed: 4, jobsRefunded: 3 }, ZH).map(
+      projectLabels.totalsList({ characters: 3, locations: 0, referencesApproved: 1, shots: 12, clipsReady: 2, jobsRunning: 2, jobsFailed: 4, jobsRefunded: 3 }, ZH).map(
         (item) => item.label,
       ),
-      projectLabels.limitNotes({ limited: { stories: true, characters: true, shots: true, details: true }, bounds: { storyScan: 50, stories: 5, characters: 40, shots: 60 } }, ZH),
+      projectLabels.limitNotes({ limited: { stories: true, characters: true, locations: false, shots: true, details: true }, bounds: { storyScan: 50, stories: 5, characters: 40, locations: 40, shots: 60 } }, ZH),
     );
     expect(strings.length).toBeGreaterThan(100);
     for (const value of strings) {

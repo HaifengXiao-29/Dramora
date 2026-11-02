@@ -1011,13 +1011,14 @@ export function createVisualBibleService(deps: VisualBibleServiceDeps) {
   }
 
   /**
-   * Whether a location may be merged away or removed. Nothing refers to a
-   * location yet but its mappings (which follow a merge and go with a
-   * removal); phases 3–4 refuse here a location used by an approved
-   * reference image or a shot.
+   * Whether a location may be merged away or removed. Its mappings follow a
+   * merge and go with a removal; its reference images (phase 3) don't: once
+   * a job of one exists (any status — its file, charge and refund keep
+   * pointing at it) the location stays (LOCATION_IN_USE), and only its text
+   * can change. The database's deferred key decides a race with a start.
    */
   async function assertLocationRemovable(location: LocationRow): Promise<void> {
-    void location;
+    if (await deps.locations.locationInUse(location.user_id, location.id)) throw new VisualBibleError("LOCATION_IN_USE");
   }
 
   /** Adds a location by hand (free; at most VISUAL_BIBLE_LOCATION_LIMITS.perStory; a name the story has → LOCATION_NAME_TAKEN). */
@@ -1143,6 +1144,7 @@ export function createVisualBibleService(deps: VisualBibleServiceDeps) {
       sourceRevision: request.sourceRevision,
     });
     if (merged === "changed") throw new VisualBibleError("LOCATION_CHANGED");
+    if (merged === "in_use") throw new VisualBibleError("LOCATION_IN_USE");
     if (merged === "not_found") throw new VisualBibleError("LOCATION_NOT_FOUND");
     logger.info("visual_bible.locations_merged", {
       userId: request.userId,
@@ -1161,7 +1163,9 @@ export function createVisualBibleService(deps: VisualBibleServiceDeps) {
     if (location.revision !== request.shownRevision) throw new VisualBibleError("LOCATION_CHANGED");
     await assertLocationRemovable(location);
 
-    if (!(await deps.locations.deleteLocation(request.userId, location.id, request.shownRevision))) {
+    const deleted = await deps.locations.deleteLocation(request.userId, location.id, request.shownRevision);
+    if (deleted === "in_use") throw new VisualBibleError("LOCATION_IN_USE");
+    if (!deleted) {
       const again = await deps.locations.findLocation(request.userId, location.id);
       throw new VisualBibleError(again ? "LOCATION_CHANGED" : "LOCATION_NOT_FOUND");
     }

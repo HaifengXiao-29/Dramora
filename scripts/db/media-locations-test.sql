@@ -858,8 +858,8 @@ begin
   assert (select array_agg(a.attname::text order by a.attname) from pg_attribute a
            where a.attrelid = 'public.media_locations'::regclass and a.attnum > 0 and not a.attisdropped
              and has_column_privilege('authenticated', a.attrelid, a.attnum, 'SELECT'))
-         = array['created_at', 'day_notes', 'description', 'extracted_by_run_id', 'id', 'name', 'name_key', 'night_notes',
-                 'origin', 'revision', 'story_id', 'updated_at', 'user_id'],
+         = array['approved_asset_id', 'created_at', 'day_notes', 'description', 'extracted_by_run_id', 'id', 'name', 'name_key',
+                 'night_notes', 'origin', 'revision', 'story_id', 'updated_at', 'user_id'],
     'every location column is readable';
   assert (select array_agg(a.attname::text order by a.attname) from pg_attribute a
            where a.attrelid = 'public.media_location_scenes'::regclass and a.attnum > 0 and not a.attisdropped

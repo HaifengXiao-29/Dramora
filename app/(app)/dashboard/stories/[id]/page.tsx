@@ -31,7 +31,7 @@ import { storyOperationCost } from "@/lib/config/stories";
 import { getAnalysis, listAnalyses } from "@/lib/db/analyses";
 import { getCreditSummary } from "@/lib/db/credits";
 import { listStoryEpisodes, type EpisodeSummary } from "@/lib/db/episodes";
-import { listStoryCharacterMedia, type CharacterMedia } from "@/lib/db/media";
+import { listStoryCharacterMedia, listStoryLocationMedia, type CharacterMedia, type LocationMedia } from "@/lib/db/media";
 import { getProjects } from "@/lib/db/projects";
 import {
   getStory,
@@ -135,6 +135,19 @@ async function loadCharacterMedia(storyId: string): Promise<CharacterMedia[] | n
     return await listStoryCharacterMedia(storyId);
   } catch (error) {
     logger.warn("media.detail_references_failed", { error });
+    return null;
+  }
+}
+
+/**
+ * The reference images of the story's locations (R-15 phase 3; through RLS),
+ * by location id, or null when unreadable — each card then says so.
+ */
+async function loadLocationMedia(storyId: string): Promise<Record<string, LocationMedia> | null> {
+  try {
+    return Object.fromEntries(await listStoryLocationMedia(storyId));
+  } catch (error) {
+    logger.warn("media.detail_location_references_failed", { error });
     return null;
   }
 }
@@ -293,14 +306,16 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
   const referenceCast = media.available && !viewing ? (currentVersion?.content?.bible.characters ?? null) : null;
   // The cast's drafted looks (R-15) and the story's locations (phase 2) go with its references: same gate, same version.
   const outlineEpisodeNumbers = currentVersion?.content?.outline?.episodes.map((episode) => episode.number) ?? [];
-  const [characterMedia, lookDrafts, storyLocations] = referenceCast
+  const [characterMedia, lookDrafts, storyLocations, locationMedia] = referenceCast
     ? await Promise.all([
         loadCharacterMedia(story.id),
         // The characters the current bible makes minors (lib/visual-bible/minors.ts): no suggestion is ever shown for them.
         loadLookDrafts(story.id, story.currentVersionId, currentVersion?.content ? bibleMinors(currentVersion.content.bible, lookNameKey) : new Map()),
         loadLocations(story.id, outlineEpisodeNumbers),
+        // The locations' reference images (phase 3): the same gate.
+        loadLocationMedia(story.id),
       ])
-    : [null, null, null];
+    : [null, null, null, null];
 
   const processing = versions.find((version) => version.status === "processing") ?? null;
   const failure = processing ? null : unresolvedFailure(story, versions);
@@ -537,6 +552,7 @@ export default async function StoryPage(props: PageProps<"/dashboard/stories/[id
                         baseStoryVersionId: story.currentVersionId,
                         cost: VISUAL_BIBLE_CREDIT_COSTS.EXTRACT_LOCATIONS,
                         blockedReason: locationBlockedReason,
+                        images: locationMedia,
                       }
                     : undefined
                 }

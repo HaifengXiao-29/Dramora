@@ -294,6 +294,13 @@ The migrations create:
   writes and guard triggers, and two service-role functions,
   `media_apply_location_extraction()` and `media_merge_locations()`.
   Additive. See **Media generation → Locations**.
+- `20261102020757_media_location_references.sql` — the media job and asset
+  kind `location_reference` with a `location_id` subject (the subject checks
+  replaced by wider ones, the one-active-job index re-created on all three
+  subjects), `media_locations.approved_asset_id`, and the media functions
+  that knew only characters and shots (the per-story limit, the job and
+  asset guards, the tombstone, retention) re-created with locations.
+  Additive. See **Media generation → Location reference images**.
 
 The M9 migrations and the dialogue migration are additive: no table or column
 is dropped, renamed or rewritten. Migrations are forward-only: undo a change
@@ -317,8 +324,8 @@ see §2.2 and §2.6 of the
 
 **Option B — SQL editor.** Open **SQL Editor** in the Supabase dashboard and run
 **every** file in `supabase/migrations/`, one at a time, in filename (timestamp)
-order — currently 27 files, from `20261002213000_foundation.sql` to
-`20261018220708_media_locations.sql`. (Use this only for a fresh project;
+order — currently 28 files, from `20261002213000_foundation.sql` to
+`20261102020757_media_location_references.sql`. (Use this only for a fresh project;
 prefer the CLI so migration history is tracked.)
 
 **Adding migrations later:**
@@ -1679,11 +1686,32 @@ Anthropic; everything else is free:
   `scripts/db/media-locations-test.sql`, `scripts/db/media-concurrency.sh`
   (tests 8–10), `tests/integration/visual-bible.integration.test.ts`.
 
+**Location reference images** (review item R-15, Phase 3; decision D-24).
+Each location card has reference images like a character's: **Generate
+reference** (`MEDIA_CREDIT_COSTS.IMAGE`, 10 credits, provisional) makes an
+empty, photorealistic picture of the place by day from its saved name,
+description and day notes; the newest job's status (Cancel while it was
+never sent); and approve / use instead / clear an image as the location's
+visual reference (free). A start takes the location's revision the page
+showed (`LOCATION_CHANGED`) and needs a saved description
+(`DESCRIPTION_REQUIRED`); the card blocks Generate while its form has unsaved
+changes. Media jobs of kind `location_reference` (migration
+`20261102020757_media_location_references.sql`) go through the same engine
+as a character's — the gate, the media quota, the per-story limit, the
+spending caps, refunds, retention. The prompt's content rule for places: no
+people at all, never an identifiable private home or a real business's
+branding (`tests/media-prompt.test.ts`). A location with images can't be
+merged away or removed (`LOCATION_IN_USE`). Reads: `listStoryLocationMedia`
+(`lib/db/media.ts`). Tests: `tests/media-service.test.ts` (location reference
+images), `tests/db-media.test.ts`, `tests/media-actions.test.ts`,
+`tests/media-prompt.test.ts`, `scripts/db/media-location-references-test.sql`.
+
 **Project media overview** (P1.4; decision D-20 — as built in P1.4, the
 lead verifies it in the smoke test). The project page gets a **Media** tab:
 for each of the project's stories with media (through `stories.project_id`),
 its characters — name, approved reference thumbnail, number of candidates,
-the newest reference job — and its shots grouped by episode and the script
+the newest reference job — its locations with reference images (R-15
+Phase 3, the same) and its shots grouped by episode and the script
 version they are pinned to — scene, the newest keyframe and clip job, the
 selected take's thumbnail or "No take yet" — with links to the story and
 episode pages, and totals (references approved, shots, clips ready, jobs

@@ -19,8 +19,10 @@ import { getMediaWorkerDeps, runMediaWorker } from "@/lib/media/worker";
 import { consumeRateLimit, userSubject } from "@/lib/rate-limit";
 import {
   approveKeyframeSchema,
+  approveLocationReferenceSchema,
   approveReferenceSchema,
   cancelMediaJobSchema,
+  clearLocationReferenceSchema,
   clearReferenceSchema,
   createShotSchema,
   removeShotSchema,
@@ -28,6 +30,7 @@ import {
   selectTakeSchema,
   startCharacterReferenceSchema,
   startKeyframeSchema,
+  startLocationReferenceSchema,
   startVideoClipSchema,
   updateShotSchema,
   type CreateShotField,
@@ -37,7 +40,9 @@ import {
 
 /**
  * Media server actions (M11): the story page's "Character references"
- * section (P1.2) and the episode page's "Video shots" section (P1.3). The
+ * section (P1.2) — its characters and, since review item R-15 phase 3, its
+ * locations' reference images — and the episode page's "Video shots"
+ * section (P1.3). The
  * browser sends only ids, its request id, the revision the page showed
  * (a profile's or a shot's) and the user's own text and choices: the user
  * comes from the session, and access, ownership, cost, provider and limits
@@ -94,6 +99,9 @@ const MEDIA_START_PRE_CLAIM: readonly MediaErrorCode[] = [
   "CHARACTER_NOT_IN_STORY",
   "PROFILE_CHANGED",
   "APPEARANCE_REQUIRED",
+  "LOCATION_NOT_FOUND",
+  "LOCATION_CHANGED",
+  "DESCRIPTION_REQUIRED",
   "SHOT_NOT_FOUND",
   "SHOT_CHANGED",
   "REFERENCE_REQUIRED",
@@ -236,6 +244,7 @@ function startedMessage(outcome: MediaJobOutcome): string {
   if (outcome.replayed) return "This generation was already started. Its status is shown below.";
   switch (outcome.kind) {
     case "character_reference":
+    case "location_reference":
       return "Generating the reference image. It appears here when it's ready.";
     case "keyframe":
       return "Generating the keyframe. It appears here when it's ready.";
@@ -341,6 +350,72 @@ export async function clearReferenceAction(input: { characterId: string }): Prom
 
   revalidatePath(storyPath(character.story_id));
   return { status: "ok", message: `${character.display_name} has no approved reference now.` };
+}
+
+// ---------------------------------------------------------------- locations (R-15 phase 3)
+
+/**
+ * Generates one reference image of the location from its saved text (paid:
+ * the service checks access, the shown revision, the limits and the
+ * balance, then charges). One request id per attempt: a retry of the same id
+ * replays the job instead of charging again.
+ */
+export async function startLocationReferenceAction(input: {
+  requestId: string;
+  locationId: string;
+  shownRevision: number;
+}): Promise<MediaActionResult> {
+  const startedAt = Date.now();
+  const context = await getAuthContext();
+  if (!context) return UNAUTHORIZED;
+
+  const parsed = startLocationReferenceSchema.safeParse(input);
+  if (!parsed.success) return invalid(parsed.error);
+  const { locationId, requestId, shownRevision } = parsed.data;
+  return startJob("start_location_reference", context.user.id, "location_reference", { subjectId: locationId, requestId, shownRevision }, startedAt);
+}
+
+/**
+ * Makes one of the location's reference images its approved reference
+ * (free; keyframes use it). Recorded only when the approval changed.
+ */
+export async function approveLocationReferenceAction(input: { locationId: string; assetId: string }): Promise<MediaActionResult> {
+  const context = await getAuthContext();
+  if (!context) return UNAUTHORIZED;
+
+  const parsed = approveLocationReferenceSchema.safeParse(input);
+  if (!parsed.success) return invalid(parsed.error);
+
+  let approval;
+  try {
+    approval = await getMediaService().approveLocationReference(context.user.id, parsed.data.locationId, parsed.data.assetId);
+  } catch (error) {
+    return failure("approve_location_reference", context.user.id, error, "SAVE_FAILED");
+  }
+  const { location } = approval;
+
+  if (approval.changed) await track("media_location_reference_approved", { userId: context.user.id });
+  revalidatePath(storyPath(location.story_id));
+  return { status: "ok", message: `Approved as the reference of ${location.name}.` };
+}
+
+/** Clears the location's approved reference (free; the images stay). */
+export async function clearLocationReferenceAction(input: { locationId: string }): Promise<MediaActionResult> {
+  const context = await getAuthContext();
+  if (!context) return UNAUTHORIZED;
+
+  const parsed = clearLocationReferenceSchema.safeParse(input);
+  if (!parsed.success) return invalid(parsed.error);
+
+  let location;
+  try {
+    location = await getMediaService().clearLocationReference(context.user.id, parsed.data.locationId);
+  } catch (error) {
+    return failure("clear_location_reference", context.user.id, error, "SAVE_FAILED");
+  }
+
+  revalidatePath(storyPath(location.story_id));
+  return { status: "ok", message: `${location.name} has no approved reference now.` };
 }
 
 /** Cancels a generation that was never sent to the provider (refunded); anything else is NOT_CANCELLABLE. */

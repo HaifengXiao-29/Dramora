@@ -381,14 +381,14 @@ begin
            where a.attrelid = 'public.media_jobs'::regclass and a.attnum > 0 and not a.attisdropped
              and has_column_privilege('authenticated', a.attrelid, a.attnum, 'SELECT'))
          = array['character_id', 'completed_at', 'created_at', 'credits_charged', 'credits_refunded', 'error_code',
-                 'error_retryable', 'id', 'kind', 'output_asset_id', 'shot_id', 'status', 'submitted_at', 'updated_at',
-                 'user_id'],
+                 'error_retryable', 'id', 'kind', 'location_id', 'output_asset_id', 'shot_id', 'status', 'submitted_at',
+                 'updated_at', 'user_id'],
     'job columns users read';
   assert (select array_agg(a.attname::text order by a.attname) from pg_attribute a
            where a.attrelid = 'public.media_assets'::regclass and a.attnum > 0 and not a.attisdropped
              and has_column_privilege('authenticated', a.attrelid, a.attnum, 'SELECT'))
          = array['byte_size', 'character_id', 'created_at', 'duration_ms', 'has_audio', 'height', 'id', 'job_id', 'kind',
-                 'mime', 'shot_id', 'status', 'story_id', 'user_id', 'video_codec', 'width'],
+                 'location_id', 'mime', 'shot_id', 'status', 'story_id', 'user_id', 'video_codec', 'width'],
     'asset columns users read';
   foreach t in array array['media_characters', 'media_shots', 'media_shot_characters'] loop
     assert not exists (

@@ -4,6 +4,8 @@ import { Loader2, TriangleAlert } from "lucide-react";
 
 import { AddLocationForm } from "@/components/media/location-add-form";
 import { LocationCard } from "@/components/media/location-card";
+import type { CreditTopUpPath } from "@/lib/billing/credit-path";
+import type { LocationMedia } from "@/lib/db/media";
 import { ExtractLocationsDialog } from "@/components/media/location-dialogs";
 import { locationFailureCopy, locationSummaryLines } from "@/components/media/location-labels";
 import { LocationProcessing } from "@/components/media/location-processing";
@@ -32,11 +34,25 @@ export type LocationSectionProps = {
   data: StoryLocations;
   /** Whether the extraction notice refreshes the page itself (false: the section's image poller already does). */
   poll: boolean;
+  /**
+   * The locations' reference images (R-15 phase 3): each location's by its id (`media` null: they couldn't be
+   * read), with the price and the balance. Absent: the cards have none.
+   */
+  images?: { media: Readonly<Record<string, LocationMedia>> | null; cost: number; balance: number | null; creditPath: CreditTopUpPath };
 };
 
 const BUSY_ID = "location-busy";
 
-export function LocationSection({ data, poll }: LocationSectionProps) {
+/** A location the images read didn't list (added since): no images, no job. */
+const EMPTY_IMAGES = (locationId: string): LocationMedia => ({
+  locationId,
+  approvedAssetId: null,
+  references: [],
+  latestJob: null,
+  generationsUsed: 0,
+});
+
+export function LocationSection({ data, poll, images }: LocationSectionProps) {
   const i18n = useAppI18n();
   const m = i18n.m.media.locations;
   const run = useLocationRun();
@@ -94,7 +110,23 @@ export function LocationSection({ data, poll }: LocationSectionProps) {
         <div className="@container">
           <ul className="grid gap-4 @3xl:grid-cols-2" aria-label={m.title}>
             {data.locations.map((location) => (
-              <LocationCard key={location.id} location={location} locations={choices} busyReason={busyReason} busyId={BUSY_ID} />
+              <LocationCard
+                key={location.id}
+                location={location}
+                locations={choices}
+                busyReason={busyReason}
+                busyId={BUSY_ID}
+                images={
+                  images
+                    ? {
+                        media: images.media === null ? null : (images.media[location.id] ?? EMPTY_IMAGES(location.id)),
+                        cost: images.cost,
+                        balance: images.balance,
+                        creditPath: images.creditPath,
+                      }
+                    : undefined
+                }
+              />
             ))}
           </ul>
         </div>
