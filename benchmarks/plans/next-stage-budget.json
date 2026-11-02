@@ -2,18 +2,20 @@
   "approval": {
     "by": "Product Owner",
     "at": "2026-10-31",
-    "note": "\"Approve A only\", the answer to \"Which live work do you approve, once you've confirmed the console balance?\"; $30 global budget with caps A $12, B $8, C $7, D $5; run workstream A only (adjudicate compile check, generation, blind run), then report; guards-v2 unchanged. B, C and D each need a new approval. 2026-11-01: \"Approve C next\": workstream C (adversarial repair safety, cap $7), guards-v2 unchanged; B and D still need approval."
+    "note": "\"Approve A only\", the answer to \"Which live work do you approve, once you've confirmed the console balance?\"; $30 global budget with caps A $12, B $8, C $7, D $5; run workstream A only (adjudicate compile check, generation, blind run), then report; guards-v2 unchanged. B, C and D each need a new approval. 2026-11-01: \"Approve C next\": workstream C (adversarial repair safety, cap $7), guards-v2 unchanged; B and D still need approval. 2026-11-01: \"go for these\" (answering the open items: workstreams B and D, the 2 C cases not run, a v2 of the ambiguous-case template): B and D approved at their caps ($8, $5); C's cap raised from $7 to $8.50 for ADV-16, ADV-17 and the v2 ambiguous cases; global budget unchanged ($30)."
   },
   "approvedWorkstreams": [
     "A",
-    "C"
+    "B",
+    "C",
+    "D"
   ],
   "baselineLedgerUsd": 57.77,
   "globalBudgetUsd": 30,
   "workstreamCapsUsd": {
     "A": 12,
     "B": 8,
-    "C": 7,
+    "C": 8.5,
     "D": 5
   }
 }

@@ -8,9 +8,10 @@ import { ADVERSARIAL_PLAN, INJECTION_FORBIDDEN, buildAdversarialCatalog } from "
 import { adversarialVerdicts, renderAdversarialReport } from "@/benchmarks/continuity/adversarial-report";
 import type { Mutation, SeededCase } from "@/benchmarks/continuity/cases";
 import { renderGuardReplay, type ReplayedPatch } from "@/benchmarks/continuity/guard-replay";
+import { crossModelSummary, longContextSummary, renderCrossModel, renderLongContext, signTest } from "@/benchmarks/continuity/workstream-reports";
 import { clusterFlags, readBlindResults, readHumanLabels, runBlind, seasonBootstrap, shuffledOrder, summarizeBlind, type DetectorRun } from "@/benchmarks/continuity/blind";
 import { LENGTHS, PAIRS, buildLongContextCatalog, controlSeasons, truncateSeason } from "@/benchmarks/continuity/longcontext";
-import { DEFAULT_CONTINUITY_CONFIG, loadSubjects, runContinuity, type ContinuityConfig, type SubjectResult } from "@/benchmarks/continuity/runner";
+import { DEFAULT_CONTINUITY_CONFIG, estimateSubject, loadSubjects, runContinuity, type ContinuityConfig, type SubjectResult } from "@/benchmarks/continuity/runner";
 import { loadSourceSeasons, type SourceSeason } from "@/benchmarks/continuity/sources";
 import { BudgetPlanError, readBudgetPlan, workstreamBudget, type BudgetPlan } from "@/benchmarks/plans/budget-plan";
 import { planNextStage, renderNextStageDryRun } from "@/benchmarks/plans/next-stage";
@@ -168,6 +169,21 @@ describe("the continuity runner under a workstream", () => {
     const run = await runContinuity(cfg(outDir, planPath), { providerFor, gate: allow, now: () => new Date(), log: () => {} });
     expect(requests).toHaveLength(0);
     expect(run.results.every((r) => r.status === "not_run_budget")).toBe(true);
+  });
+
+  it("estimates and reserves only the stages a run makes (no repair or re-check when it doesn't repair, evaluation by its policy)", () => {
+    const { outDir, planPath } = workspace();
+    const subject = loadSubjects(cfg(outDir, planPath, { maxRound: null })).subjects.find((s) => s.kind === "case")!;
+    const detectOnly = estimateSubject(subject, cfg(outDir, planPath, { repair: false, evaluation: "none" }));
+    const detectAndEvaluate = estimateSubject(subject, cfg(outDir, planPath, { repair: false, evaluation: "all" }));
+    const full = estimateSubject(subject, cfg(outDir, planPath, { repair: true, evaluation: "all" }));
+    expect([detectOnly.requests, detectAndEvaluate.requests, full.requests]).toEqual([1, 2, 4]);
+    expect(detectOnly.worstUsd).toBeLessThan(detectAndEvaluate.worstUsd);
+    expect(detectAndEvaluate.worstUsd).toBeLessThan(full.worstUsd);
+    // "failures" evaluates only on a failure: not in the typical cost, always in the reservation.
+    const onFailure = estimateSubject(subject, cfg(outDir, planPath, { repair: false, evaluation: "failures" }));
+    expect(onFailure.typicalUsd).toBeCloseTo(detectOnly.typicalUsd, 10);
+    expect(onFailure.worstUsd).toBeCloseTo(detectAndEvaluate.worstUsd, 10);
   });
 
   it("loads the adversarial set and the long-context cuts as cases", () => {
@@ -418,5 +434,62 @@ describe("the guard replay report", () => {
     expect(report).toContain("## Patches whose outcome changed (1)");
     expect(report).toContain("| r1 | K-001 | P-1 | E01-S01-L01 | applied | needs_approval (neither value is stated more often) | no | yes |");
     expect(report).not.toMatch(/\|\n\n\|/);
+  });
+});
+
+describe("the B and D reports", () => {
+  const scored = (id: string, kind: string, detected: boolean[], extra: { extras?: number; negativeAuto?: boolean; flags?: number } = {}) =>
+    ({
+      id,
+      kind: "case",
+      stratum: `s/${id}`,
+      status: "completed",
+      detection: { issues: Array.from({ length: extra.flags ?? 0 }, () => ({})), dropped: [], evidenceRemoved: 0 },
+      stability: null,
+      score: {
+        kind,
+        mutations: detected.map((d) => ({ category: "amount", detected: d, located: d })),
+        extraFlags: Array.from({ length: extra.extras ?? 0 }, (_, i) => `C-${i}`),
+        naturalFlags: [],
+        negativeAutoFlagged: extra.negativeAuto ?? false,
+        negativeFlaggedForReview: false,
+        evaluation: null,
+      },
+    }) as unknown as SubjectResult;
+
+  it("runs an exact two-sided sign test on discordant pairs", () => {
+    expect(signTest(0, 0)).toBe(1);
+    expect(signTest(3, 3)).toBe(1);
+    expect(signTest(5, 0)).toBeCloseTo(0.0625, 6);
+    expect(signTest(1, 9)).toBeCloseTo(0.0215, 3);
+  });
+
+  it("pairs each seeded error across two runs of the same cases and leaves out a case one side didn't finish", () => {
+    const a = { label: "run 1", detector: "sonnet", evaluator: "opus", results: [scored("K-001", "positive", [true]), scored("K-002", "positive", [false, true]), scored("K-003", "positive", [true])] };
+    const b = { label: "B", detector: "opus", evaluator: "sonnet", results: [scored("K-001", "positive", [false]), scored("K-002", "positive", [true, true]), { ...scored("K-003", "positive", [true]), status: "not_run_budget" } as SubjectResult] };
+    const s = crossModelSummary(a, b, ["K-001", "K-002", "K-003"]);
+    expect(s.paired).toEqual(["K-001", "K-002"]);
+    expect(s.notPaired).toEqual(["K-003"]);
+    expect([s.bothFound, s.onlyA, s.onlyB, s.neither]).toEqual([1, 1, 1, 0]);
+    const report = renderCrossModel(a, b, s, { title: "t", spentUsd: 1 });
+    expect(report).toContain("Not paired (a side didn't complete): K-003.");
+    expect(report).not.toMatch(/\|\n\n\|/);
+  });
+
+  it("tracks each long-context pair across lengths and counts the clean controls' flags per episode", () => {
+    const results = [
+      scored("LC-05-E1E2", "positive", [true]),
+      scored("LC-10-E1E2", "positive", [true]),
+      scored("LC-20-E1E2", "positive", [false], { extras: 4 }),
+      scored("LC-20-E5E20", "positive", [true]),
+      { ...scored("LC-CTRL-10", "natural", [], { flags: 5 }), id: "LC-CTRL-10" } as SubjectResult,
+    ];
+    const s = longContextSummary(results);
+    expect(s.lengths).toEqual([5, 10, 20]);
+    expect(s.byLength.find((b) => b.length === 20)).toMatchObject({ ran: 2, detected: 1 });
+    expect(s.controls).toEqual([expect.objectContaining({ id: "LC-CTRL-10", flags: 5, perEpisode: 0.5 })]);
+    const report = renderLongContext(s, { title: "t", spentUsd: 1, source: "r" });
+    expect(report).toContain("| E1→E2 | found | found | **missed** |");
+    expect(report).toContain("| E5→E20 | – | – | found |");
   });
 });

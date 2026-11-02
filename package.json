@@ -31,7 +31,8 @@
     "bench:blind:live": "vitest run --config vitest.bench.config.mts benchmarks/cli/blind.task.ts",
     "bench:blind:report": "vitest run --config vitest.bench.config.mts benchmarks/cli/blind-report.task.ts",
     "bench:continuity:adversarial-report": "vitest run --config vitest.bench.config.mts benchmarks/cli/adversarial-report.task.ts",
-    "bench:continuity:guard-replay": "vitest run --config vitest.bench.config.mts benchmarks/cli/guard-replay.task.ts"
+    "bench:continuity:guard-replay": "vitest run --config vitest.bench.config.mts benchmarks/cli/guard-replay.task.ts",
+    "bench:continuity:workstream-report": "vitest run --config vitest.bench.config.mts benchmarks/cli/workstream-report.task.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.131.0",

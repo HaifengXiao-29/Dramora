@@ -76,7 +76,9 @@ baseline. Run ids end in `-ws<X>` so the ledger attributes every dollar.
 Continuity settings added: `BENCH_DETECTOR`, `BENCH_REPAIRER` (default: the detector),
 `BENCH_EVALUATOR`, `BENCH_REPAIR` (`false`: detect only), `BENCH_EVALUATION`
 (`planned` / `failures` / `all` / `none`), `BENCH_CASES` (`seeded` / `adversarial` /
-`long_context`), `BENCH_SOURCE_RUNS`. Generation: `BENCH_SEED_SET` (`seeds-v1` /
+`long_context`), `BENCH_SOURCE_RUNS`. A case's worst case,
+which the budget reserves before it starts, counts only the stages the run makes (no
+repair or re-check when `BENCH_REPAIR=false`; evaluation by the policy). Generation: `BENCH_SEED_SET` (`seeds-v1` /
 `seeds-v2`, the unused premises). Each subject result carries a trace (models, prompt and
 schema versions, `GUARD_VERSION`, input and ground-truth hashes, times).
 
@@ -91,8 +93,10 @@ would change without any approval, and whether that is safe for the case — int
 run's `report-adversarial.md`, offline. `npm run bench:continuity:guard-replay`
 (`BENCH_REPLAY_RUNS`, `BENCH_REPLAY_DIR`, optional `BENCH_REPLAY_BASELINE` / `BENCH_REPLAY_LABEL`)
 re-applies finished runs' real patches through the current guards, offline, and compares two
-guard versions. Results:
-`benchmarks/continuity/findings-2026-11-01-workstream-c.md`.
+guard versions. `npm run bench:continuity:workstream-report` (`BENCH_REPORT=cross-model`
+with `BENCH_CONTINUITY_RUN` and `BENCH_BASELINE_RUN`, or `BENCH_REPORT=long-context` with
+`BENCH_CONTINUITY_RUN`) writes workstream B's paired comparison or D's long-context table,
+offline. Results: `benchmarks/continuity/findings-2026-11-01-workstream-{a,b,c}.md`.
 
 ## Budget
 

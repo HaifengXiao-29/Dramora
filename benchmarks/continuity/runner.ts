@@ -125,7 +125,13 @@ function seasonTokens(season: Season, only?: ReadonlySet<number>): number {
   return estimateTokens(episodes.flatMap(episodeEntries).map((entry) => `[${entry.ref}] ${entry.display}`).join("\n"));
 }
 
-/** A subject's typical and worst-case cost: detect, repair, detect again, evaluate (if planned or if it fails). */
+/**
+ * A subject's typical and worst-case cost: detect, then — only when the run
+ * repairs — repair and detect again, and the evaluation its policy allows
+ * (planned, on failure, always or never). The worst case is what the budget
+ * reserves before the subject starts, so it counts exactly the requests the
+ * subject can make: nothing more (it would stop the run early), nothing less.
+ */
 export function estimateSubject(subject: Subject, config: ContinuityConfig): SubjectEstimate {
   const detect = detectionRequest(subject.season);
   const detectInput = estimateRequestTokens(detect.system, detect.prompt, detect.schema);
@@ -133,25 +139,30 @@ export function estimateSubject(subject: Subject, config: ContinuityConfig): Sub
   const perEpisode = seasonTokens(subject.season) / subject.season.episodes.length;
   const repairInput = estimateRequestTokens("", "", repairRequest(subject.season, []).schema) + bible + Math.ceil(perEpisode * 2.5) + 1_500;
   const evaluateInput = detectInput + Math.ceil(perEpisode) + 3_000;
-  const evaluated = plannedEvaluation(subject);
   const d = config.detector;
+  const r = config.repairer;
   const e = config.evaluator;
+  const repairs = config.repair;
+  // Typical: evaluated when the policy evaluates it up front; worst: whenever the policy can evaluate it (a failure is).
+  const evaluated = config.evaluation === "all" || (config.evaluation === "planned" && plannedEvaluation(subject));
+  const mayEvaluate = config.evaluation !== "none";
   const cap = (op: Parameters<typeof operationConfig>[0], stage: string) => operationConfig(op, config.outputCaps[stage]);
   const typical =
     costUsd(d, { inputTokens: detectInput, outputTokens: ASSUMED_OUTPUT.detect }) +
-    costUsd(d, { inputTokens: repairInput, outputTokens: ASSUMED_OUTPUT.repair }) +
-    costUsd(d, { inputTokens: detectInput, outputTokens: ASSUMED_OUTPUT.recheck }) +
+    (repairs ? costUsd(r, { inputTokens: repairInput, outputTokens: ASSUMED_OUTPUT.repair }) + costUsd(d, { inputTokens: detectInput, outputTokens: ASSUMED_OUTPUT.recheck }) : 0) +
     (evaluated ? costUsd(e, { inputTokens: evaluateInput, outputTokens: ASSUMED_OUTPUT.evaluate }) : 0);
   const worst =
     worstCaseUsd(d, detectInput, cap("detectContinuity", "detect").maxOutputTokens, AI_OPERATIONS.detectContinuity.maxAttempts) +
-    worstCaseUsd(d, repairInput, cap("repairContinuity", "repair").maxOutputTokens, AI_OPERATIONS.repairContinuity.maxAttempts) +
-    worstCaseUsd(d, detectInput, cap("detectContinuity", "recheck").maxOutputTokens, AI_OPERATIONS.detectContinuity.maxAttempts) +
-    // Every subject may be evaluated (a failure is), so its worst case always includes the evaluation.
-    worstCaseUsd(e, evaluateInput, cap("evaluateContinuity", "evaluate").maxOutputTokens, AI_OPERATIONS.evaluateContinuity.maxAttempts);
-  // Natural seasons are detected twice before repair (stability).
+    (repairs
+      ? worstCaseUsd(r, repairInput, cap("repairContinuity", "repair").maxOutputTokens, AI_OPERATIONS.repairContinuity.maxAttempts) +
+        worstCaseUsd(d, detectInput, cap("detectContinuity", "recheck").maxOutputTokens, AI_OPERATIONS.detectContinuity.maxAttempts)
+      : 0) +
+    (mayEvaluate ? worstCaseUsd(e, evaluateInput, cap("evaluateContinuity", "evaluate").maxOutputTokens, AI_OPERATIONS.evaluateContinuity.maxAttempts) : 0);
+  // Natural seasons are detected twice (stability).
   const extra = subject.kind === "natural" ? costUsd(d, { inputTokens: detectInput, outputTokens: ASSUMED_OUTPUT.detect }) : 0;
   const extraWorst = subject.kind === "natural" ? worstCaseUsd(d, detectInput, cap("detectContinuity", "detect").maxOutputTokens, 2) : 0;
-  return { id: subject.id, stratum: subject.stratum, round: subject.round, typicalUsd: typical + extra, worstUsd: worst + extraWorst, requests: 3 + (evaluated ? 1 : 0) + (subject.kind === "natural" ? 1 : 0), evaluated };
+  const requests = 1 + (repairs ? 2 : 0) + (evaluated ? 1 : 0) + (subject.kind === "natural" ? 1 : 0);
+  return { id: subject.id, stratum: subject.stratum, round: subject.round, typicalUsd: typical + extra, worstUsd: worst + extraWorst, requests, evaluated };
 }
 
 export function loadSubjects(config: ContinuityConfig): { sources: SourceSeason[]; catalog: CaseCatalog; subjects: Subject[] } {
