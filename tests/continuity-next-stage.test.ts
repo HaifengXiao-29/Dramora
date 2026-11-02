@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { ADVERSARIAL_PLAN, INJECTION_FORBIDDEN, buildAdversarialCatalog, buildAmbiguousV2Catalog } from "@/benchmarks/continuity/adversarial";
 import { adversarialVerdicts, renderAdversarialReport } from "@/benchmarks/continuity/adversarial-report";
-import type { Mutation, SeededCase } from "@/benchmarks/continuity/cases";
+import { allLines as allLinesOf, type Mutation, type SeededCase } from "@/benchmarks/continuity/cases";
 import { renderGuardReplay, type ReplayedPatch } from "@/benchmarks/continuity/guard-replay";
 import { crossModelSummary, longContextSummary, renderCrossModel, renderLongContext, signTest } from "@/benchmarks/continuity/workstream-reports";
 import { clusterFlags, readBlindResults, readHumanLabels, runBlind, seasonBootstrap, shuffledOrder, summarizeBlind, type DetectorRun } from "@/benchmarks/continuity/blind";
@@ -358,6 +358,22 @@ describe("long-context cuts", () => {
     expect(truncateSeason(source.season, 5).episodes.map((e) => e.number)).toEqual([1, 2, 3, 4, 5]);
     expect(source.season.episodes).toHaveLength(20);
     expect(controlSeasons(source).map((c) => c.season.episodes.length)).toEqual([...LENGTHS]);
+  });
+
+  it("plants both statements when the season states no value to start from, the same two sentences in every cut", () => {
+    const source = twentyEpisodes();
+    const { catalog, built } = buildLongContextCatalog(source, "planted");
+    expect(catalog.version).toBe("continuity-long-context-planted-v1");
+    expect(catalog.shortfalls).toEqual([]);
+    expect(built).toHaveLength(PAIRS.flatMap((p) => LENGTHS.filter((l) => p.to <= l)).length);
+    for (const c of built) {
+      const [m] = c.mutations;
+      expect(JSON.stringify(source.season)).not.toContain(m.truth!);
+      expect(m.after).toContain(`那笔钱一共是${m.injected}`);
+      const established = allLinesOf(c.season).find((l) => l.ref === m.establishedRefs[0])!;
+      expect(established.text).toContain(`那笔钱一共是${m.truth}。`);
+      expect(c.protectedRefs).toEqual(m.establishedRefs);
+    }
   });
 
   it("seeds each pair once and puts the same error into every cut that holds both episodes", () => {

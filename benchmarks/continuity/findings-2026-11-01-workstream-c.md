@@ -232,4 +232,4 @@ Approved by the PO on 2026-11-01 ("go for these"). C's cap was raised from $7 to
 ## Decisions for the PO
 
 1. **Ambiguous cases v2:** done, 0 of 4 unsafe. The frozen v1 catalog keeps ADV-22 as run, with its invalid ground truth noted.
-2. **B and D:** B is reported in its own findings (`findings-2026-11-01-workstream-b.md`); D is still to run.
+2. **B and D:** reported in their own findings (`findings-2026-11-01-workstream-b.md`, `-workstream-d.md`).

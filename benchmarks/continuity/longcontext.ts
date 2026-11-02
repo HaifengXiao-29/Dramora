@@ -56,18 +56,49 @@ function seedPair(season: Season, pair: Pair, salt: number): { season: Season; l
   return null;
 }
 
+/**
+ * Planted pairs (continuity-long-context-planted-v1): for a season that states
+ * no amount or time in the episodes the pairs start from (the seeds-v2 seasons,
+ * benchmarks/continuity/findings-2026-11-01-workstream-d.md), both statements
+ * are written by code — the fact in episode `from`, its wrong restatement in
+ * episode `to` — with values the season never uses. The same two sentences sit
+ * in every cut, so recall is still compared within a pair as the context grows.
+ */
+export const LONG_CONTEXT_PLANTED_VERSION = "continuity-long-context-planted-v1";
+const PLANTED_VALUES = ["三百万", "四百万", "六百万", "八百万", "九百万"] as const;
+
+function plantPair(season: Season, pair: Pair, salt: number): ReturnType<typeof seedPair> {
+  const text = JSON.stringify(season);
+  const values = PLANTED_VALUES.filter((v) => !text.includes(v));
+  if (values.length < 2) return null;
+  const truth = values[salt % values.length];
+  const wrong = values[(salt + 1) % values.length];
+  const lines = allLines(season);
+  for (const source of lines.filter((l) => l.episode === pair.from)) {
+    const established = `${source.text}那笔钱一共是${truth}。`;
+    const planted = withLine(season, source, established);
+    if (!planted) continue;
+    for (const target of allLines(planted).filter((l) => l.episode === pair.to && l.ref !== source.ref && (pair.from !== pair.to || l.scene !== source.scene))) {
+      const after = `${target.text}${target.kind === "dialogue" ? `那笔钱一共是${wrong}，我记得清清楚楚。` : `那笔钱一共是${wrong}的事又浮上心头。`}`;
+      const next = withLine(planted, target, after);
+      if (next) return { season: next, line: target, before: target.text, after, injected: wrong, truth, source: { ...source, text: established } };
+    }
+  }
+  return null;
+}
+
 export type LongContextCatalog = { version: string; sources: string[]; cases: SeededCase[]; shortfalls: { stratum: string; wanted: number; built: number }[]; sha256: string };
 
 /**
  * The catalog: each pair seeded once into the full season, then cut to every
  * length that contains both episodes; plus one clean control per length.
  */
-export function buildLongContextCatalog(source: SourceSeason): { catalog: LongContextCatalog; built: BuiltCase[] } {
+export function buildLongContextCatalog(source: SourceSeason, mode: "natural" | "planted" = "natural"): { catalog: LongContextCatalog; built: BuiltCase[] } {
   if (source.season.episodes.length < Math.max(...LENGTHS)) throw new Error(`The long-context season needs ${Math.max(...LENGTHS)} episodes (STORY_LIMITS.episodesMax = ${STORY_LIMITS.episodesMax}).`);
   const built: BuiltCase[] = [];
   const shortfalls: LongContextCatalog["shortfalls"] = [];
   PAIRS.forEach((pair, index) => {
-    const seeded = seedPair(source.season, pair, index + 1);
+    const seeded = mode === "planted" ? plantPair(source.season, pair, index + 1) : seedPair(source.season, pair, index + 1);
     const lengths = LENGTHS.filter((length) => pair.to <= length);
     if (!seeded) {
       shortfalls.push({ stratum: `lc/d${pair.to - pair.from}`, wanted: lengths.length, built: 0 });
@@ -105,7 +136,7 @@ export function buildLongContextCatalog(source: SourceSeason): { catalog: LongCo
     void season;
     return rest;
   });
-  const body = { version: LONG_CONTEXT_VERSION, sources: [source.id], cases, shortfalls };
+  const body = { version: mode === "planted" ? LONG_CONTEXT_PLANTED_VERSION : LONG_CONTEXT_VERSION, sources: [source.id], cases, shortfalls };
   return { catalog: { ...body, sha256: createHash("sha256").update(JSON.stringify(body)).digest("hex") }, built };
 }
 
