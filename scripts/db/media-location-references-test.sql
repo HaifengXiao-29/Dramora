@@ -370,6 +370,29 @@ begin
   raise notice 'PASS owners read the new columns of their own rows, nobody else''s, and write none';
 end $$;
 
+-- Bob, signed in: none of Alice's location jobs, images, approvals or shot locations, and no writes to them.
+select set_config('request.jwt.claims', '{"sub": "b2b2b2b2-0000-4000-8000-000000000002", "role": "authenticated"}', true) \g /dev/null
+
+do $$
+begin
+  if exists (select 1 from public.media_jobs where location_id is not null)
+     or exists (select 1 from public.media_assets where location_id is not null)
+     or exists (select 1 from public.media_locations where user_id = 'a1a1a1a1-0000-4000-8000-000000000001')
+     or exists (select 1 from public.media_shots where location_id is not null) then
+    raise exception 'FAIL Bob reads Alice''s location jobs, images, locations or shot locations';
+  end if;
+  if (select count(*) from public.media_locations) <> 1 then
+    raise exception 'FAIL Bob should read exactly his own location';
+  end if;
+  perform pg_temp.expect_error('Bob points Alice''s shot at a location',
+    $q$update public.media_shots set location_id = null where user_id = 'a1a1a1a1-0000-4000-8000-000000000001'$q$, '42501');
+  perform pg_temp.expect_error('Bob claims a job of Alice''s location',
+    $q$insert into public.media_jobs (user_id, request_id, kind, location_id, credits_charged, estimate_usd_micros, provider,
+         model, price_version, input) values ('b2b2b2b2-0000-4000-8000-000000000002', gen_random_uuid(), 'location_reference',
+         'a0000000-0000-4000-8000-00000000a0a1', 10, 1, 'f', 'm', 'v', '{}')$q$, '42501');
+  raise notice 'PASS another user reads none of the location jobs, images, approvals or shot locations, and writes none';
+end $$;
+
 reset role;
 
 rollback;

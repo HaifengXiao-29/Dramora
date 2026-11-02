@@ -166,6 +166,35 @@ describe("image jobs", () => {
     expect(h.storage.uploads).toHaveLength(0);
   });
 
+  it.each([
+    ["content rejected", (h: MediaHarness) => h.image.rejectContent(), "REFUSED"],
+    ["provider-side timeout", (h: MediaHarness) => h.image.failWith("TIMEOUT"), "TIMEOUT"],
+    ["unknown model/task", (h: MediaHarness) => h.image.failWith("NOT_FOUND"), "PROVIDER_FAILED"],
+    ["a file that isn't a valid image", (h: MediaHarness) => h.image.respondTruncated(), "INVALID_OUTPUT"],
+  ])("settles a location reference (R-15 phase 3) whose call ends in %s as %s and refunds exactly once", async (_name, script, code) => {
+    const h = createMediaHarness();
+    script(h);
+    const location = h.seedLocation();
+    const { jobId } = await h.start({ kind: "location_reference", subjectId: location.id });
+
+    expect(await h.tick()).toMatchObject({ claimed: 1, failed: 1, completed: 0 });
+
+    await expectRefundedOnce(h, jobId, code);
+    expect(h.image.calls).toBe(1);
+    expect(h.storage.uploads).toHaveLength(0);
+    expect(h.repo.locations.get(location.id)?.approved_asset_id).toBeNull();
+  });
+
+  it("stores a location reference as the location's image (R-15 phase 3), charged once and never refunded", async () => {
+    const h = createMediaHarness();
+    const location = h.seedLocation();
+    const { jobId } = await h.start({ kind: "location_reference", subjectId: location.id });
+    expect(await h.tick()).toMatchObject({ claimed: 1, completed: 1 });
+    expect(h.repo.assets.get(jobId)).toMatchObject({ kind: "location_reference", location_id: location.id, status: "ready" });
+    expect(h.chargesOf(jobId)).toBe(1);
+    expect(h.refundsOf(jobId)).toBe(0);
+  });
+
   it("aborts a call that takes too long (TIMEOUT, counted) and refunds once", async () => {
     const h = createMediaHarness({ timings: { imageCallTimeoutMs: 20 } });
     h.image.hang();
