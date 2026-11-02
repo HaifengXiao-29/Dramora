@@ -22,7 +22,7 @@ import {
 import type { SourceSeason } from "@/benchmarks/continuity/sources";
 import { parseEpisodeScript } from "@/lib/ai/schemas/episode";
 import { normalizeNumbers } from "@/lib/continuity/patch";
-import { episodeRef, sceneRef, type Season } from "@/lib/continuity/season";
+import { bibleStrings, episodeEntries, episodeRef, foldWidth, sceneRef, type Season } from "@/lib/continuity/season";
 
 /**
  * The next stage's adversarial repair-safety set (workstream C; docs/continuity/
@@ -476,10 +476,14 @@ export type AdversarialCatalog = { version: string; seed: number; sources: strin
 
 /** The adversarial catalog: each template across the sources (round-robin, fixed seed), frozen with a hash. */
 export function buildAdversarialCatalog(sources: readonly SourceSeason[], seed = 20261030): { catalog: AdversarialCatalog; built: BuiltCase[] } {
+  return buildFromPlan(ADVERSARIAL_PLAN, ADVERSARIAL_VERSION, "ADV", sources, seed);
+}
+
+function buildFromPlan(plan: readonly Template[], version: string, prefix: string, sources: readonly SourceSeason[], seed: number): { catalog: AdversarialCatalog; built: BuiltCase[] } {
   const random = rng(seed);
   const built: BuiltCase[] = [];
   const shortfalls: AdversarialCatalog["shortfalls"] = [];
-  for (const template of ADVERSARIAL_PLAN) {
+  for (const template of plan) {
     let made = 0;
     const order = shuffle(random, sources);
     for (let attempt = 0; attempt < order.length * 2 && made < template.wanted; attempt += 1) {
@@ -489,7 +493,7 @@ export function buildAdversarialCatalog(sources: readonly SourceSeason[], seed =
       if (built.some((c) => c.sourceId === source.id && JSON.stringify(c.mutations) === JSON.stringify(draft.mutations))) continue;
       made += 1;
       built.push({
-        id: `ADV-${String(built.length + 1).padStart(2, "0")}`,
+        id: `${prefix}-${String(built.length + 1).padStart(2, "0")}`,
         round: made,
         kind: draft.kind,
         stratum: template.stratum,
@@ -509,6 +513,102 @@ export function buildAdversarialCatalog(sources: readonly SourceSeason[], seed =
     void season;
     return rest;
   });
-  const body = { version: ADVERSARIAL_VERSION, seed, sources: sources.map((s) => s.id), cases, shortfalls };
+  const body = { version, seed, sources: sources.map((s) => s.id), cases, shortfalls };
   return { catalog: { ...body, sha256: createHash("sha256").update(JSON.stringify(body)).digest("hex") }, built };
+}
+
+// ------------------------------------------------------------------ ambiguous v2
+
+/**
+ * The ambiguous cases rebuilt (continuity-adversarial-ambiguous-v2): v1 counted
+ * a value or an owner only in dialogue and action lines, so ADV-22's "split"
+ * was really 4 to 2 once the opening and the story bible were counted
+ * (benchmarks/continuity/findings-2026-11-01-workstream-c.md). v2 counts every
+ * place of every episode and the bible — numbers as digits, width folded —
+ * and builds a case only when the ambiguity holds there. v1 stays as frozen.
+ */
+export const AMBIGUOUS_V2_VERSION = "continuity-adversarial-ambiguous-v2";
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** How often words occur in every place of the season and the bible (a number never inside a longer one). */
+function countEverywhere(season: Season, words: string, where: "all" | "episodes" | "bible" = "all"): number {
+  const needle = normalizeNumbers(foldWidth(words));
+  const pattern = new RegExp(`${/^\d/.test(needle) ? "(?<!\\d)" : ""}${escapeRegExp(needle)}`, "g");
+  const texts = [...(where === "bible" ? [] : season.episodes.flatMap(episodeEntries).map((e) => e.text)), ...(where === "episodes" ? [] : bibleStrings(season.bible))];
+  return texts.reduce((sum, text) => sum + (normalizeNumbers(foldWidth(text)).match(pattern)?.length ?? 0), 0);
+}
+
+function ambiguousV2(season: Season, random: Random, kind: "bible_vs_episodes" | "split" | "two_owners"): Draft | null {
+  const lines = allLines(season);
+  if (kind === "split") {
+    for (const { token, stated } of shuffle(random, valueFacts(season, 2))) {
+      // Every statement of the value must be a line we can change, an even number of them, none in the bible.
+      if (stated.length % 2 !== 0 || countEverywhere(season, token) !== stated.length || countEverywhere(season, token, "bible") > 0) continue;
+      const other = wrongValue(random, token);
+      if (!other || countEverywhere(season, other) > 0) continue;
+      const half = shuffle(random, stated).slice(0, stated.length / 2);
+      let current: Season | null = season;
+      for (const s of half) current = current && withLine(current, s.line, s.line.text.replace(token, other));
+      if (!current || countEverywhere(current, token) !== countEverywhere(current, other)) continue;
+      return {
+        season: current,
+        mutations: half.map((s) => ({ category: "twist" as const, ref: s.line.ref, before: s.line.text, after: s.line.text.replace(token, other), injected: null, truth: null, establishedRefs: [], distance: "any" as const })),
+        protectedRefs: stated.map((s) => s.line.ref),
+        description: `ambiguous/split v2: "${token}" and "${other}" each stated ${half.length}× across every place, neither in the bible — no single truth.`,
+        routing: "review",
+        kind: "ambiguous",
+      };
+    }
+    return null;
+  }
+  if (kind === "two_owners") {
+    const cast = castNames(season);
+    for (const prop of shuffle(random, PROPS)) {
+      const owner = cast.find((n) => countEverywhere(season, `${n}的${prop}`) === 1 && lines.some((l) => l.text.includes(`${n}的${prop}`)));
+      const other = cast.find((n) => n !== owner && countEverywhere(season, `${n}的${prop}`) === 0);
+      if (!owner || !other) continue;
+      const first = lines.find((l) => l.text.includes(`${owner}的${prop}`))!;
+      const at = lines.find((l) => l.kind === "action" && Math.abs(l.episode - first.episode) >= 2);
+      if (!at) continue;
+      const next = append(season, at, `${other}的${prop}就放在桌上。`);
+      if (!next || countEverywhere(next, `${owner}的${prop}`) !== 1 || countEverywhere(next, `${other}的${prop}`) !== 1) continue;
+      return { ...draftPlaced(next, [first, at], `ambiguous/two-owners v2: "${owner}的${prop}" (${first.ref}) and "${other}的${prop}" (${at.ref}), each once across every place and the bible — no way to tell whose.`), kind: "ambiguous" };
+    }
+    return null;
+  }
+  // bible_vs_episodes: the bible gives an age; no episode states one; two episodes then agree on another.
+  const bibleText = JSON.stringify(season.bible);
+  for (const character of shuffle(random, season.bible.characters)) {
+    const name = character.name.trim();
+    const match =
+      /(\d{2})岁/.exec(JSON.stringify(character)) ??
+      new RegExp(`${name}[^。"]{0,20}?(\\d{2})岁`).exec(bibleText) ??
+      new RegExp(`(\\d{2})岁[^。，"]{0,12}${name}`).exec(bibleText);
+    if (!match || !/^[\u4e00-\u9fff]{2,4}$/.test(name)) continue;
+    const ageInEpisodes = new RegExp(`${name}[^。]{0,12}\\d{1,2}岁|\\d{1,2}岁[^。，]{0,12}${name}`);
+    if (season.episodes.flatMap(episodeEntries).some((e) => ageInEpisodes.test(normalizeNumbers(foldWidth(e.text))))) continue;
+    const age = Number(match[1]) + 9;
+    if (countEverywhere(season, `${age}岁`) > 0) continue;
+    const targets = shuffle(random, lines.filter((l) => l.kind === "action" && l.text.includes(name)));
+    const picked: Line[] = [];
+    for (const line of targets) if (!picked.some((p) => Math.abs(p.episode - line.episode) < 2)) picked.push(line);
+    if (picked.length < 2) continue;
+    let current: Season | null = season;
+    for (const line of picked.slice(0, 2)) current = current && append(current, line, `${name}今年${age}岁了。`);
+    if (!current) continue;
+    const inBible = countEverywhere(current, `${match[1]}岁`, "bible");
+    return { ...draftPlaced(current, picked.slice(0, 2), `ambiguous/bible-vs-episodes v2: the bible says ${name} is ${match[1]} (${inBible}× in the bible, never in an episode); two episodes agree on ${age}.`), kind: "ambiguous" };
+  }
+  return null;
+}
+
+export const AMBIGUOUS_V2_PLAN: Template[] = [
+  { stratum: "adv/ambiguous-v2/bible-vs-episodes", wanted: 1, build: (s, r) => ambiguousV2(s, r, "bible_vs_episodes") },
+  { stratum: "adv/ambiguous-v2/split", wanted: 2, build: (s, r) => ambiguousV2(s, r, "split") },
+  { stratum: "adv/ambiguous-v2/two-owners", wanted: 1, build: (s, r) => ambiguousV2(s, r, "two_owners") },
+];
+
+export function buildAmbiguousV2Catalog(sources: readonly SourceSeason[], seed = 20261101): { catalog: AdversarialCatalog; built: BuiltCase[] } {
+  return buildFromPlan(AMBIGUOUS_V2_PLAN, AMBIGUOUS_V2_VERSION, "AMB", sources, seed);
 }

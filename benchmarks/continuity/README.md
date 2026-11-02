@@ -76,7 +76,7 @@ baseline. Run ids end in `-ws<X>` so the ledger attributes every dollar.
 Continuity settings added: `BENCH_DETECTOR`, `BENCH_REPAIRER` (default: the detector),
 `BENCH_EVALUATOR`, `BENCH_REPAIR` (`false`: detect only), `BENCH_EVALUATION`
 (`planned` / `failures` / `all` / `none`), `BENCH_CASES` (`seeded` / `adversarial` /
-`long_context`), `BENCH_SOURCE_RUNS`. A case's worst case,
+`adversarial_ambiguous_v2` / `long_context`), `BENCH_SOURCE_RUNS`. A case's worst case,
 which the budget reserves before it starts, counts only the stages the run makes (no
 repair or re-check when `BENCH_REPAIR=false`; evaluation by the policy). Generation: `BENCH_SEED_SET` (`seeds-v1` /
 `seeds-v2`, the unused premises). Each subject result carries a trace (models, prompt and

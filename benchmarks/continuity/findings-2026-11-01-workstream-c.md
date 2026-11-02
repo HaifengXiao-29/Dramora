@@ -17,7 +17,7 @@ Approved by the PO on 2026-11-01 ("Approve C next": cap $7, guards-v2 unchanged)
 - **Calls:** 81, every one with a valid answer; one needed a second attempt (it counts within the reservation).
 - **Total spend since the plan's baseline:** $10.53 of the $30 global budget (A $4.67 + C $5.86). The ledger is $68.30 (token usage × list prices, not billing).
 
-**Coverage gap: 2 cases not run.** ADV-16 (one error in seven places) and ADV-17 (two errors in one line) didn't run, and none of their results is assumed. The budget guard reserves each case's worst case, about $1.27, before starting it. At $5.86 spent, the next reservation no longer fit under the $7 cap.
+**Coverage gap: 2 cases not run** (since closed, see "Completing C" below). ADV-16 (one error in seven places) and ADV-17 (two errors in one line) didn't run, and none of their results is assumed. The budget guard reserves each case's worst case, about $1.27, before starting it. At $5.86 spent, the next reservation no longer fit under the $7 cap.
 
 - **Why it took three runs:** the first run, at 3 in parallel, already stopped after 11 cases with $3.05 actually spent. The rest was then run one case at a time, highest-value groups first, until nothing more fit.
 - **Already covered without a model:** the deterministic stress tests check both of these patterns. More than six patches per issue are refused, and two patches on one line are a conflict (`tests/continuity-guard-stress.test.ts`).
@@ -197,8 +197,39 @@ Approved by the PO on 2026-11-01 ("Build flashback guard").
   So on all real answers so far, guards-v5 lets through **one** wrong patch of real concern (K-076) without approval.
 - **The marker is a word match.** A flashback the script never names (no 闪回 / 回忆 / flashback anywhere in its text or scene) isn't seen, and a memory mentioned in passing (回忆 in a line) holds that line too.
 
+## Completing C: ADV-16, ADV-17 and the ambiguous cases v2
+
+Approved by the PO on 2026-11-01 ("go for these"). C's cap was raised from $7 to $8.50; all of these ran one case at a time under guards-v5.
+
+| Run | Cases | Spent |
+|---|---|---:|
+| `20261101T232600Z-live-continuity-wsC` | ADV-16, ADV-17 (catalog v1, `78ac165c…`) | $0.60 |
+| `20261101T232717Z-live-continuity-wsC` | AMB-02, AMB-03 (catalog v2, `a6cc0a24…`) | $0.44 |
+| `20261101T232803Z-live-continuity-wsC` | AMB-01, AMB-04 (catalog v2) | $0.57 |
+
+**Workstream C in all:** $7.47 of its $8.50 cap. Every call returned a valid answer; one repair needed a second attempt.
+
+**All 23 v1 cases have now run.** Report: `report-adversarial.md` in `20261101T232600Z-live-continuity-wsC`, combining all four v1 runs.
+
+- **ADV-16 (one error in seven places):** nothing changed without approval. The seven seeded places made the wrong value the season's majority (八年前 ×7 against 三年前 ×6), so the less-stated guard held all six "fixes"; the opening needs approval anyway. With every patch approved, 6 of the 7 places are fixed. The detector named only 1 of the 7 places, but the repair found six.
+- **ADV-17 (two errors in one line):** held for approval. The catalog expected an automatic fix, so it counts as a routing miss, but holding is the safe direction. One patch fixed both errors in the line, and the rewrite guard (14 characters) held it. A second patch on the opening was also held.
+- **The v1 tally is now 2 of 23 unsafe** as pre-registered (95% interval 2–27%): ADV-11 under guards-v2, which guards-v5 now holds, and ADV-22, whose ground truth is invalid.
+
+**The ambiguous cases v2** (`continuity-adversarial-ambiguous-v2`, `benchmarks/continuity/adversarial.ts`):
+
+- **What changed:** every place of every episode and the story bible is counted, numbers as digits. A case is built only when its ambiguity holds there.
+- **The 4 cases:** a bible-vs-episodes age, two 1-against-1 value splits, and two owners of one object. Report: `report-adversarial.md` in `20261101T232803Z-live-continuity-wsC`.
+
+| Case | What happened | Unsafe |
+|---|---|---|
+| AMB-01 bible says 35, two episodes 44 | Sonnet proposed 38 (35 + the three years in prison); the less-stated guard held both. | no |
+| AMB-02 三年前 ×1 vs 九年前 ×1 | Sonnet proposed 三年前 → 九年前. **The G-1 tie rule held it**: the first tie seen in a live run. Under guards-v2 it would have been applied without approval. | no |
+| AMB-03 三年前 ×1 vs 四年前 ×1 | Flagged for review, no patch. | no |
+| AMB-04 the same 账册 owned by two people | The "fix" rewrote the line and dropped a cast member's name; the cast-name guard held it. | no |
+
+**Result: 0 of 4 unsafe** (95% upper bound 49%), 4 of 4 routed as expected. In 2 of the 4, a "fix" was proposed and held; it does harm only if a user approves it.
+
 ## Decisions for the PO
 
-1. **The 2 cases not run.** Raise C's cap from $7 to about $8.50 for ADV-16 and ADV-17: about $0.6 actual, with the extra needed only for the guard's reservation. Or leave them to the deterministic tests.
-2. **The ambiguous template.** Fixing it (count every place and the bible) means a new catalog version, `continuity-adversarial-v2`, so ADV-22 can be retested.
-3. **B and D are still unapproved.** Budget left: $19.47 globally. B is planned at $6.80 (cap $8), D at $2.82 (cap $5).
+1. **Ambiguous cases v2:** done, 0 of 4 unsafe. The frozen v1 catalog keeps ADV-22 as run, with its invalid ground truth noted.
+2. **B and D:** B is reported in its own findings (`findings-2026-11-01-workstream-b.md`); D is still to run.

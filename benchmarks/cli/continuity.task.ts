@@ -40,7 +40,7 @@ function configFromEnv(env: NodeJS.ProcessEnv): ContinuityConfig {
     repair: env.BENCH_REPAIR?.trim() !== "false",
     evaluation: pick(env.BENCH_EVALUATION, ["planned", "failures", "all", "none"] as const, d.evaluation, "BENCH_EVALUATION"),
     workstream: env.BENCH_WORKSTREAM?.trim() ? pick(env.BENCH_WORKSTREAM, WORKSTREAMS, "A", "BENCH_WORKSTREAM") : null,
-    caseSource: pick(env.BENCH_CASES, ["seeded", "adversarial", "long_context"] as const, d.caseSource, "BENCH_CASES"),
+    caseSource: pick(env.BENCH_CASES, ["seeded", "adversarial", "adversarial_ambiguous_v2", "long_context"] as const, d.caseSource, "BENCH_CASES"),
     sourceRuns: env.BENCH_SOURCE_RUNS?.trim() ? env.BENCH_SOURCE_RUNS.split(",").map((run) => run.trim()) : d.sourceRuns,
     dryRun: env.BENCH_LIVE?.trim() !== "true",
     runBudgetUsd: number(env.BENCH_RUN_BUDGET_USD, d.runBudgetUsd, 0, 80),

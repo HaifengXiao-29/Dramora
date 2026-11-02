@@ -29,6 +29,7 @@ export type ReplayedPatch = {
 };
 
 function caseSourceOf(catalog: CaseCatalog): ContinuityConfig["caseSource"] {
+  if (catalog.version.startsWith("continuity-adversarial-ambiguous")) return "adversarial_ambiguous_v2";
   if (catalog.version.startsWith("continuity-adversarial")) return "adversarial";
   if (catalog.version.startsWith("continuity-long-context")) return "long_context";
   return "seeded";

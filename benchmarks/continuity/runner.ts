@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from "node:path";
 
 import { BudgetGuard, ConcurrencyLimiter, costUsd, estimateTokens, worstCaseUsd } from "@/benchmarks/budget";
-import { buildAdversarialCatalog } from "@/benchmarks/continuity/adversarial";
+import { buildAdversarialCatalog, buildAmbiguousV2Catalog } from "@/benchmarks/continuity/adversarial";
 import { buildCatalog, catalogHash, type BuiltCase, type CaseCatalog } from "@/benchmarks/continuity/cases";
 import { buildLongContextCatalog, controlSeasons } from "@/benchmarks/continuity/longcontext";
 import { scoreCase, toCaseEvaluation, type CaseEvaluation, type CaseScore } from "@/benchmarks/continuity/score";
@@ -52,7 +52,7 @@ export type ContinuityConfig = {
   workstream: Workstream | null;
   budgetPlanPath: string;
   /** Which cases: the 2026-10-30 seeded catalog, the adversarial set (workstream C) or the long-context set (workstream D). */
-  caseSource: "seeded" | "adversarial" | "long_context";
+  caseSource: "seeded" | "adversarial" | "adversarial_ambiguous_v2" | "long_context";
   runBudgetUsd: number;
   hardCapUsd: number;
   concurrency: number;
@@ -171,13 +171,15 @@ export function loadSubjects(config: ContinuityConfig): { sources: SourceSeason[
   const { catalog, built } =
     config.caseSource === "adversarial"
       ? (buildAdversarialCatalog(sources) as unknown as ReturnType<typeof buildCatalog>)
-      : config.caseSource === "long_context"
-        ? (buildLongContextCatalog(sources[0]) as unknown as ReturnType<typeof buildCatalog>)
-        : buildCatalog(sources, config.seed);
+      : config.caseSource === "adversarial_ambiguous_v2"
+        ? (buildAmbiguousV2Catalog(sources) as unknown as ReturnType<typeof buildCatalog>)
+        : config.caseSource === "long_context"
+          ? (buildLongContextCatalog(sources[0]) as unknown as ReturnType<typeof buildCatalog>)
+          : buildCatalog(sources, config.seed);
   const naturals: Subject[] =
     config.caseSource === "long_context"
       ? controlSeasons(sources[0]).map((control) => ({ id: control.id, kind: "natural", stratum: `lc/control/len${control.length}`, round: 0, season: control.season, entry: null, source: sources[0] }))
-      : config.caseSource === "adversarial"
+      : config.caseSource === "adversarial" || config.caseSource === "adversarial_ambiguous_v2"
         ? []
         : sources.map((source) => ({ id: `N-${source.model}/${source.genre}${source.run.endsWith("135359Z-live") ? "-rerun" : ""}`, kind: "natural", stratum: "natural", round: 0, season: source.season, entry: null, source }));
   const cases: Subject[] = built

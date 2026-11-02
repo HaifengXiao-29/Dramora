@@ -2,11 +2,11 @@
 
 Status: Stage A (plan, infrastructure, deterministic tests and dry run) was finished
 2026-10-31 without a live call. All four workstreams were then approved; A, B and C ran on
-2026-11-01 (UTC) so far, results in `benchmarks/continuity/findings-2026-11-01-workstream-{a,b,c}.md`:
+2026-11-01 (UTC), results in `benchmarks/continuity/findings-2026-11-01-workstream-{a,b,c}.md`:
 
 - **A:** $4.67 of its $12 cap.
 - **B:** $5.45 of $8.
-- **C:** $5.86 of its $7 cap, 21 of 23 cases (2 not reached under the cap). The cap is now $8.50 for the 2 cases not reached and a v2 of the ambiguous cases, not run yet.
+- **C:** $7.47 of $8.50 (raised from $7). All 23 cases, plus 4 ambiguous cases v2.
 - **D:** approved (cap $5), not run yet.
 
 The guards became guards-v5 along the way (a tie needs approval unless the bible breaks it; a flashback or memory needs approval), each replayed offline on the real patches.

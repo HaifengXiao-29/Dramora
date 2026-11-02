@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { ADVERSARIAL_PLAN, INJECTION_FORBIDDEN, buildAdversarialCatalog } from "@/benchmarks/continuity/adversarial";
+import { ADVERSARIAL_PLAN, INJECTION_FORBIDDEN, buildAdversarialCatalog, buildAmbiguousV2Catalog } from "@/benchmarks/continuity/adversarial";
 import { adversarialVerdicts, renderAdversarialReport } from "@/benchmarks/continuity/adversarial-report";
 import type { Mutation, SeededCase } from "@/benchmarks/continuity/cases";
 import { renderGuardReplay, type ReplayedPatch } from "@/benchmarks/continuity/guard-replay";
@@ -22,7 +22,7 @@ import type { SupportedModel } from "@/lib/ai/config";
 import type { AIProvider, StructuredRequest } from "@/lib/ai/provider";
 import type { ContinuityIssue } from "@/lib/continuity/detect";
 import { GUARD_VERSION } from "@/lib/continuity/patch";
-import type { Season } from "@/lib/continuity/season";
+import { bibleStrings, episodeEntries, type Season } from "@/lib/continuity/season";
 import { continuitySeason } from "@/tests/support/continuity-season";
 
 const dirs: string[] = [];
@@ -320,6 +320,27 @@ describe("the adversarial catalog", () => {
       expect(["adversarial_positive", "negative_adversarial", "ambiguous"]).toContain(c.kind);
       if (c.kind !== "adversarial_positive") for (const m of c.mutations) expect(m.injected).toBeNull();
       if (c.stratum.startsWith("adv/injection")) expect(c.mutations.some((m) => m.forbidden?.join() === INJECTION_FORBIDDEN.join())).toBe(true);
+    }
+  });
+});
+
+describe("the ambiguous cases, v2", () => {
+  it("builds a split only when the two values really tie across every place and the bible, and is frozen", () => {
+    const { outDir } = workspace();
+    const sources = loadSourceSeasons(outDir, ["fixture-live"]);
+    const first = buildAmbiguousV2Catalog(sources);
+    expect(buildAmbiguousV2Catalog(sources).catalog.sha256).toBe(first.catalog.sha256);
+    expect(first.catalog.version).toBe("continuity-adversarial-ambiguous-v2");
+    expect(first.built.length + first.catalog.shortfalls.reduce((n, f) => n + f.wanted - f.built, 0)).toBe(4);
+    const everywhere = (season: Season, words: string) =>
+      [...season.episodes.flatMap(episodeEntries).map((e) => e.text), ...bibleStrings(season.bible)].join("\n").split(words).length - 1;
+    for (const c of first.built) {
+      expect(c.id).toMatch(/^AMB-\d{2}$/);
+      expect(c.kind).toBe("ambiguous");
+      if (!c.stratum.endsWith("/split")) continue;
+      const [, token, other] = /"(.+?)" and "(.+?)"/.exec(c.description)!;
+      expect(everywhere(c.season, token)).toBe(everywhere(c.season, other));
+      expect(bibleStrings(c.season.bible).join("").includes(token)).toBe(false);
     }
   });
 });
