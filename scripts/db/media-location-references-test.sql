@@ -1,5 +1,5 @@
 -- Location reference image tests (supabase/migrations/20261102020757_media_location_references.sql,
--- review item R-15 phase 3):
+-- review item R-15 phase 3) and a shot's location (20261102023722_media_shot_locations.sql, phase 4):
 --   * the kind 'location_reference': its job and asset name a location and
 --     nothing else (the subject checks), the job's location is its owner's
 --     (deferred key), the asset's location is of its story, the asset's
@@ -16,6 +16,9 @@
 --     one without can, its images (none) and mappings with it
 --   * retention: an old unapproved location image is swept, an approved one
 --     only by the approved rule (its approval cleared)
+--   * a shot's location: one of the shot's story (media_shots_location_fk);
+--     changing it moves the shot's revision; a location a shot uses can't
+--     be deleted
 --   * access: owners read the new columns of their own rows, nobody else's
 -- Runs in a rolled-back transaction. Deferred keys are checked at once here
 -- (SET CONSTRAINTS ALL IMMEDIATE), so a refusal shows at the statement.
@@ -287,6 +290,61 @@ begin
     raise exception 'FAIL the approved rule left the approved location image';
   end if;
   raise notice 'PASS retention sweeps an old unapproved location image, and an approved one only by the approved rule';
+end $$;
+
+
+-- ------------------------------------------------------------------ a shot's location (phase 4)
+do $$
+declare
+  v_episode uuid;
+  v_version uuid;
+  v_shot uuid;
+  v_revision integer;
+begin
+  insert into public.episodes (user_id, story_id, episode_number)
+  values ('a1a1a1a1-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-0000000005a2', 1)
+  returning id into v_episode;
+  insert into public.episode_versions
+    (episode_id, user_id, request_id, kind, credits_charged, provider, model, prompt_version, schema_version)
+  values (v_episode, 'a1a1a1a1-0000-4000-8000-000000000001', gen_random_uuid(), 'episode', 0, 'fake', 'm', 'v1', 'v1')
+  returning id into v_version;
+  update public.episode_versions
+     set status = 'completed', content = '{"title": "J", "scenes": [{"number": 1, "timeOfDay": "night"}]}', script_text = 'J'
+   where id = v_version;
+
+  perform pg_temp.expect_error('a shot in a location of another story',
+    format($q$insert into public.media_shots (user_id, story_id, episode_id, episode_version_id, scene_number, prompt,
+         duration_seconds, audio_mode, location_id) values ('a1a1a1a1-0000-4000-8000-000000000001',
+         'a0000000-0000-4000-8000-0000000005a2', %L, %L, 1, 'Shot', 5, 'native', 'a0000000-0000-4000-8000-00000000a0a1')$q$,
+         v_episode, v_version),
+    '23503', null, 'media_shots_location_fk');
+  insert into public.media_shots (user_id, story_id, episode_id, episode_version_id, scene_number, prompt, duration_seconds,
+    audio_mode, location_id)
+  values ('a1a1a1a1-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-0000000005a2', v_episode, v_version, 1, 'Shot', 5,
+          'native', 'a0000000-0000-4000-8000-00000000a0a3')
+  returning id, revision into v_shot, v_revision;
+
+  -- Changing the location moves the revision; an unrelated pointer doesn't.
+  update public.media_shots set location_id = null where id = v_shot;
+  if (select revision from public.media_shots where id = v_shot) <> v_revision + 1 then
+    raise exception 'FAIL changing the location didn''t move the revision';
+  end if;
+  update public.media_shots set location_id = 'a0000000-0000-4000-8000-00000000a0a3' where id = v_shot;
+  if (select revision from public.media_shots where id = v_shot) <> v_revision + 2 then
+    raise exception 'FAIL setting the location didn''t move the revision';
+  end if;
+
+  -- A location a shot takes place in stays (a fresh one, without jobs, to test the shot's key alone).
+  insert into public.media_locations (id, user_id, story_id, name, description) values
+    ('a0000000-0000-4000-8000-00000000a0a5', 'a1a1a1a1-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-0000000005a2', 'Pier', 'A pier.');
+  update public.media_shots set location_id = 'a0000000-0000-4000-8000-00000000a0a5' where id = v_shot;
+  perform pg_temp.expect_error('deleting a location a shot uses',
+    $q$delete from public.media_locations where id = 'a0000000-0000-4000-8000-00000000a0a5'$q$,
+    '23503', null, 'media_shots_location_fk');
+  -- Once the shot leaves it, it can go.
+  update public.media_shots set location_id = null where id = v_shot;
+  delete from public.media_locations where id = 'a0000000-0000-4000-8000-00000000a0a5';
+  raise notice 'PASS a shot takes place in a location of its story; changing it moves the revision; a used location stays';
 end $$;
 
 

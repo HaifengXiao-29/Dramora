@@ -41,8 +41,11 @@ export const GEMINI_INTERACTIONS_PATH = "/v1beta/interactions";
 export const GEMINI_THINKING_LEVELS = ["minimal", "medium", "high"] as const;
 export type GeminiThinkingLevel = (typeof GEMINI_THINKING_LEVELS)[number];
 
-/** Approved references per call (this product's limit; the model keeps up to 4 characters consistent). */
-export const GEMINI_MAX_REFERENCE_IMAGES = 3;
+/**
+ * Approved references per call: this product's limit (MEDIA_LIMITS.maxReferenceImages — up to 3 characters and a
+ * location); the model takes up to 14 and keeps up to 4 characters consistent (documented; the paid test checks it).
+ */
+export const GEMINI_MAX_REFERENCE_IMAGES = MEDIA_LIMITS.maxReferenceImages;
 /** Largest reference file sent inline (a design limit; the per-image limit isn't documented for this API). */
 export const GEMINI_MAX_REFERENCE_BYTES = 7_000_000;
 /** Largest serialized request body (the documented 20 MB inline-request limit, read as decimal). */

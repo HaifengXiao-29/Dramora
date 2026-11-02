@@ -57,6 +57,13 @@ export const MEDIA_LIMITS = {
   traitsMaxChars: 400,
   /** Character references a shot may use. */
   maxCharactersPerShot: 3,
+  /**
+   * Reference images one keyframe sends (R-15 phase 4): its characters' and
+   * its location's approved references. Gemini documents up to 14 reference
+   * images and up to 4 characters kept consistent (decision record §3); the
+   * paid acceptance test checks 4.
+   */
+  maxReferenceImages: 4,
   /** A generated image (reference or keyframe). */
   maxImageBytes: 15 * MIB,
   /** An image sent to the video provider as the clip's first frame. */

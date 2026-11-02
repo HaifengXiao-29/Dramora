@@ -547,6 +547,7 @@ function shotMedia(): ShotMedia {
       audioMode: "native",
       keyframeAssetId: null,
       selectedTakeAssetId: null,
+      locationId: null,
       revision: 1,
       createdAt: "2026-10-09T10:00:00.000Z",
       updatedAt: "2026-10-09T10:00:00.000Z",

@@ -63,10 +63,10 @@ export const VISUAL_BIBLE_ERROR_MESSAGES = {
   LOCATION_CHANGED: "This location changed since you opened it (maybe in another tab). Reload the page to see the latest version, then try again.",
   LOCATION_NOT_FOUND: "That location doesn't exist any more or isn't yours. Reload the page and try again.",
   /**
-   * Images were generated for the location (R-15 phase 3): its image jobs, files and charges keep pointing at it,
-   * so it can't be merged away or removed (the database's deferred key refuses it too). Its text can still change.
+   * Images were generated for the location (R-15 phase 3) or a shot takes place there (phase 4): they keep pointing
+   * at it, so it can't be merged away or removed (the database's deferred keys refuse it too). Its text can still change.
    */
-  LOCATION_IN_USE: "Images were already generated for this location, so it can't be merged into another or removed. You can still rename it and edit its description.",
+  LOCATION_IN_USE: "Images were already generated for this location, or a shot takes place there, so it can't be merged into another or removed. You can still rename it and edit its description.",
   /** The episode's current script is another version than the page showed: the scene wasn't moved. */
   SCRIPT_CHANGED: "This episode's script changed since you opened the page. Reload the page to see its current scenes, then try again.",
   /** The episode or scene isn't in the story's scripts (a stale page). */

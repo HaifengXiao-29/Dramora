@@ -25,7 +25,8 @@ terms **provisional**): new D-23 (locations and scene mappings) and a D-22
 amendment (a minor's redraft refused on the server, reviewer item V-4);
 amended by review item R-15 Phase 3 (2026-11-02; the price, the content rule
 for places and the Chinese copy **provisional**): new D-24 (location
-reference images).
+reference images); amended by review item R-15 Phase 4 (2026-11-02): new
+D-25 (a shot's location in its keyframes; 4 reference images per keyframe).
 Scope: `docs/milestones/M11-media-phase-1.md`.
 Every provider fact below is **unverified until confirmed by documentation or a
 controlled test** (safeguard 2); the facts tables record the source, the date it
@@ -379,7 +380,8 @@ and Kling fact is documented only, until the separately approved paid tests
 - The key is sent only in the `x-goog-api-key` header (never `?key=`), read
   only in `lib/media/config.ts` (a value with whitespace inside or under
   20 characters is ignored); the logger redacts `AIza…` keys.
-- Request: the prompt as the first input block, then up to 3 reference images
+- Request: the prompt as the first input block, then up to 4 reference images
+  (3 until R-15 Phase 4: three characters and now a location, D-25)
   (PNG/JPEG, ≤ 7 MB each — a design limit; ≤ 20 MB per request);
   `response_format {type: "image", mime_type: "image/jpeg", aspect_ratio:
   "9:16", image_size}`; `generation_config {thinking_level}`.
@@ -1067,6 +1069,43 @@ and Kling fact is documented only, until the separately approved paid tests
   as not all shown); no real image has been generated (fakes and the local
   simulator only).
 
+### D-25 A shot's location in its keyframes (review item R-15 Phase 4, 2026-11-02; the PO's go-ahead "start phase 3 and 4"; 4 reference images pending the paid test)
+
+- **What:** a shot takes place in one of its story's locations, or none
+  (`media_shots.location_id`, migration `20261102023722_media_shot_locations.sql`;
+  a composite key keeps it in the shot's story, deferred so a used location
+  can't be removed — `LOCATION_IN_USE` — while a story's or an account's
+  deletion still works). It is part of the shot's direction: changing it
+  moves the revision (`media_shots_guard`), so a keyframe start's
+  compare-and-swap covers it (`SHOT_CHANGED`).
+- **Pages:** the add-shot form preselects the scene's mapped location (the
+  story page's mapping of that exact script version) until the user picks
+  one; the shot card shows the shot's location — with whether its approved
+  reference image guides the keyframe — and its direction form can change
+  it. Without locations (none in the story, or unreadable) there is no
+  field, and a save keeps the shot's location (never cleared by omission).
+- **Keyframes:** the prompt adds the location's name and description, the
+  scene's time of day from the pinned script and the location's notes for
+  it (day notes by day, at dawn and dusk; night notes at night; none for
+  "continuous"), fenced as data; the location's approved reference image
+  goes after the characters' as the last reference (text only without
+  one — a location image is optional, as planned). `MEDIA_PROMPT_VERSION` →
+  `media-2026-11-02-keyframe-locations`. The re-plan right after the claim
+  compares the whole input, so a location's text or approval changed
+  meanwhile undoes the claim (`SHOT_CHANGED`, nothing charged).
+- **Four reference images:** `MEDIA_LIMITS.maxReferenceImages` (4) bounds
+  the job input, the Gemini adapter (`GEMINI_MAX_REFERENCE_IMAGES`) and the
+  simulator; the estimate prices each one. Gemini documents up to 14
+  reference images and up to 4 characters kept consistent (§3a); whether a
+  location plate as the fourth image keeps the characters as consistent is
+  for the paid acceptance test.
+- **Not stale-marked (as planned):** a keyframe made before its location's
+  text or image changed isn't marked outdated; the user regenerates it.
+- **Known limitations of Phase 4:** the shot's location isn't sent to the
+  clip (the clip starts from the approved keyframe, which shows it); the
+  overview (D-20) doesn't show shots' locations; a location's day plate is
+  used at night too (its night notes describe the change).
+
 ## 3. Provider facts (read 2026-10-10)
 
 Status: **documented** = stated on the official page; **not documented** = the
@@ -1264,6 +1303,11 @@ signature's documented test vector was recomputed locally (no call to Kling).
     as part of item 20; daytime plates only; refusing to merge or remove a
     location that has images; the Chinese copy marked `// PO-REVIEW` (the
     ledger label 场景参考图 included); the Phase 3 limitations listed in D-24.
+26. **A shot's location (D-25; R-15 Phase 4, awaiting the PO's review):**
+    four reference images per keyframe (to confirm in the paid acceptance
+    test); the time-of-day notes rule; keyframes not stale-marked; the
+    Chinese copy (场景 for the shot's location); the Phase 4 limitations
+    listed in D-25.
 
 Still open after P1.4 (summary): retention days (item 4); the 18+ position
 (10); the region restriction (11); Kling's written commercial terms (2, 14);
@@ -1275,3 +1319,4 @@ policy (22, with Google's in the checklist §4.1). Added by R-15 Phase 1: the
 visual bible's prices, content rule and terms (23). Added by R-15 Phase 2:
 the locations' price, content rule, cap behaviour, limits and terms (24).
 Added by R-15 Phase 3: the location images' price, place rule and rules (25).
+Added by R-15 Phase 4: a shot's location and four reference images (26).

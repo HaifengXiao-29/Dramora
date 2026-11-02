@@ -32,6 +32,7 @@ import {
   type VideoProviderKind,
 } from "@/components/media/shot-labels";
 import { afterShotSave, editShot, initialShotForm, isShotDirty, receiveShot, shotChangedElsewhere, type ShotSnapshot } from "@/components/media/shot-form";
+import { ShotLocationField, ShotLocationLine, shotLocationLine } from "@/components/media/shot-location";
 import { newRequestId } from "@/components/stories/request-id";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -40,7 +41,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { MEDIA_LIMITS, VIDEO_AUDIO_MODES, VIDEO_DURATIONS, type VideoAudioMode } from "@/lib/config/media";
-import type { ShotClip, ShotJob, ShotJobKind, ShotKeyframe, ShotMedia } from "@/lib/db/media";
+import type { ShotClip, ShotJob, ShotJobKind, ShotKeyframe, ShotLocationChoice, ShotMedia } from "@/lib/db/media";
 import type { AppI18n } from "@/lib/i18n/app";
 import { useAppI18n } from "@/lib/i18n/app-client";
 import { t } from "@/lib/i18n/format";
@@ -112,16 +113,21 @@ export type ShotCardProps = {
   storyHref: string;
   /** The shots next to this one in its scene (ids), where focus goes after it was removed. */
   neighbours: { next: string | null; previous: string | null };
+  /**
+   * The story's locations (R-15 phase 4): the card shows the shot's and its form can change it. Absent or null
+   * (none, or unreadable): no location field — a save then keeps the shot's location as it is.
+   */
+  locations?: readonly ShotLocationChoice[] | null;
 };
 
 const initialSave: UpdateShotState = { status: "idle" };
 
 function snapshotOf(entry: ShotMedia): ShotSnapshot {
   const { shot } = entry;
-  return { revision: shot.revision, prompt: shot.prompt, durationSeconds: shot.durationSeconds, audioMode: shot.audioMode };
+  return { revision: shot.revision, prompt: shot.prompt, durationSeconds: shot.durationSeconds, audioMode: shot.audioMode, locationId: shot.locationId };
 }
 
-export function ShotCard({ entry, title, sceneLabel, characters, balance, creditPath, videoProvider, storyHref, neighbours }: ShotCardProps) {
+export function ShotCard({ entry, title, sceneLabel, characters, balance, creditPath, videoProvider, storyHref, neighbours, locations }: ShotCardProps) {
   const i18n = useAppI18n();
   const m = i18n.m.media;
   const router = useRouter();
@@ -158,8 +164,8 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
       }
       focusAfter({ kind: "save", ok: state.status === "success" });
       if (state.status === "success" && state.saved) {
-        const { revision, prompt, durationSeconds, audioMode } = state.saved;
-        setForm((current) => afterShotSave(current, { revision, prompt, durationSeconds, audioMode }));
+        const { revision, prompt, durationSeconds, audioMode, locationId } = state.saved;
+        setForm((current) => afterShotSave(current, { revision, prompt, durationSeconds, audioMode, locationId }));
         toast.success(state.message ?? m.shotCard.saved);
       } else {
         toast.error(state.message ?? m.shotCard.saveConnectionError);
@@ -194,6 +200,7 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
   const approvedKeyframe = shot.keyframeAssetId && keyframeIds.has(shot.keyframeAssetId) ? shot.keyframeAssetId : null;
   const selectedTake = shot.selectedTakeAssetId && entry.takes.some((take) => take.id === shot.selectedTakeAssetId) ? shot.selectedTakeAssetId : null;
   const missingReferences = characters.filter((character) => character.approved === false).map((character) => character.name);
+  const locationLine = locations ? shotLocationLine(locations, base.locationId, i18n) : null;
   const clipPrice = clipCost(base.durationSeconds, base.audioMode);
 
   const keyframeGate = keyframeGenerateState(
@@ -310,6 +317,7 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
               })
             : m.shotCard.noCharacters}
         </p>
+        {locationLine ? <ShotLocationLine line={locationLine} /> : null}
       </div>
 
       <form action={saveAction} className="space-y-4" noValidate aria-busy={saving}>
@@ -343,6 +351,16 @@ export function ShotCard({ entry, title, sceneLabel, characters, balance, credit
             {t(m.shared.characterCount, { count: draft.prompt.length, max: MEDIA_LIMITS.promptMaxChars })}
           </p>
         </div>
+
+        {locations ? (
+          <ShotLocationField
+            id={`${idPrefix}-location`}
+            choices={locations}
+            value={draft.locationId}
+            onChange={(locationId) => setForm((current) => editShot(current, { locationId }))}
+            disabled={saving}
+          />
+        ) : null}
 
         <div className="flex flex-wrap gap-x-8 gap-y-4">
           <ChoiceGroup

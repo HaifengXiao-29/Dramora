@@ -678,6 +678,7 @@ function shotEntry(extra: Partial<ShotMediaEntry> = {}, shot: Partial<ShotMediaE
       audioMode: "native",
       keyframeAssetId: null,
       selectedTakeAssetId: null,
+      locationId: null,
       revision: 3,
       createdAt: "2026-10-11T10:00:00.000Z",
       updatedAt: "2026-10-11T10:00:00.000Z",
@@ -1401,7 +1402,7 @@ describe("video shot labels", () => {
 });
 
 describe("shot direction form state", () => {
-  const saved = (revision: number, prompt = `p${revision}`) => ({ revision, prompt, durationSeconds: 5, audioMode: "native" as const });
+  const saved = (revision: number, prompt = `p${revision}`) => ({ revision, prompt, durationSeconds: 5, audioMode: "native" as const, locationId: null });
 
   it("takes a newer saved direction while there are no unsaved edits", () => {
     const next = shotForm.receiveShot(shotForm.initialShotForm(saved(3)), saved(5));
@@ -1421,7 +1422,7 @@ describe("shot direction form state", () => {
   });
 
   it("takes the newer saved direction once edits made meanwhile are undone by hand (never stuck on the old revision)", () => {
-    const newer = { revision: 2, prompt: "p2", durationSeconds: 8, audioMode: "off" as const };
+    const newer = { revision: 2, prompt: "p2", durationSeconds: 8, audioMode: "off" as const, locationId: null };
     let state = shotForm.editShot(shotForm.initialShotForm(saved(1)), { prompt: "p1 edited" });
     state = shotForm.receiveShot(state, newer);
     expect(shotForm.shotChangedElsewhere(state, newer)).toBe(true);
@@ -1430,7 +1431,7 @@ describe("shot direction form state", () => {
 
     // The next refresh still shows revision 2: the form takes it (direction, length, sound, and the revision a start sends).
     const next = shotForm.receiveShot(state, newer);
-    expect(next).toEqual({ base: newer, draft: { prompt: "p2", durationSeconds: 8, audioMode: "off" }, seen: 2 });
+    expect(next).toEqual({ base: newer, draft: { prompt: "p2", durationSeconds: 8, audioMode: "off", locationId: null }, seen: 2 });
     expect(shotForm.shotChangedElsewhere(next, newer)).toBe(false);
     // And then nothing more to take: the same state (callers compare by identity).
     expect(shotForm.receiveShot(next, newer)).toBe(next);
@@ -1448,7 +1449,7 @@ describe("shot direction form state", () => {
   it("after its own save, starts from what was saved", () => {
     const editing = shotForm.editShot(shotForm.initialShotForm(saved(3)), { prompt: " tall " });
     const answered = shotForm.afterShotSave(editing, saved(4, "tall"));
-    expect(answered).toEqual({ base: saved(4, "tall"), draft: { prompt: "tall", durationSeconds: 5, audioMode: "native" }, seen: 4 });
+    expect(answered).toEqual({ base: saved(4, "tall"), draft: { prompt: "tall", durationSeconds: 5, audioMode: "native", locationId: null }, seen: 4 });
     expect(shotForm.isShotDirty(answered)).toBe(false);
   });
 });

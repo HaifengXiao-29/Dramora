@@ -1012,10 +1012,11 @@ export function createVisualBibleService(deps: VisualBibleServiceDeps) {
 
   /**
    * Whether a location may be merged away or removed. Its mappings follow a
-   * merge and go with a removal; its reference images (phase 3) don't: once
-   * a job of one exists (any status — its file, charge and refund keep
-   * pointing at it) the location stays (LOCATION_IN_USE), and only its text
-   * can change. The database's deferred key decides a race with a start.
+   * merge and go with a removal; its reference images (phase 3) and shots
+   * (phase 4) don't: once a job of one exists (any status — its file, charge
+   * and refund keep pointing at it) or a shot takes place there, the
+   * location stays (LOCATION_IN_USE), and only its text can change. The
+   * database's deferred keys decide a race with a start or a shot edit.
    */
   async function assertLocationRemovable(location: LocationRow): Promise<void> {
     if (await deps.locations.locationInUse(location.user_id, location.id)) throw new VisualBibleError("LOCATION_IN_USE");

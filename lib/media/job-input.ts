@@ -34,8 +34,8 @@ export const imageJobInputSchema = z.strictObject({
   prompt,
   promptVersion: z.string().min(1).max(40),
   size: z.enum(["1K", "2K"]),
-  /** Approved references of the characters in a keyframe (none for a character reference). */
-  references: z.array(fileRef).max(MEDIA_LIMITS.maxCharactersPerShot),
+  /** Approved references of a keyframe's characters, then of its location (none for a reference image). */
+  references: z.array(fileRef).max(MEDIA_LIMITS.maxReferenceImages),
 });
 
 export const videoJobInputSchema = z.strictObject({

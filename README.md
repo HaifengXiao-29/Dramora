@@ -301,6 +301,10 @@ The migrations create:
   that knew only characters and shots (the per-story limit, the job and
   asset guards, the tombstone, retention) re-created with locations.
   Additive. See **Media generation → Location reference images**.
+- `20261102023722_media_shot_locations.sql` — `media_shots.location_id` (a
+  location of the shot's story, deferred key) and the shots guard re-created
+  so a change of it moves the shot's revision. Additive. See **Media
+  generation → A shot's location**.
 
 The M9 migrations and the dialogue migration are additive: no table or column
 is dropped, renamed or rewritten. Migrations are forward-only: undo a change
@@ -324,8 +328,8 @@ see §2.2 and §2.6 of the
 
 **Option B — SQL editor.** Open **SQL Editor** in the Supabase dashboard and run
 **every** file in `supabase/migrations/`, one at a time, in filename (timestamp)
-order — currently 28 files, from `20261002213000_foundation.sql` to
-`20261102020757_media_location_references.sql`. (Use this only for a fresh project;
+order — currently 29 files, from `20261002213000_foundation.sql` to
+`20261102023722_media_shot_locations.sql`. (Use this only for a fresh project;
 prefer the CLI so migration history is tracked.)
 
 **Adding migrations later:**
@@ -1705,6 +1709,20 @@ merged away or removed (`LOCATION_IN_USE`). Reads: `listStoryLocationMedia`
 (`lib/db/media.ts`). Tests: `tests/media-service.test.ts` (location reference
 images), `tests/db-media.test.ts`, `tests/media-actions.test.ts`,
 `tests/media-prompt.test.ts`, `scripts/db/media-location-references-test.sql`.
+
+**A shot's location** (review item R-15, Phase 4; decision D-25). On the
+episode page, a shot takes place in one of the story's locations, or none:
+the add-shot form preselects the scene's mapped location, the shot card
+shows it (and whether its approved reference image guides the keyframe)
+and its direction form can change it — a new revision, like the prompt. A
+keyframe of a shot with a location adds its name, description and the notes
+for the scene's time of day to the prompt, and its approved reference image
+after the characters' (up to `MEDIA_LIMITS.maxReferenceImages`, 4; text only
+without one). Reads: `listShotLocations` (`lib/db/media.ts`). A location a
+shot uses can't be merged away or removed (`LOCATION_IN_USE`). Tests:
+`tests/media-service.test.ts` (a shot's location in its keyframes),
+`tests/media-shot-card.test.ts`, `tests/media-prompt.test.ts`,
+`scripts/db/media-location-references-test.sql`.
 
 **Project media overview** (P1.4; decision D-20 — as built in P1.4, the
 lead verifies it in the smoke test). The project page gets a **Media** tab:

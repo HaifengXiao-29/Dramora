@@ -93,6 +93,7 @@ function shotEntry(shot: Partial<ShotMediaEntry["shot"]> = {}): ShotMediaEntry {
       audioMode: "native",
       keyframeAssetId: null,
       selectedTakeAssetId: null,
+      locationId: null,
       revision: 1,
       createdAt: "2026-10-11T10:00:00.000Z",
       updatedAt: "2026-10-11T10:00:00.000Z",
@@ -109,9 +110,10 @@ function shotEntry(shot: Partial<ShotMediaEntry["shot"]> = {}): ShotMediaEntry {
   };
 }
 
-function render(shots: ShotMediaEntry[]): string {
+function render(shots: ShotMediaEntry[], extra: Partial<ShotsProps> = {}): string {
   return renderToStaticMarkup(
     createElement(VideoShots, {
+      ...extra,
       storyId: STORY,
       shown: { id: VERSION, versionNumber: 2, kind: "episode" },
       pin: { id: VERSION, versionNumber: 2 },
@@ -161,8 +163,8 @@ afterEach(() => {
 describe("the shot direction form across renders", () => {
   it("shows the newer saved direction once edits made meanwhile were undone — and starts from its revision", () => {
     // Revision 1 was shown, edited, revision 2 arrived (another tab: 8 s, silent), then the edit was undone by hand.
-    const rev1 = { revision: 1, prompt: "Wide shot of the archive.", durationSeconds: 5, audioMode: "native" as const };
-    const rev2 = { revision: 2, prompt: "Slow push-in on the ledger.", durationSeconds: 8, audioMode: "off" as const };
+    const rev1 = { revision: 1, prompt: "Wide shot of the archive.", durationSeconds: 5, audioMode: "native" as const, locationId: null };
+    const rev2 = { revision: 2, prompt: "Slow push-in on the ledger.", durationSeconds: 8, audioMode: "off" as const, locationId: null };
     let form = editShot(initialShotForm(rev1), { prompt: "Wide shot of the archive, at night." });
     form = receiveShot(form, rev2);
     hooks.staleForm = editShot(form, { prompt: rev1.prompt });
@@ -177,7 +179,7 @@ describe("the shot direction form across renders", () => {
   });
 
   it("keeps unsaved edits and their revision when a newer direction arrives, and says so", () => {
-    const rev1 = { revision: 1, prompt: "Wide shot of the archive.", durationSeconds: 5, audioMode: "native" as const };
+    const rev1 = { revision: 1, prompt: "Wide shot of the archive.", durationSeconds: 5, audioMode: "native" as const, locationId: null };
     hooks.staleForm = editShot(initialShotForm(rev1), { prompt: "Wide shot of the archive, at night." });
 
     const html = render([shotEntry({ revision: 2, prompt: "Slow push-in on the ledger.", durationSeconds: 8, audioMode: "off" })]);
@@ -244,5 +246,44 @@ describe("keyboard focus after Remove shot", () => {
     expect(doc.queried).toEqual([]);
     expect(doc.activeElement).toBeNull();
     expect(toast.error).toHaveBeenCalledWith("This shot can't be removed.");
+  });
+});
+
+describe("a shot's location (R-15 phase 4)", () => {
+  const HALL = "00000000-0000-4000-8000-0000000002a1";
+  const OFFICE = "00000000-0000-4000-8000-0000000002a2";
+  const locations = {
+    locations: [
+      { id: HALL, name: "Banquet hall", hasReference: true },
+      { id: OFFICE, name: "Harbor office", hasReference: false },
+    ],
+    // Scene 1 is mapped to the office on the story page.
+    sceneLocations: { 1: OFFICE },
+  };
+
+  it("shows the shot's location and offers it in the direction form, and preselects a new shot's from its scene", () => {
+    const html = render([shotEntry({ locationId: HALL })], { locations });
+    expect(html).toContain("Location: Banquet hall — its approved reference image guides the keyframe.");
+    // One select per form (the card's and the new shot's), each with "No location" and the story's locations.
+    expect(html.match(/name="locationId"/g)).toHaveLength(2);
+    expect(html).toContain('<option value="">No location</option>');
+    expect(html).toMatch(/<option value="00000000-0000-4000-8000-0000000002a1" selected="">Banquet hall<\/option>/);
+    // The add-shot form starts from scene 1's location.
+    expect(html).toMatch(/<option value="00000000-0000-4000-8000-0000000002a2" selected="">Harbor office<\/option>/);
+    expect(html).toContain("Chosen from the scene's location on the story page.");
+  });
+
+  it("says when the keyframe can use the description only", () => {
+    expect(render([shotEntry({ locationId: OFFICE })], { locations })).toContain(
+      "Location: Harbor office — no approved reference image yet — the keyframe uses its description.",
+    );
+  });
+
+  it("has no location field when the story has no locations or they couldn't be read (a save then keeps the shot's)", () => {
+    for (const extra of [{}, { locations: null }, { locations: { locations: [], sceneLocations: {} } }]) {
+      const html = render([shotEntry({ locationId: HALL })], extra);
+      expect(html).not.toContain('name="locationId"');
+      expect(html).not.toContain("Location:");
+    }
   });
 });

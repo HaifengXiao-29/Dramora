@@ -152,10 +152,13 @@ export const clearLocationReferenceSchema = z.object({
 
 /**
  * A shot's direction — what the user can edit later (a new shot revision):
- * the prompt, the clip length and whether it has sound. A clip's price
- * follows the length and the sound.
+ * the prompt, the clip length, whether it has sound and, since review item
+ * R-15 phase 4, its location (a location of the story, or none: an empty or
+ * missing field). A clip's price follows the length and the sound.
  */
 const shotDirection = {
+  // Optional, so callers that know nothing of locations keep working; the service reads a missing one as none.
+  locationId: z.preprocess((value) => (value === "" ? null : value), id("Location not found.").nullable().optional()),
   prompt: boundedText(MEDIA_LIMITS.promptMaxChars, "prompt", true),
   durationSeconds: wholeNumber("Choose a clip length.").pipe(
     z

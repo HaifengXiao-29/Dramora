@@ -67,7 +67,7 @@ export type UpdateShotState = FormState<UpdateShotField> & {
   /** Set on errors a fresh retry may get past. */
   retryable?: boolean;
   /** The direction as saved (success only): the form's new starting point. */
-  saved?: { shotId: string; revision: number; prompt: string; durationSeconds: number; audioMode: VideoAudioMode };
+  saved?: { shotId: string; revision: number; prompt: string; durationSeconds: number; audioMode: VideoAudioMode; locationId: string | null };
 };
 
 export type MediaActionResult = { status: "ok"; message: string } | { status: "error"; message: string; retryable: boolean };
@@ -237,6 +237,11 @@ export async function saveCharacterProfileAction(
       consistentTraits: saved.consistent_traits,
     },
   };
+}
+
+/** A form's location field (R-15 phase 4) as the schemas take it: absent when the form had none (then unchanged). */
+function locationField(formData: FormData): { locationId?: string } {
+  return formData.has("locationId") ? { locationId: getFormString(formData, "locationId") } : {};
 }
 
 /** What the page says about a start the server accepted (or had already accepted: a replay charges nothing). */
@@ -456,6 +461,7 @@ export async function createShotAction(_prev: CreateShotState, formData: FormDat
     prompt: getFormString(formData, "prompt"),
     durationSeconds: getFormString(formData, "durationSeconds"),
     audioMode: getFormString(formData, "audioMode"),
+    ...locationField(formData),
   };
   const characterIds = formData.getAll("characterIds").filter((value): value is string => typeof value === "string");
   const parsed = createShotSchema.safeParse({ ...values, characterIds });
@@ -478,7 +484,7 @@ export async function createShotAction(_prev: CreateShotState, formData: FormDat
 }
 
 /**
- * Saves a shot's direction (free): prompt, clip length and sound — only while
+ * Saves a shot's direction (free): prompt, clip length, sound and location — only while
  * the shot is still at the revision the page showed (else SHOT_CHANGED:
  * another tab edited it; reload first). Jobs already started keep their input.
  */
@@ -492,6 +498,7 @@ export async function updateShotAction(_prev: UpdateShotState, formData: FormDat
     prompt: getFormString(formData, "prompt"),
     durationSeconds: getFormString(formData, "durationSeconds"),
     audioMode: getFormString(formData, "audioMode"),
+    ...locationField(formData),
   };
   const parsed = updateShotSchema.safeParse(values);
   if (!parsed.success) return liftHidden(validationErrorState<UpdateShotField>(parsed.error, values), ["shotId", "shotRevision"]);
@@ -514,6 +521,7 @@ export async function updateShotAction(_prev: UpdateShotState, formData: FormDat
       prompt: shot.prompt,
       durationSeconds: shot.duration_seconds,
       audioMode: shot.audio_mode,
+      locationId: shot.location_id,
     },
   };
 }

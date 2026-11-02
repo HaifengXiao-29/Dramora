@@ -8,6 +8,7 @@ import {
   buildClipPrompt,
   buildKeyframePrompt,
   buildLocationReferencePrompt,
+  type KeyframeLocation,
 } from "@/lib/ai/prompts/media";
 import { parseStoryContent } from "@/lib/ai/schemas/story";
 import { mediaJobCost } from "@/lib/config/credits";
@@ -112,6 +113,12 @@ import type { Json } from "@/types/database";
  * location's reference (free; the revision doesn't change). The location's
  * text and scenes belong to the visual bible (lib/visual-bible/*): media
  * reads them and writes only the approval.
+ *
+ * A shot may take place in one of its story's locations (phase 4; part of
+ * its direction, so changing it moves the revision): its keyframes then
+ * include the location's description and the notes for the scene's time of
+ * day, and its approved reference image after the characters' (keyframes
+ * work without one: text only).
  *
  * Video (decision record D-1, P1.3): clips with any video provider but the
  * local simulator are open only to video testers (media_access.video_tester)
@@ -341,6 +348,25 @@ const nameKey = (name: string) => name.trim().toLowerCase();
 function hasScene(content: unknown, sceneNumber: number): boolean {
   const scenes = (content as { scenes?: unknown } | null)?.scenes;
   return Array.isArray(scenes) && scenes.some((scene) => (scene as { number?: unknown } | null)?.number === sceneNumber);
+}
+
+const TIMES_OF_DAY: ReadonlySet<string> = new Set(["day", "night", "dawn", "dusk", "continuous"]);
+
+/** The scene's time of day as the stored script has it, or null (the keyframe then names none). */
+function sceneTimeOfDay(content: unknown, sceneNumber: number): string | null {
+  const scenes = (content as { scenes?: unknown } | null)?.scenes;
+  if (!Array.isArray(scenes)) return null;
+  const scene = scenes.find((candidate) => (candidate as { number?: unknown } | null)?.number === sceneNumber) as
+    | { timeOfDay?: unknown }
+    | undefined;
+  return typeof scene?.timeOfDay === "string" && TIMES_OF_DAY.has(scene.timeOfDay) ? scene.timeOfDay : null;
+}
+
+/** The location's notes for a time of day: its day notes by day (dawn and dusk too), its night notes at night. */
+function notesFor(location: Pick<MediaLocationRow, "day_notes" | "night_notes">, timeOfDay: string | null): string {
+  if (timeOfDay === "night") return location.night_notes;
+  if (timeOfDay === "day" || timeOfDay === "dawn" || timeOfDay === "dusk") return location.day_notes;
+  return "";
 }
 
 type JobPlan = {
@@ -760,6 +786,7 @@ export function createMediaService(deps: MediaServiceDeps) {
     ) {
       throw new MediaError("CHARACTER_NOT_FOUND");
     }
+    await requireStoryLocation(user, shot.locationId ?? null, version.storyId);
 
     const shots = await repo.listShots(user, version.id);
     if (shots.length >= MEDIA_LIMITS.shotsPerVersion) throw new MediaError("SHOT_LIMIT");
@@ -778,6 +805,7 @@ export function createMediaService(deps: MediaServiceDeps) {
         prompt: shot.prompt,
         durationSeconds: shot.durationSeconds,
         audioMode: shot.audioMode,
+        locationId: shot.locationId ?? null,
       });
     } catch (error) {
       if (isMediaRuleError(error) && SHOT_RULE_ERRORS[error.hint]) throw new MediaError(SHOT_RULE_ERRORS[error.hint], { cause: error });
@@ -797,8 +825,15 @@ export function createMediaService(deps: MediaServiceDeps) {
     return created;
   }
 
+  /** A shot's location must be one of its story's (else LOCATION_NOT_FOUND); null is none. */
+  async function requireStoryLocation(user: string, locationId: string | null, storyId: string): Promise<void> {
+    if (locationId === null) return;
+    const location = await repo.findLocation(user, locationId);
+    if (!location || location.story_id !== storyId) throw new MediaError("LOCATION_NOT_FOUND");
+  }
+
   /**
-   * Edits a shot's direction (prompt, clip length, sound) from the page: a
+   * Edits a shot's direction (prompt, clip length, sound, location) from the page: a
    * compare-and-swap on the revision the page showed (`shotRevision`) — a
    * stale page is refused (SHOT_CHANGED) instead of overwriting another
    * tab's edit, and the database moves the revision on. Jobs already started
@@ -810,18 +845,22 @@ export function createMediaService(deps: MediaServiceDeps) {
     await requireMedia(user, "image");
     const parsed = updateShotSchema.safeParse(input);
     if (!parsed.success) throw new MediaError("SAVE_FAILED");
-    const { shotId, shotRevision, ...direction } = parsed.data;
+    const { shotId, shotRevision, locationId, ...rest } = parsed.data;
 
     const shot = await repo.findShot(user, shotId);
     if (!shot) throw new MediaError("SHOT_NOT_FOUND");
     if (shot.revision !== shotRevision) throw new MediaError("SHOT_CHANGED");
+    // A form without the location field (the page couldn't read the locations) keeps the shot's: never cleared by omission.
+    const direction = { ...rest, locationId: locationId === undefined ? shot.location_id : locationId };
     if (
       shot.prompt === direction.prompt &&
       shot.duration_seconds === direction.durationSeconds &&
-      shot.audio_mode === direction.audioMode
+      shot.audio_mode === direction.audioMode &&
+      shot.location_id === direction.locationId
     ) {
       return shot;
     }
+    if (direction.locationId !== shot.location_id) await requireStoryLocation(user, direction.locationId, shot.story_id);
 
     let saved: MediaShotRow | null;
     try {
@@ -1014,10 +1053,23 @@ export function createMediaService(deps: MediaServiceDeps) {
       references.push(file);
       names.push(character.display_name);
     }
+    // The shot's location (phase 4): its text, the notes for the scene's time of day, and its approved image (optional).
+    let location: KeyframeLocation | null = null;
+    if (shot.location_id) {
+      const row = await repo.findLocation(userId, shot.location_id);
+      if (!row || row.story_id !== shot.story_id) throw new MediaError("LOCATION_NOT_FOUND");
+      const version = await repo.findEpisodeVersion(userId, shot.episode_version_id);
+      const timeOfDay = version ? sceneTimeOfDay(version.content, shot.scene_number) : null;
+      const plate = row.approved_asset_id
+        ? inputFile(await repo.findAsset(userId, row.approved_asset_id), (asset) => asset.kind === "location_reference" && asset.location_id === row.id)
+        : null;
+      if (plate) references.push(plate);
+      location = { name: row.name, description: row.description, timeOfDay, notes: notesFor(row, timeOfDay), withReference: plate !== null };
+    }
     const input: ImageJobInput = {
       v: MEDIA_JOB_INPUT_VERSION,
       storyId: shot.story_id,
-      prompt: buildKeyframePrompt({ shot: shot.prompt, characterNames: names }),
+      prompt: buildKeyframePrompt({ shot: shot.prompt, characterNames: names, location }),
       promptVersion: MEDIA_PROMPT_VERSION,
       size: MEDIA_IMAGE_SIZE,
       references,

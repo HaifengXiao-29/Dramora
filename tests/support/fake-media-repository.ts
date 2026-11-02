@@ -240,9 +240,10 @@ export class FakeMediaRepository implements MediaRepository {
     return clone(row);
   }
 
-  /** Removes a location as the visual bible would; refused while it has jobs (media_jobs_location_owner_fk). */
+  /** Removes a location as the visual bible would; refused while it has jobs or a shot uses it (the deferred keys). */
   removeLocation(locationId: string): void {
     if ([...this.jobs.values()].some((job) => job.location_id === locationId)) throw new Error("media_jobs_location_owner_fk");
+    if ([...this.shots.values()].some((shot) => shot.location_id === locationId)) throw new Error("media_shots_location_fk");
     this.locations.delete(locationId);
     for (const asset of [...this.assets.values()]) {
       if (asset.location_id !== locationId) continue;
@@ -260,6 +261,7 @@ export class FakeMediaRepository implements MediaRepository {
     durationSeconds?: 5 | 8;
     audioMode?: "native" | "off";
     characterIds?: string[];
+    locationId?: string | null;
   }): MediaShotRow {
     const version = shot.version ?? this.seedVersion({ userId: shot.userId, storyId: shot.storyId });
     const at = this.iso();
@@ -278,6 +280,7 @@ export class FakeMediaRepository implements MediaRepository {
       resolution: "720p",
       keyframe_asset_id: null,
       selected_take_asset_id: null,
+      location_id: shot.locationId ?? null,
       revision: 1,
       created_at: at,
       updated_at: at,
@@ -383,15 +386,23 @@ export class FakeMediaRepository implements MediaRepository {
       prompt: direction.prompt ?? shot.prompt,
       duration_seconds: direction.durationSeconds ?? shot.duration_seconds,
       audio_mode: direction.audioMode ?? shot.audio_mode,
+      location_id: direction.locationId === undefined ? shot.location_id : direction.locationId,
     });
     return clone(shot);
   }
 
   /** media_shots_guard on an update: the revision is the database's (bumped once when the direction changes). */
-  private applyShot(shot: MediaShotRow, patch: Partial<Pick<MediaShotRow, "prompt" | "duration_seconds" | "audio_mode">>): void {
+  private applyShot(shot: MediaShotRow, patch: Partial<Pick<MediaShotRow, "prompt" | "duration_seconds" | "audio_mode" | "location_id">>): void {
     const next = { ...shot, ...patch };
     const changed =
-      next.prompt !== shot.prompt || next.duration_seconds !== shot.duration_seconds || next.audio_mode !== shot.audio_mode;
+      next.prompt !== shot.prompt ||
+      next.duration_seconds !== shot.duration_seconds ||
+      next.audio_mode !== shot.audio_mode ||
+      next.location_id !== shot.location_id;
+    // media_shots_location_fk: a location of the shot's story.
+    if (next.location_id !== null && this.locations.get(next.location_id)?.story_id !== shot.story_id) {
+      throw dbError("updateShot", "23503", "media_shots_location_fk");
+    }
     // CHECK constraints the edit must pass (media_shots).
     if (next.prompt.length < 1 || next.prompt.length > 2000 || next.prompt.trim() === "") throw dbError("updateShot", "23514", "prompt");
     if (next.duration_seconds !== 5 && next.duration_seconds !== 8) throw dbError("updateShot", "23514", "duration_seconds");
@@ -663,6 +674,10 @@ export class FakeMediaRepository implements MediaRepository {
       if ([...this.shots.values()].filter((s) => s.episode_version_id === shot.episodeVersionId).length >= 60) {
         throw new MediaRuleError("insertShot", "media_shot_limit");
       }
+      const locationId = shot.locationId ?? null;
+      if (locationId !== null && this.locations.get(locationId)?.story_id !== shot.storyId) {
+        throw dbError("insertShot", "23503", "media_shots_location_fk");
+      }
       const row = this.seedShot({
         userId: shot.userId,
         storyId: shot.storyId,
@@ -671,6 +686,7 @@ export class FakeMediaRepository implements MediaRepository {
         prompt: shot.prompt,
         durationSeconds: shot.durationSeconds as 5 | 8,
         audioMode: shot.audioMode,
+        locationId,
       });
       (this.shots.get(row.id) as MediaShotRow).position = shot.position;
       return clone(this.shots.get(row.id) as MediaShotRow);
@@ -726,7 +742,12 @@ export class FakeMediaRepository implements MediaRepository {
     return this.run("updateShot", [userId, shotId, expectedRevision, direction], () => {
       const shot = this.shots.get(shotId);
       if (!shot || shot.user_id !== userId || shot.revision !== expectedRevision) return null;
-      this.applyShot(shot, { prompt: direction.prompt, duration_seconds: direction.durationSeconds, audio_mode: direction.audioMode });
+      this.applyShot(shot, {
+        prompt: direction.prompt,
+        duration_seconds: direction.durationSeconds,
+        audio_mode: direction.audioMode,
+        ...(direction.locationId === undefined ? {} : { location_id: direction.locationId }),
+      });
       return clone(shot);
     });
   }

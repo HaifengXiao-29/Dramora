@@ -283,7 +283,8 @@ describe("requests refused before any call (nothing spent)", () => {
     ["a lower-case size", { size: "1k" as "1K" }],
     ["an empty prompt", { prompt: "" }],
     ["a blank prompt", { prompt: "  \n\t " }],
-    ["four references", { referenceImages: Array.from({ length: 4 }, () => ({ bytes: pngBytes(), mime: "image/png" })) }],
+    // Up to 4 (three characters and a location, R-15 phase 4): a fifth is refused.
+    ["five references", { referenceImages: Array.from({ length: 5 }, () => ({ bytes: pngBytes(), mime: "image/png" })) }],
     ["a WebP reference", { referenceImages: [{ bytes: pngBytes(), mime: "image/webp" }] }],
     ["an SVG reference", { referenceImages: [{ bytes: pngBytes(), mime: "image/svg+xml" }] }],
     ["an empty reference", { referenceImages: [{ bytes: new Uint8Array(0), mime: "image/png" }] }],
@@ -490,9 +491,11 @@ describe("estimateUsdMicros (spec §5)", () => {
   it("refuses inputs it can't price", () => {
     const image = provider(fakeFetch(() => json(200, completed())).fetch);
     expect(() => image.estimateUsdMicros({ size: "4K" as "1K", referenceImageCount: 0 })).toThrow(RangeError);
-    for (const referenceImageCount of [-1, 4, 1.5, Number.NaN]) {
+    for (const referenceImageCount of [-1, 5, 1.5, Number.NaN]) {
       expect(() => image.estimateUsdMicros({ size: "1K", referenceImageCount })).toThrow(RangeError);
     }
+    // Four (three characters and a location) is priced, one input image's tokens more than three.
+    expect(image.estimateUsdMicros({ size: "1K", referenceImageCount: 4 })).toBeGreaterThan(image.estimateUsdMicros({ size: "1K", referenceImageCount: 3 }));
   });
 });
 

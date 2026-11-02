@@ -552,6 +552,7 @@ function shotEntry(id: string, scene: number, extra: Partial<ProjectMediaShot> =
       audioMode: "native",
       keyframeAssetId: null,
       selectedTakeAssetId: null,
+      locationId: null,
       revision: 1,
       createdAt: "2026-10-11T10:00:00.000Z",
       updatedAt: "2026-10-11T10:00:00.000Z",

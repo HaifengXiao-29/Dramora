@@ -12,7 +12,8 @@ import type { VideoAudioMode } from "@/lib/config/media";
  * them), so an older one is a page that hasn't caught up yet: ignored.
  */
 
-export type ShotDirection = { prompt: string; durationSeconds: number; audioMode: VideoAudioMode };
+/** `locationId`: the shot's location (R-15 phase 4), or null; part of the direction (it moves the revision). */
+export type ShotDirection = { prompt: string; durationSeconds: number; audioMode: VideoAudioMode; locationId: string | null };
 /** A saved direction as the page showed it. */
 export type ShotSnapshot = ShotDirection & { revision: number };
 
@@ -23,10 +24,15 @@ export type ShotFormState = {
   seen: number;
 };
 
-const directionOf = ({ prompt, durationSeconds, audioMode }: ShotDirection): ShotDirection => ({ prompt, durationSeconds, audioMode });
+const directionOf = ({ prompt, durationSeconds, audioMode, locationId }: ShotDirection): ShotDirection => ({
+  prompt,
+  durationSeconds,
+  audioMode,
+  locationId,
+});
 
 const sameDirection = (a: ShotDirection, b: ShotDirection) =>
-  a.prompt === b.prompt && a.durationSeconds === b.durationSeconds && a.audioMode === b.audioMode;
+  a.prompt === b.prompt && a.durationSeconds === b.durationSeconds && a.audioMode === b.audioMode && a.locationId === b.locationId;
 
 export function initialShotForm(saved: ShotSnapshot): ShotFormState {
   return { base: { ...saved }, draft: directionOf(saved), seen: saved.revision };

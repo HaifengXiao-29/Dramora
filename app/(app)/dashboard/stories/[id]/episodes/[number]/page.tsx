@@ -32,7 +32,14 @@ import {
   type EpisodeSummary,
   type EpisodeVersionSummary,
 } from "@/lib/db/episodes";
-import { listStoryCharacterMedia, listVersionShots, type CharacterMedia, type ShotMedia } from "@/lib/db/media";
+import {
+  listShotLocations,
+  listStoryCharacterMedia,
+  listVersionShots,
+  type CharacterMedia,
+  type ShotLocations,
+  type ShotMedia,
+} from "@/lib/db/media";
 import { readStory, readStoryVersion } from "@/lib/db/stories";
 import { EPISODE_ERROR_MESSAGES } from "@/lib/episodes/errors";
 import { nearMissNames } from "@/lib/episodes/continuity";
@@ -105,6 +112,16 @@ async function loadMediaAvailability(userId: string): Promise<MediaAvailability>
 }
 
 /** The pinned version's shots with their keyframes, clips and jobs (through RLS), or null when unreadable. */
+/** The story's locations and the version's scene mappings for its shots (R-15 phase 4), or null when unreadable. */
+async function loadShotLocations(storyId: string, versionId: string): Promise<ShotLocations | null> {
+  try {
+    return await listShotLocations(storyId, versionId);
+  } catch (error) {
+    logger.warn("media.detail_shot_locations_failed", { error });
+    return null;
+  }
+}
+
 async function loadShots(versionId: string): Promise<ShotMedia[] | null> {
   try {
     return await listVersionShots(versionId);
@@ -291,14 +308,15 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
   const showShots = video !== null && shown !== null && episode !== null && scriptText !== null;
   // A name one character away from one the story established: a hint only, never a refusal.
   const nameMismatches = bible && scriptText !== null ? nearMissNames(bible, outline, scriptText) : [];
-  const [shotList, characterMedia, pinScript] =
+  const [shotList, characterMedia, pinScript, shotLocations] =
     showShots && pin && episode && shown
       ? await Promise.all([
           loadShots(pin.id),
           loadCharacterMedia(story.id),
           pin.id === shown.id ? shown.script : loadVersionScript(episode.id, pin.id),
+          loadShotLocations(story.id, pin.id),
         ])
-      : [null, null, null];
+      : [null, null, null, null];
 
   const previousNumber = outlineNumbers.includes(episodeNumber - 1) ? episodeNumber - 1 : null;
   const nextNumber = outlineNumbers.includes(episodeNumber + 1) ? episodeNumber + 1 : null;
@@ -509,6 +527,7 @@ export default async function EpisodePage(props: PageProps<"/dashboard/stories/[
                 balance={balance}
                 creditPath={creditPath}
                 i18n={i18n}
+                locations={shotLocations}
               />
             ) : null}
 

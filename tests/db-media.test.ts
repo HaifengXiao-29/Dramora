@@ -35,6 +35,7 @@ import {
   hasActiveMediaJob,
   listProjectMedia,
   listStoryCharacterMedia,
+  listShotLocations,
   listStoryLocationMedia,
   listVersionShots,
 } from "@/lib/db/media";
@@ -84,6 +85,7 @@ const HIDDEN: Record<string, string[]> = {
   media_shots: [],
   media_shot_characters: [],
   media_locations: [],
+  media_location_scenes: [],
 };
 
 /**
@@ -96,6 +98,8 @@ const GRANTING_MIGRATIONS = [
   // The locations (R-15 phase 2) and their reference images' columns (phase 3).
   "supabase/migrations/20261018220708_media_locations.sql",
   "supabase/migrations/20261102020757_media_location_references.sql",
+  // A shot's location (phase 4).
+  "supabase/migrations/20261102023722_media_shot_locations.sql",
   "supabase/migrations/20261006120000_stories.sql",
   "supabase/migrations/20261007120000_episodes.sql",
 ];
@@ -319,6 +323,35 @@ describe("listStoryLocationMedia (R-15 phase 3)", () => {
     const office = media.get(OFFICE)!;
     expect(office).toMatchObject({ approvedAssetId: null, references: [], generationsUsed: 0 });
     expect(office.latestJob?.status).toBe("failed");
+  });
+});
+
+describe("listShotLocations (R-15 phase 4)", () => {
+  const HALL = "00000000-0000-4000-8000-0000000002b1";
+  it("reads the story's locations and the version's scene mappings, granted columns only, scoped to the user", async () => {
+    expect(await listShotLocations("nope", VERSION)).toEqual({ locations: [], sceneLocations: {} });
+    expect(mocks.requireUser).not.toHaveBeenCalled();
+    const queries = signIn({
+      media_locations: [
+        { id: HALL, user_id: USER, story_id: STORY, name: "Hall", approved_asset_id: "00000000-0000-4000-8000-a00000000001", created_at: at(0) },
+        { id: "00000000-0000-4000-8000-0000000002b2", user_id: OTHER_USER, story_id: STORY, name: "Theirs", approved_asset_id: null, created_at: at(0) },
+      ],
+      media_location_scenes: [
+        { user_id: USER, story_id: STORY, episode_version_id: VERSION, scene_number: 1, location_id: HALL },
+        { user_id: USER, story_id: STORY, episode_version_id: VERSION, scene_number: 2, location_id: null },
+        { user_id: USER, story_id: STORY, episode_version_id: OTHER_VERSION, scene_number: 3, location_id: HALL },
+      ],
+    });
+    expect(await listShotLocations(STORY, VERSION)).toEqual({
+      locations: [{ id: HALL, name: "Hall", hasReference: true }],
+      sceneLocations: { 1: HALL, 2: null },
+    });
+    expectGrantedOnly(queries);
+    for (const query of queries) {
+      expect(query.eq, query.table).toContainEqual(["user_id", USER]);
+      expect(query.limit, query.table).not.toBeNull();
+      expect(query.signal, query.table).toBe(true);
+    }
   });
 });
 

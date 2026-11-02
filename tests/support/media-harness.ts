@@ -209,16 +209,25 @@ export function createMediaHarness(
 
   /** A shot of the user's story, with an approved keyframe when `keyframe`. */
   async function seedShot(
-    options: { userId?: string; characters?: MediaCharacterRow[]; keyframe?: boolean; durationSeconds?: 5 | 8; audioMode?: "native" | "off" } = {},
+    options: {
+      userId?: string;
+      characters?: MediaCharacterRow[];
+      keyframe?: boolean;
+      durationSeconds?: 5 | 8;
+      audioMode?: "native" | "off";
+      /** The shot's location (R-15 phase 4): the shot goes in its story. */
+      location?: MediaLocationRow;
+    } = {},
   ): Promise<MediaShotRow> {
     const userId = options.userId ?? USER;
-    const storyId = options.characters?.[0]?.story_id ?? seedStory(userId).id;
+    const storyId = options.location?.story_id ?? options.characters?.[0]?.story_id ?? seedStory(userId).id;
     const shot = repo.seedShot({
       userId,
       storyId,
       durationSeconds: options.durationSeconds,
       audioMode: options.audioMode,
       characterIds: options.characters?.map((character) => character.id),
+      locationId: options.location?.id ?? null,
     });
     if (options.keyframe) {
       const asset = repo.seedAsset({ userId, storyId, kind: "keyframe", shotId: shot.id });

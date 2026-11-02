@@ -21,7 +21,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import type { EpisodeScript } from "@/lib/ai/schemas/episode";
 import type { CreditTopUpPath } from "@/lib/billing/credit-path";
 import { MEDIA_LIMITS } from "@/lib/config/media";
-import type { CharacterMedia, ShotMedia } from "@/lib/db/media";
+import type { CharacterMedia, ShotLocations, ShotMedia } from "@/lib/db/media";
 import { EN_APP, type AppI18n } from "@/lib/i18n/app";
 import { t } from "@/lib/i18n/format";
 
@@ -61,6 +61,11 @@ export type VideoShotsProps = {
   creditPath: CreditTopUpPath;
   /** The app's strings in the page's language (lib/i18n/app.ts); English by default. */
   i18n?: AppI18n;
+  /**
+   * The story's locations and the pinned version's scene mappings (R-15 phase 4), or null when they couldn't be
+   * read. Shots get a location field only when the story has locations.
+   */
+  locations?: ShotLocations | null;
 };
 
 function simulated(imageProvider: VideoShotsProps["imageProvider"], videoProvider: VideoProviderKind): SimulatedMedia | null {
@@ -82,6 +87,7 @@ export function VideoShots({
   balance,
   creditPath,
   i18n = EN_APP,
+  locations,
 }: VideoShotsProps) {
   const m = i18n.m.media;
   const banner = simulated(imageProvider, videoProvider);
@@ -113,6 +119,8 @@ export function VideoShots({
       };
     });
   const remaining = Math.max(0, MEDIA_LIMITS.shotsPerVersion - list.length);
+  // Locations only when the story has some (a select of "No location" alone would be noise).
+  const shotLocations = locations && locations.locations.length > 0 ? locations : undefined;
   const fromEdit = pin !== null && pin.id !== shown.id;
 
   return (
@@ -190,6 +198,7 @@ export function VideoShots({
                                   next: group.shots[index + 1]?.shot.id ?? null,
                                   previous: group.shots[index - 1]?.shot.id ?? null,
                                 }}
+                                locations={shotLocations?.locations}
                               />
                             ))}
                           </ul>
@@ -209,7 +218,7 @@ export function VideoShots({
                   ) : (
                     // Keyed by the version: another version (a ?version= link, a new current one) starts a fresh draft
                     // from its own scenes instead of keeping the previous version's scene and prompt.
-                    <AddShotForm key={pin.id} episodeVersionId={pin.id} scenes={scenes} remaining={remaining} />
+                    <AddShotForm key={pin.id} episodeVersionId={pin.id} scenes={scenes} remaining={remaining} locations={shotLocations} />
                   )}
                 </>
               )}

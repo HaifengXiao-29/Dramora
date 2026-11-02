@@ -13,9 +13,9 @@ import { neutralizeTags, singleLine } from "@/lib/ai/prompts/fence";
  * identical likeness.
  */
 
-export const MEDIA_PROMPT_VERSION = "media-2026-11-02-location-refs";
+export const MEDIA_PROMPT_VERSION = "media-2026-11-02-keyframe-locations";
 
-const TAGS = ["character", "appearance", "wardrobe", "traits", "shot", "cast", "location", "description", "day"] as const;
+const TAGS = ["character", "appearance", "wardrobe", "traits", "shot", "cast", "location", "description", "day", "notes", "time"] as const;
 
 const fence = (text: string) => neutralizeTags(text.trim(), TAGS);
 const line = (text: string) => singleLine(text, TAGS);
@@ -95,24 +95,58 @@ export function buildLocationReferencePrompt(input: LocationReferencePromptInput
     .join("\n\n");
 }
 
+/** The shot's location (review item R-15, phase 4): the place a keyframe shows. */
+export type KeyframeLocation = {
+  name: string;
+  description: string;
+  /** The scene's time of day as the script has it (day, night, dawn, dusk, continuous), or null. */
+  timeOfDay: string | null;
+  /** The location's notes for that time of day (day notes for day, dawn and dusk; night notes at night), or "". */
+  notes: string;
+  /** Its approved reference image is the last reference image. */
+  withReference: boolean;
+};
+
 export type KeyframePromptInput = {
   /** The shot's prompt (what happens, framing, mood). */
   shot: string;
   /** The characters in the shot, in the order of the reference images. */
   characterNames: string[];
+  /** Where the shot takes place, or null / absent for none. */
+  location?: KeyframeLocation | null;
 };
 
-/** The first frame of a shot (vertical 9:16), keeping the characters like their reference images. */
+/**
+ * The first frame of a shot (vertical 9:16), keeping the characters like
+ * their reference images and the place like its location (its description,
+ * and its reference image after the characters' when one is approved).
+ */
 export function buildKeyframePrompt(input: KeyframePromptInput): string {
   const cast = input.characterNames.map((name, index) => `${index + 1}. ${line(name)}`).join("\n");
+  const location = input.location ?? null;
+  const castSentence =
+    input.characterNames.length === 0
+      ? "No character references are given: show no recognizable real person."
+      : location?.withReference
+        ? `The first ${input.characterNames.length} reference images show the characters in <cast>, in that order: keep each one's face, hair, build and wardrobe like their reference image.`
+        : "The reference images show the characters in <cast>, in that order: keep each one's face, hair, build and wardrobe like their reference image.";
+  const lit = location?.timeOfDay ? "lit for the time of day in <time>" : "lit as the shot describes";
+  const locationSentence = !location
+    ? null
+    : location.withReference
+      ? `The last reference image shows the place in <location>, empty: set the shot there and keep its architecture, layout, materials and palette, ${lit}.`
+      : `The shot takes place in <location>, described below: show that place, ${lit}.`;
   return [
     "Create the opening frame of one shot of a vertical (9:16) live-action short drama, as a single cinematic still. Photorealistic, natural lighting.",
-    input.characterNames.length > 0
-      ? "The reference images show the characters in <cast>, in that order: keep each one's face, hair, build and wardrobe like their reference image."
-      : "No character references are given: show no recognizable real person.",
+    castSentence,
+    locationSentence,
     DATA_RULE,
     SAFETY_RULE,
     input.characterNames.length > 0 ? `<cast>\n${cast}\n</cast>` : null,
+    location ? `<location>${line(location.name)}</location>` : null,
+    location ? block("description", location.description) : null,
+    location?.timeOfDay ? `<time>${line(location.timeOfDay)}</time>` : null,
+    location ? block("notes", location.notes) : null,
     block("shot", input.shot),
   ]
     .filter((part): part is string => part !== null)

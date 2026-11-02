@@ -400,13 +400,13 @@ isOneToOne: false
                   ]
                 },"media_shots": {
                   Row: {
-                    "aspect": string,"audio_mode": string,"created_at": string,"duration_seconds": number,"episode_id": string,"episode_version_id": string,"id": string,"keyframe_asset_id": string | null,"position": number,"prompt": string,"resolution": string,"revision": number,"scene_number": number,"selected_take_asset_id": string | null,"story_id": string,"updated_at": string,"user_id": string
+                    "aspect": string,"audio_mode": string,"created_at": string,"duration_seconds": number,"episode_id": string,"episode_version_id": string,"id": string,"keyframe_asset_id": string | null,"location_id": string | null,"position": number,"prompt": string,"resolution": string,"revision": number,"scene_number": number,"selected_take_asset_id": string | null,"story_id": string,"updated_at": string,"user_id": string
                   }
                   Insert: {
-                    "aspect"?: string,"audio_mode": string,"created_at"?: string,"duration_seconds": number,"episode_id": string,"episode_version_id": string,"id"?: string,"keyframe_asset_id"?: string | null,"position"?: number,"prompt": string,"resolution"?: string,"revision"?: number,"scene_number": number,"selected_take_asset_id"?: string | null,"story_id": string,"updated_at"?: string,"user_id": string
+                    "aspect"?: string,"audio_mode": string,"created_at"?: string,"duration_seconds": number,"episode_id": string,"episode_version_id": string,"id"?: string,"keyframe_asset_id"?: string | null,"location_id"?: string | null,"position"?: number,"prompt": string,"resolution"?: string,"revision"?: number,"scene_number": number,"selected_take_asset_id"?: string | null,"story_id": string,"updated_at"?: string,"user_id": string
                   }
                   Update: {
-                    "aspect"?: string,"audio_mode"?: string,"created_at"?: string,"duration_seconds"?: number,"episode_id"?: string,"episode_version_id"?: string,"id"?: string,"keyframe_asset_id"?: string | null,"position"?: number,"prompt"?: string,"resolution"?: string,"revision"?: number,"scene_number"?: number,"selected_take_asset_id"?: string | null,"story_id"?: string,"updated_at"?: string,"user_id"?: string
+                    "aspect"?: string,"audio_mode"?: string,"created_at"?: string,"duration_seconds"?: number,"episode_id"?: string,"episode_version_id"?: string,"id"?: string,"keyframe_asset_id"?: string | null,"location_id"?: string | null,"position"?: number,"prompt"?: string,"resolution"?: string,"revision"?: number,"scene_number"?: number,"selected_take_asset_id"?: string | null,"story_id"?: string,"updated_at"?: string,"user_id"?: string
                   }
                   Relationships: [
                     {
@@ -421,6 +421,12 @@ isOneToOne: false
 isOneToOne: false
       referencedRelation: "media_assets"
       referencedColumns: ["id"]
+    },{
+      foreignKeyName: "media_shots_location_fk"
+      columns: ["location_id","story_id"]
+isOneToOne: false
+      referencedRelation: "media_locations"
+      referencedColumns: ["id","story_id"]
     },{
       foreignKeyName: "media_shots_selected_take_asset_fk"
       columns: ["selected_take_asset_id"]

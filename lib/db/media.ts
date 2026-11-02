@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 
 import { requireUser } from "@/lib/auth/session";
+import { EPISODE_LIMITS } from "@/lib/config/episodes";
 import { MEDIA_LIMITS, type VideoAudioMode } from "@/lib/config/media";
 import { VISUAL_BIBLE_LOCATION_LIMITS } from "@/lib/config/visual-bible";
 import { AppError } from "@/lib/errors";
@@ -517,7 +518,9 @@ export type VersionShot = {
   audioMode: VideoAudioMode;
   keyframeAssetId: string | null;
   selectedTakeAssetId: string | null;
-  /** Bumped by every edit of the direction; the page sends it back with an edit or a start (SHOT_CHANGED). */
+  /** The location the shot takes place in (R-15 phase 4), or null. */
+  locationId: string | null;
+  /** Bumped by every edit of the direction (its location too); the page sends it back with an edit or a start (SHOT_CHANGED). */
   revision: number;
   createdAt: string;
   updatedAt: string;
@@ -594,7 +597,7 @@ export type ShotMedia = {
 
 // Granted to authenticated (supabase/migrations/*_media.sql, *_media_video.sql for revision). Never select "*".
 const SHOT_COLUMNS =
-  "id, story_id, episode_id, episode_version_id, scene_number, position, prompt, duration_seconds, audio_mode, keyframe_asset_id, selected_take_asset_id, revision, created_at, updated_at" as const;
+  "id, story_id, episode_id, episode_version_id, scene_number, position, prompt, duration_seconds, audio_mode, keyframe_asset_id, selected_take_asset_id, location_id, revision, created_at, updated_at" as const;
 const SHOT_CHARACTER_COLUMNS = "shot_id, character_id" as const;
 const SHOT_ASSET_COLUMNS =
   "id, shot_id, job_id, kind, mime, byte_size, width, height, duration_ms, has_audio, created_at" as const;
@@ -622,6 +625,7 @@ type ShotRow = {
   audio_mode: VideoAudioMode;
   keyframe_asset_id: string | null;
   selected_take_asset_id: string | null;
+  location_id: string | null;
   revision: number;
   created_at: string;
   updated_at: string;
@@ -672,6 +676,7 @@ function toShot(row: ShotRow): VersionShot {
     audioMode: row.audio_mode,
     keyframeAssetId: row.keyframe_asset_id,
     selectedTakeAssetId: row.selected_take_asset_id,
+    locationId: row.location_id,
     revision: row.revision,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -694,6 +699,62 @@ function toShotJob(row: ShotJobRow): ShotJob | null {
     outputAssetId: row.output_asset_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+/** A location a shot can take place in (R-15 phase 4): its name and whether it has an approved reference image. */
+export type ShotLocationChoice = { id: string; name: string; hasReference: boolean };
+
+/** The story's locations, and the location each scene of the pinned script version is mapped to (no row: none). */
+export type ShotLocations = {
+  locations: ShotLocationChoice[];
+  /** Scene number → its mapped location (null: the user's "No location"); scenes without a mapping are absent. */
+  sceneLocations: Record<number, string | null>;
+};
+
+/**
+ * The story's locations (at most VISUAL_BIBLE_LOCATION_LIMITS.perStory, oldest
+ * first) and the scene mappings of one generated script version, for the
+ * shots of that version (R-15 phase 4: a new shot's location is preselected
+ * from its scene's mapping). The user's own rows through RLS, granted columns
+ * only, never memoized. Empty for an invalid id; throws AppError("DATABASE")
+ * on a failed read.
+ */
+export async function listShotLocations(storyId: string, episodeVersionId: string): Promise<ShotLocations> {
+  const empty: ShotLocations = { locations: [], sceneLocations: {} };
+  if (!storyIdSchema.safeParse(storyId).success || !versionIdSchema.safeParse(episodeVersionId).success) return empty;
+  const { supabase, user } = await requireUser();
+  const context = { userId: user.id, storyId, episodeVersionId };
+  const [locations, scenes] = await Promise.all([
+    supabase
+      .from("media_locations")
+      .select("id, name, approved_asset_id, created_at")
+      .eq("user_id", user.id)
+      .eq("story_id", storyId)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .limit(VISUAL_BIBLE_LOCATION_LIMITS.perStory)
+      .abortSignal(fresh()),
+    supabase
+      .from("media_location_scenes")
+      .select("scene_number, location_id")
+      .eq("user_id", user.id)
+      .eq("story_id", storyId)
+      .eq("episode_version_id", episodeVersionId)
+      .limit(EPISODE_LIMITS.scenesMax)
+      .abortSignal(fresh()),
+  ]);
+  if (locations.error) throw databaseError("list_shot_locations", locations.error, context);
+  if (scenes.error) throw databaseError("list_shot_locations", scenes.error, context);
+  const sceneLocations: Record<number, string | null> = {};
+  for (const row of scenes.data as { scene_number: number; location_id: string | null }[]) sceneLocations[row.scene_number] = row.location_id;
+  return {
+    locations: (locations.data as { id: string; name: string; approved_asset_id: string | null }[]).map((row) => ({
+      id: row.id,
+      name: row.name,
+      hasReference: row.approved_asset_id !== null,
+    })),
+    sceneLocations,
   };
 }
 

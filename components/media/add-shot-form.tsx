@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { FieldError } from "@/components/forms/form-fields";
 import { joined } from "@/components/media/labels";
+import { ShotLocationField } from "@/components/media/shot-location";
 import {
   KEYFRAME_COST,
   SHOTS_FOCUS,
@@ -20,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { MEDIA_LIMITS, VIDEO_AUDIO_MODES, VIDEO_DURATIONS, type VideoAudioMode } from "@/lib/config/media";
+import type { ShotLocations } from "@/lib/db/media";
 import { useAppI18n } from "@/lib/i18n/app-client";
 import { plural, t } from "@/lib/i18n/format";
 import { createShotAction, type CreateShotState } from "@/lib/media/actions";
@@ -34,6 +36,10 @@ import { createShotAction, type CreateShotState } from "@/lib/media/actions";
  * version, the scene, the characters and the shot limit again. The scenes'
  * labels and the characters' reasons come in the page's language
  * (shotScenes(…, i18n) on the server); the form's own copy from useAppI18n().
+ *
+ * Locations (review item R-15, phase 4): with `locations`, the form also
+ * has the shot's location, chosen from the scene's location on the story
+ * page to start with (again for another scene, until the user picks one).
  */
 
 export type AddShotFormProps = {
@@ -42,6 +48,8 @@ export type AddShotFormProps = {
   scenes: readonly ShotScene[];
   /** Shots this version can still take (MEDIA_LIMITS.shotsPerVersion). */
   remaining: number;
+  /** The story's locations and the version's scene mappings (R-15 phase 4); absent or null: no location field. */
+  locations?: ShotLocations | null;
 };
 
 const initialState: CreateShotState = { status: "idle" };
@@ -54,10 +62,23 @@ type Draft = {
   durationSeconds: number;
   audioMode: VideoAudioMode;
   characterIds: string[];
+  /** The shot's location, or null. */
+  locationId: string | null;
+  /** The user chose the location (choosing another scene keeps it then). */
+  locationEdited: boolean;
 };
 
-function draftFor(scene: ShotScene | undefined, previous?: Draft): Draft {
+/** The scene's mapped location, when it is one of the choices. */
+function sceneLocation(locations: ShotLocations | null | undefined, sceneNumber: number): string | null {
+  const id = locations?.sceneLocations[sceneNumber] ?? null;
+  return id !== null && locations?.locations.some((location) => location.id === id) ? id : null;
+}
+
+function draftFor(scene: ShotScene | undefined, locations: ShotLocations | null | undefined, previous?: Draft): Draft {
+  const sceneNumber = scene?.number ?? 1;
   return {
+    locationId: previous?.locationEdited ? previous.locationId : sceneLocation(locations, sceneNumber),
+    locationEdited: previous?.locationEdited ?? false,
     sceneNumber: scene?.number ?? 1,
     prompt: previous?.promptEdited ? previous.prompt : (scene?.promptDraft ?? ""),
     promptEdited: previous?.promptEdited ?? false,
@@ -67,11 +88,11 @@ function draftFor(scene: ShotScene | undefined, previous?: Draft): Draft {
   };
 }
 
-export function AddShotForm({ episodeVersionId, scenes, remaining }: AddShotFormProps) {
+export function AddShotForm({ episodeVersionId, scenes, remaining, locations }: AddShotFormProps) {
   const i18n = useAppI18n();
   const m = i18n.m.media;
   const idPrefix = `add-shot-${useId().replace(/[^A-Za-z0-9_-]/g, "")}`;
-  const [draft, setDraft] = useState<Draft>(() => draftFor(scenes[0]));
+  const [draft, setDraft] = useState<Draft>(() => draftFor(scenes[0], locations));
   const scene = scenes.find((candidate) => candidate.number === draft.sceneNumber) ?? scenes[0];
 
   const [state, action, pending] = useActionState(async (previous: CreateShotState, formData: FormData): Promise<CreateShotState> => {
@@ -85,7 +106,11 @@ export function AddShotForm({ episodeVersionId, scenes, remaining }: AddShotForm
     if (result.status === "success") {
       toast.success(result.message ?? m.addShot.added);
       // Ready for the next shot of the same scene: its suggested prompt again.
-      setDraft((current) => ({ ...draftFor(scenes.find((candidate) => candidate.number === current.sceneNumber)), durationSeconds: current.durationSeconds, audioMode: current.audioMode }));
+      setDraft((current) => ({
+        ...draftFor(scenes.find((candidate) => candidate.number === current.sceneNumber), locations),
+        durationSeconds: current.durationSeconds,
+        audioMode: current.audioMode,
+      }));
     } else {
       toast.error(result.message ?? m.addShot.connectionError);
     }
@@ -133,7 +158,7 @@ export function AddShotForm({ episodeVersionId, scenes, remaining }: AddShotForm
           value={String(draft.sceneNumber)}
           onChange={(event) => {
             const next = scenes.find((candidate) => candidate.number === Number(event.target.value));
-            setDraft((current) => draftFor(next, current));
+            setDraft((current) => draftFor(next, locations, current));
           }}
           disabled={pending}
           className="h-11 w-full min-w-0 rounded-md border border-input bg-transparent px-3 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 lg:h-9"
@@ -148,6 +173,20 @@ export function AddShotForm({ episodeVersionId, scenes, remaining }: AddShotForm
         </select>
         <FieldError id={`${idPrefix}-scene-error`} errors={fieldErrors?.sceneNumber} />
       </div>
+
+      {locations ? (
+        <div className="space-y-1">
+          <ShotLocationField
+            id={`${idPrefix}-location`}
+            choices={locations.locations}
+            value={draft.locationId}
+            onChange={(locationId) => setDraft((current) => ({ ...current, locationId, locationEdited: true }))}
+            disabled={pending}
+            note={!draft.locationEdited && draft.locationId !== null ? m.shotLocation.preselected : null}
+          />
+          <FieldError id={`${idPrefix}-location-error`} errors={fieldErrors?.locationId} />
+        </div>
+      ) : null}
 
       <div className="space-y-2">
         <Label htmlFor={`${idPrefix}-prompt`}>{m.shared.prompt}</Label>

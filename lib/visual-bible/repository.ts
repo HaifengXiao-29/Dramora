@@ -378,7 +378,8 @@ export type LocationRepository = {
   /**
    * Whether something keeps the location from being merged away or removed
    * (assertLocationRemovable): media jobs of its reference images, in any
-   * status (R-15 phase 3; their files and charges keep pointing at it).
+   * status (R-15 phase 3; their files and charges keep pointing at it), or a
+   * shot that takes place there (phase 4).
    */
   locationInUse(userId: string, id: string): Promise<boolean>;
   /**
@@ -493,15 +494,13 @@ export function createLocationRepository(db: SupabaseClient<Database>): Location
     },
 
     async locationInUse(userId, id) {
-      const { data, error } = await db
-        .from("media_jobs")
-        .select("id")
-        .eq("user_id", userId)
-        .eq("location_id", id)
-        .limit(1)
-        .abortSignal(fresh());
-      if (error) fail("locationInUse", error);
-      return (data?.length ?? 0) > 0;
+      const [jobs, shots] = await Promise.all([
+        db.from("media_jobs").select("id").eq("user_id", userId).eq("location_id", id).limit(1).abortSignal(fresh()),
+        db.from("media_shots").select("id").eq("user_id", userId).eq("location_id", id).limit(1).abortSignal(fresh()),
+      ]);
+      if (jobs.error) fail("locationInUse", jobs.error);
+      if (shots.error) fail("locationInUse", shots.error);
+      return (jobs.data?.length ?? 0) > 0 || (shots.data?.length ?? 0) > 0;
     },
 
     async deleteLocation(userId, id, shownRevision) {
@@ -513,8 +512,8 @@ export function createLocationRepository(db: SupabaseClient<Database>): Location
         .eq("revision", shownRevision)
         .select("id");
       if (error) {
-        // A job claimed since the check: the deferred key refuses the delete at commit.
-        if (violates(error, "23503", "media_jobs_location_owner_fk")) return "in_use";
+        // A job claimed or a shot pointed at it since the check: the deferred keys refuse the delete at commit.
+        if (violates(error, "23503", "media_jobs_location_owner_fk") || violates(error, "23503", "media_shots_location_fk")) return "in_use";
         fail("deleteLocation", error);
       }
       return (data?.length ?? 0) > 0;
@@ -530,8 +529,8 @@ export function createLocationRepository(db: SupabaseClient<Database>): Location
       if (error) {
         if (refusedWith(error, "media_location_changed")) return "changed";
         if (refusedWith(error, "media_location_not_found") || refusedWith(error, "media_location_merge_story")) return "not_found";
-        // A job of the source claimed since the check: the deferred key refuses its delete at commit.
-        if (violates(error, "23503", "media_jobs_location_owner_fk")) return "in_use";
+        // A job of the source claimed (or a shot pointed at it) since the check: the deferred keys refuse its delete at commit.
+        if (violates(error, "23503", "media_jobs_location_owner_fk") || violates(error, "23503", "media_shots_location_fk")) return "in_use";
         fail("mergeLocations", error);
       }
       const moved = (data as { movedScenes?: unknown } | null)?.movedScenes;

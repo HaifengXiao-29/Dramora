@@ -287,7 +287,7 @@ describe("the simulated image provider", () => {
   it.each<[string, Partial<ImageGenerationRequest>]>([
     ["an unknown size", { size: "4K" as "1K" }],
     ["an empty prompt", { prompt: "  " }],
-    ["four references", { referenceImages: Array.from({ length: 4 }, () => ({ bytes: new Uint8Array(1), mime: "image/png" })) }],
+    ["five references", { referenceImages: Array.from({ length: 5 }, () => ({ bytes: new Uint8Array(1), mime: "image/png" })) }],
     ["a WebP reference", { referenceImages: [{ bytes: new Uint8Array(1), mime: "image/webp" }] }],
   ])("refuses %s like the real adapter (INVALID_REQUEST)", async (_, overrides) => {
     const error = await createSimulatedImageProvider()

@@ -483,6 +483,16 @@ export const media: AppMessages["media"] = {
     adding: "正在添加…",
     add: "添加镜头",
   },
+  // R-15 第四阶段：镜头的场景。
+  shotLocation: {
+    label: "场景",
+    none: "不指定场景",
+    hint: "镜头发生的地方。关键帧会呈现这个场景：它的描述，以及选定后的参考图。",
+    preselected: "已按故事页上这一场的场景预先选好。",
+    line: "场景：{name}——{detail}",
+    withReference: "关键帧会参照它已选定的参考图。",
+    textOnly: "还没有选定参考图——关键帧只按它的描述生成。",
+  },
   shotCard: {
     saveConnectionError: "无法确认镜头设定是否已保存，可能是网络连接中断了。请重试。",
     saved: "镜头设定已保存。",

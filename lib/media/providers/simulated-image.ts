@@ -3,7 +3,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { crc32, deflateSync } from "node:zlib";
 
-import { MEDIA_MIME } from "@/lib/config/media";
+import { MEDIA_LIMITS, MEDIA_MIME } from "@/lib/config/media";
 import {
   MediaProviderError,
   type ImageGenerationRequest,
@@ -360,7 +360,7 @@ export function createSimulatedImageProvider(): ImageProvider {
       // The same cheap checks as the real adapter, so local runs refuse what production would.
       if (!Object.hasOwn(SIMULATED_IMAGE_DIMENSIONS, request.size)) throw new MediaProviderError("INVALID_REQUEST");
       if (typeof request.prompt !== "string" || request.prompt.trim() === "") throw new MediaProviderError("INVALID_REQUEST");
-      if (!Array.isArray(request.referenceImages) || request.referenceImages.length > 3) throw new MediaProviderError("INVALID_REQUEST");
+      if (!Array.isArray(request.referenceImages) || request.referenceImages.length > MEDIA_LIMITS.maxReferenceImages) throw new MediaProviderError("INVALID_REQUEST");
       if (request.referenceImages.some((reference) => reference.mime !== MEDIA_MIME.png && reference.mime !== MEDIA_MIME.jpeg)) {
         throw new MediaProviderError("INVALID_REQUEST");
       }

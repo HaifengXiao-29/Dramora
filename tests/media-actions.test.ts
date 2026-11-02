@@ -711,6 +711,22 @@ describe("createShotAction", () => {
 });
 
 describe("updateShotAction", () => {
+  it("passes the shot's location only when the form has the field (R-15 phase 4): an id, empty for none, absent for unchanged", async () => {
+    const LOCATION = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b";
+    mocks.service.updateShot.mockResolvedValue(shotRow({ revision: 5, prompt: "Close on the ledger", duration_seconds: 8, audio_mode: "off", location_id: LOCATION }));
+    const state = await updateShotAction(idleUpdate, directionForm({ locationId: LOCATION.toUpperCase() }));
+    expect(mocks.service.updateShot).toHaveBeenLastCalledWith(USER, expect.objectContaining({ locationId: LOCATION }));
+    expect(state).toMatchObject({ status: "success", saved: { locationId: LOCATION } });
+
+    await updateShotAction(idleUpdate, directionForm({ locationId: "" }));
+    expect(mocks.service.updateShot).toHaveBeenLastCalledWith(USER, expect.objectContaining({ locationId: null }));
+
+    await updateShotAction(idleUpdate, directionForm());
+    expect(mocks.service.updateShot.mock.calls.at(-1)?.[1]).not.toHaveProperty("locationId");
+
+    expect((await updateShotAction(idleUpdate, directionForm({ locationId: "not-a-location" }))).status).toBe("error");
+  });
+
   it("refuses a signed-out request before anything else", async () => {
     mocks.getAuthContext.mockResolvedValue(null);
     expect(await updateShotAction(idleUpdate, directionForm())).toEqual({ status: "error", message: MEDIA_ERROR_MESSAGES.UNAUTHORIZED });

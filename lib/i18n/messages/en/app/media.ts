@@ -533,6 +533,18 @@ export const media = {
     add: "Add shot",
   },
   /** A shot's card (shot-card.tsx). */
+  /** A shot's location (review item R-15, phase 4; shot-location.tsx): the add-shot form and the shot card. */
+  shotLocation: {
+    label: "Location",
+    none: "No location",
+    hint: "Where the shot takes place. Its keyframes show this place: its description and, once one is approved, its reference image.",
+    /** The add-shot form: the scene's location from the story page is chosen to start with. */
+    preselected: "Chosen from the scene's location on the story page.",
+    /** The shot card's line under its characters. */
+    line: "Location: {name} — {detail}",
+    withReference: "its approved reference image guides the keyframe.",
+    textOnly: "no approved reference image yet — the keyframe uses its description.",
+  },
   shotCard: {
     saveConnectionError: "We couldn't confirm the direction was saved — the connection may have dropped. Please try again.",
     saved: "Direction saved.",

@@ -114,6 +114,7 @@ describe("lib/config/media.ts", () => {
       wardrobeMaxChars: 400,
       traitsMaxChars: 400,
       maxCharactersPerShot: 3,
+      maxReferenceImages: 4,
       maxImageBytes: 15 * 1024 * 1024,
       maxKeyframeInputBytes: 10 * 1024 * 1024,
       maxClipBytes: 50 * 1024 * 1024,

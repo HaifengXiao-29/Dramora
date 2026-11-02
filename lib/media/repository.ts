@@ -107,8 +107,10 @@ export type MediaShotRow = {
   resolution: string;
   keyframe_asset_id: string | null;
   selected_take_asset_id: string | null;
+  /** The location the shot takes place in (a location of its story; R-15 phase 4), or null. */
+  location_id: string | null;
   /**
-   * Counts the edits of the shot's direction (prompt, duration, audio): the
+   * Counts the edits of the shot's direction (prompt, duration, audio, location): the
    * database bumps it with each one and ignores what a writer puts in it. A
    * keyframe or clip start, and an edit, compare it with the revision the
    * page showed (SHOT_CHANGED).
@@ -144,6 +146,8 @@ export type MediaShotDirection = {
   prompt: string;
   durationSeconds: number;
   audioMode: "native" | "off";
+  /** A location of the shot's story, or null for none; absent: unchanged (an edit never clears it by omission). */
+  locationId?: string | null;
 };
 
 /** What removeShot did: "in_use" when the shot has jobs (it stays). */
@@ -239,6 +243,8 @@ export type NewMediaShot = {
   prompt: string;
   durationSeconds: number;
   audioMode: "native" | "off";
+  /** A location of the shot's story; absent or null: none. */
+  locationId?: string | null;
 };
 
 /** What the worker may change on a job it holds (statuses only within the legal transitions). */
@@ -469,7 +475,7 @@ const CHARACTER_COLUMNS =
 const LOCATION_COLUMNS =
   "id, user_id, story_id, name, description, day_notes, night_notes, approved_asset_id, revision, created_at, updated_at" as const;
 const SHOT_COLUMNS =
-  "id, user_id, story_id, episode_id, episode_version_id, scene_number, position, prompt, duration_seconds, audio_mode, aspect, resolution, keyframe_asset_id, selected_take_asset_id, revision, created_at, updated_at" as const;
+  "id, user_id, story_id, episode_id, episode_version_id, scene_number, position, prompt, duration_seconds, audio_mode, aspect, resolution, keyframe_asset_id, selected_take_asset_id, location_id, revision, created_at, updated_at" as const;
 const ASSET_COLUMNS =
   "id, user_id, story_id, kind, character_id, shot_id, location_id, job_id, bucket, path, mime, byte_size, width, height, duration_ms, video_codec, has_audio, sha256, provider, model, status, created_at" as const;
 
@@ -720,6 +726,7 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
           prompt: shot.prompt,
           duration_seconds: shot.durationSeconds,
           audio_mode: shot.audioMode,
+          location_id: shot.locationId ?? null,
         })
         .select(SHOT_COLUMNS)
         .single();
@@ -759,7 +766,12 @@ export function createMediaRepository(db: SupabaseClient<Database>): MediaReposi
     async updateShot(userId, shotId, expectedRevision, direction) {
       const { data, error } = await db
         .from("media_shots")
-        .update({ prompt: direction.prompt, duration_seconds: direction.durationSeconds, audio_mode: direction.audioMode })
+        .update({
+          prompt: direction.prompt,
+          duration_seconds: direction.durationSeconds,
+          audio_mode: direction.audioMode,
+          ...(direction.locationId === undefined ? {} : { location_id: direction.locationId }),
+        })
         .eq("user_id", userId)
         .eq("id", shotId)
         .eq("revision", expectedRevision)

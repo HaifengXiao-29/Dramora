@@ -343,6 +343,7 @@ function shotEntry(extra: Partial<ShotMedia> = {}, shot: Partial<ShotMedia["shot
       audioMode: "native",
       keyframeAssetId: null,
       selectedTakeAssetId: null,
+      locationId: null,
       revision: 3,
       createdAt: "2026-10-11T10:00:00.000Z",
       updatedAt: "2026-10-11T10:00:00.000Z",
@@ -589,12 +590,12 @@ const staleProfile = () =>
   editField(initialProfileForm({ revision: 3, appearance: "Short, dark hair", wardrobe: "", consistentTraits: "" }), "appearance", "Short, dark hair, freckles");
 /** The shot form after an edit of the shown direction (revision 3): unsaved changes. */
 const dirtyShot = () =>
-  editShot(initialShotForm({ revision: 3, prompt: "Handheld close-up on Mara's hands turning the ledger page.", durationSeconds: 5, audioMode: "native" }), {
+  editShot(initialShotForm({ revision: 3, prompt: "Handheld close-up on Mara's hands turning the ledger page.", durationSeconds: 5, audioMode: "native" , locationId: null }), {
     durationSeconds: 8,
   });
 /** Edits of revision 2 while the page now shows revision 3 (changed in another tab). */
 const staleShot = () =>
-  editShot(initialShotForm({ revision: 2, prompt: "Wide shot of the archive.", durationSeconds: 5, audioMode: "native" }), {
+  editShot(initialShotForm({ revision: 2, prompt: "Wide shot of the archive.", durationSeconds: 5, audioMode: "native" , locationId: null }), {
     prompt: "Wide shot of the archive, at night.",
   });
 
@@ -1432,7 +1433,7 @@ async function toastsOf(scenario: () => Promise<unknown> | void): Promise<{ toas
 }
 
 const savedProfile = { characterId: MARA, revision: 5, appearance: "Tall", wardrobe: "", consistentTraits: "" };
-const savedShot = { shotId: SHOT1, revision: 4, prompt: "Wide shot.", durationSeconds: 5, audioMode: "native" as const };
+const savedShot = { shotId: SHOT1, revision: 4, prompt: "Wide shot.", durationSeconds: 5, audioMode: "native" as const, locationId: null };
 
 const TOAST_CASES: [string, () => Promise<unknown> | void][] = [
   [

@@ -17,7 +17,7 @@ import { MediaRuleError, STORY_BUSY, type MediaAssetRow, type MediaCharacterRow 
 import { mediaCreditReference } from "@/lib/media/settlement";
 import { createMediaService, productionVideoTermsConfirmed } from "@/lib/media/service";
 import { sampleStoryBible } from "@/tests/support/fake-ai";
-import { FAKE_IMAGE_PRICES, FAKE_VIDEO_PRICES_PER_SECOND, FakeImageProvider, FakeVideoProvider } from "@/tests/support/fake-media";
+import { FAKE_IMAGE_PRICES, FAKE_VIDEO_PRICES_PER_SECOND, FakeImageProvider, FakeVideoProvider, pngBytes } from "@/tests/support/fake-media";
 import { OTHER_USER, ROOMY_CAPS, USER, createMediaHarness, type MediaHarness } from "@/tests/support/media-harness";
 
 async function rejection(promise: Promise<unknown>): Promise<unknown> {
@@ -2304,5 +2304,104 @@ describe("location reference images (review item R-15, phase 3)", () => {
     await expectMediaError(h.service.clearLocationReference(USER, location.id), "NO_MEDIA_ACCESS");
     h.config.current = { ...h.config.current, enabled: false };
     await expectMediaError(h.service.clearLocationReference(USER, location.id), "MEDIA_UNAVAILABLE");
+  });
+});
+
+describe("a shot's location in its keyframes (review item R-15, phase 4)", () => {
+  /** A location of a story, with an approved reference image (stored file + ready asset), and a shot there. */
+  async function shotAtLocation(h: MediaHarness, options: { approved?: boolean; timeOfDay?: string } = {}) {
+    const story = h.seedStory();
+    const location = h.repo.seedLocation({
+      userId: USER,
+      storyId: story.id,
+      name: "Harbor office",
+      description: "A cramped harbor office with salt-stained windows.",
+      dayNotes: "Grey daylight through the windows.",
+      nightNotes: "A single desk lamp; the harbor lights outside.",
+    });
+    let plate: MediaAssetRow | null = null;
+    if (options.approved) {
+      plate = h.repo.seedAsset({ userId: USER, storyId: story.id, kind: "location_reference", locationId: location.id });
+      await h.storage.upload(plate.path, pngBytes(), "image/png");
+      h.repo.locations.get(location.id)!.approved_asset_id = plate.id;
+    }
+    const mara = h.seedCharacter(USER, story, "Mara Quinn");
+    await h.approvedReference(mara);
+    const shot = await h.seedShot({ characters: [mara], location });
+    if (options.timeOfDay) {
+      h.repo.versions.get(shot.episode_version_id)!.content = { scenes: [{ number: 1, timeOfDay: options.timeOfDay }] };
+    }
+    return { story, location, plate, mara, shot };
+  }
+
+  it("adds the location's text, the scene's time of day with its notes, and its approved image after the characters'", async () => {
+    const h = createMediaHarness();
+    const { location, plate, shot } = await shotAtLocation(h, { approved: true, timeOfDay: "night" });
+    const outcome = await h.start({ kind: "keyframe", subjectId: shot.id });
+    const job = h.repo.job(outcome.jobId);
+    const input = imageJobInputSchema.parse(job.input);
+    expect(input.references).toHaveLength(2);
+    expect(input.references[1]?.assetId).toBe(plate!.id);
+    expect(input.prompt).toContain("The first 1 reference images show the characters in <cast>");
+    expect(input.prompt).toContain("The last reference image shows the place in <location>");
+    expect(input.prompt).toContain(`<location>${location.name}</location>`);
+    expect(input.prompt).toContain("<time>night</time>");
+    expect(input.prompt).toContain("<notes>\nA single desk lamp; the harbor lights outside.\n</notes>");
+    expect(input.prompt).not.toContain("Grey daylight");
+    // Priced with both reference images.
+    expect(job.estimate_usd_micros).toBe(h.image.estimateUsdMicros({ size: "1K", referenceImageCount: 2 }));
+  });
+
+  it("works without an approved image (text only) and without a time of day", async () => {
+    const h = createMediaHarness();
+    const { shot } = await shotAtLocation(h);
+    const input = imageJobInputSchema.parse(h.repo.job((await h.start({ kind: "keyframe", subjectId: shot.id })).jobId).input);
+    expect(input.references).toHaveLength(1);
+    expect(input.prompt).toContain("The shot takes place in <location>, described below: show that place, lit as the shot describes.");
+    expect(input.prompt).not.toContain("<time>");
+    expect(input.prompt).not.toContain("<notes>");
+  });
+
+  it("refuses as SHOT_CHANGED, before any charge, when the location's text or image changes between the plan and the claim", async () => {
+    const h = createMediaHarness();
+    const { location, shot } = await shotAtLocation(h, { approved: true, timeOfDay: "day" });
+    const claim = h.repo.claimJob.bind(h.repo);
+    h.repo.claimJob = async (job) => {
+      const claimed = await claim(job);
+      h.repo.editLocation(location.id, { description: "Another office entirely." });
+      return claimed;
+    };
+    await expectMediaError(h.start({ kind: "keyframe", subjectId: shot.id }), "SHOT_CHANGED");
+    expect(h.repo.jobs.size).toBe(0);
+    expect(h.ledger.deductCalls).toHaveLength(0);
+  });
+
+  it("creates and edits a shot's location only within its story; an edit moves the revision, and a form without the field keeps it", async () => {
+    const h = createMediaHarness();
+    const { location, shot, mara, story } = await shotAtLocation(h);
+    const elsewhere = h.seedLocation(USER, h.seedStory(), "Lighthouse");
+    const version = h.repo.versions.get(shot.episode_version_id)!;
+    const direction = { prompt: shot.prompt, durationSeconds: 5 as const, audioMode: "native" as const };
+
+    await expectMediaError(
+      h.service.createShot(USER, { episodeVersionId: version.id, sceneNumber: 1, ...direction, characterIds: [mara.id], locationId: elsewhere.id }),
+      "LOCATION_NOT_FOUND",
+    );
+    const created = await h.service.createShot(USER, { episodeVersionId: version.id, sceneNumber: 1, ...direction, characterIds: [], locationId: location.id });
+    expect(created.location_id).toBe(location.id);
+
+    // Clearing it is an edit (a new revision); an edit without the field keeps it.
+    const cleared = await h.service.updateShot(USER, { shotId: shot.id, shotRevision: shot.revision, ...direction, locationId: null });
+    expect(cleared).toMatchObject({ location_id: null, revision: shot.revision + 1 });
+    const set = await h.service.updateShot(USER, { shotId: shot.id, shotRevision: cleared.revision, ...direction, locationId: location.id });
+    const kept = await h.service.updateShot(USER, { shotId: shot.id, shotRevision: set.revision, ...direction, prompt: "New direction." });
+    expect(kept).toMatchObject({ location_id: location.id, prompt: "New direction." });
+    await expectMediaError(
+      h.service.updateShot(USER, { shotId: shot.id, shotRevision: kept.revision, ...direction, locationId: elsewhere.id }),
+      "LOCATION_NOT_FOUND",
+    );
+    // A shot's location keeps it in use: the visual bible can't remove it.
+    expect(() => h.repo.removeLocation(location.id)).toThrow(/media_shots_location_fk/);
+    expect(story.id).toBe(location.story_id);
   });
 });
